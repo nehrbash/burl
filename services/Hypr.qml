@@ -263,6 +263,12 @@ Singleton {
                 // Not handled by core — monitor.lastIpcObject.specialWorkspace
                 // is only refreshed via refreshMonitors.
                 Hyprland.refreshMonitors();
+            } else if (n === "moveworkspace") {
+                // Core's moveworkspacev2 handler re-homes the workspace but
+                // leaves each monitor's activeWorkspace stale, so after a
+                // monitor swap the bar keeps the other monitor's fullscreen
+                // state until the next focusedmon.
+                Hyprland.refreshMonitors();
             } else if (n === "fullscreen") {
                 // Core tracks fullscreen on the WORKSPACE, which cannot tell
                 // maximized (state 1) from fullscreen (state 2) — the bar only
