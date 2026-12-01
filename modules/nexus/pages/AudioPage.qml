@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Layouts
 import Burl.Config
 import qs.components
+import qs.components.controls
+import qs.modules.nexus.pages.audio
 import qs.services
 import qs.utils
 import qs.modules.nexus.common
@@ -71,58 +73,23 @@ PageBase {
             onSelected: node => Audio.setAudioSource(node)
         }
 
-        ConnectedRect {
+        InputPresetSelector {
             Layout.fillWidth: true
-            Layout.topMargin: Tokens.spacing.large - parent.spacing
-            implicitHeight: appLayout.implicitHeight + appLayout.anchors.margins * 2
-            first: true
-            last: true
-
-            StateLayer {
-                onClicked: root.nState.openSubPage(1)
-            }
-
-            RowLayout {
-                id: appLayout
-
-                anchors.fill: parent
-                anchors.margins: Tokens.padding.medium
-                anchors.leftMargin: Tokens.padding.largeIncreased
-                anchors.rightMargin: Tokens.padding.largeIncreased
-                spacing: Tokens.spacing.medium
-
-                MaterialIcon {
-                    text: "tune"
-                    fontStyle: Tokens.font.icon.medium
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        text: qsTr("App volumes")
-                        font: Tokens.font.body.small
-                        elide: Text.ElideRight
-                    }
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        text: Audio.streams.length === 0 ? qsTr("No apps playing audio") : Audio.streams.length === 1 ? qsTr("1 app playing audio") : qsTr("%1 apps playing audio").arg(Audio.streams.length)
-                        color: Woodland.creamSecondary
-                        font: Tokens.font.label.small
-                        elide: Text.ElideRight
-                        animate: true
-                    }
-                }
-
-                MaterialIcon {
-                    text: "chevron_right"
-                    color: Colours.palette.m3onSurfaceVariant
-                    fontStyle: Tokens.font.icon.medium
-                }
-            }
+            Layout.topMargin: Tokens.spacing.medium
         }
+
+        IconTextButton {
+            Layout.fillWidth: true
+            Layout.topMargin: Tokens.spacing.small
+            text: qsTr("Open EasyEffects")
+            icon: "equalizer"
+            onClicked: EasyEffects.open()
+        }
+
+        SectionHeader {
+            text: qsTr("Apps")
+        }
+
+        AppVolumes {}
     }
 }

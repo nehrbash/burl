@@ -5,7 +5,6 @@ import qs.modules.nexus.common
 import qs.modules.nexus.pages
 import qs.modules.nexus.pages.apps
 import qs.modules.nexus.pages.display
-import qs.modules.nexus.pages.audio
 import qs.modules.nexus.pages.bluetooth
 import qs.modules.nexus.pages.network
 import qs.modules.nexus.pages.panels
@@ -200,16 +199,7 @@ QtObject {
 
     readonly property Component syncthingPage: Component { SyncthingPage {} }
 
-    readonly property Component audioPage: Component {
-        StackPage {
-            Component {
-                AudioPage {}
-            }
-            Component {
-                AppVolumes {}
-            }
-        }
-    }
+    readonly property Component audioPage: Component { AudioPage {} }
 
     readonly property Component hyprlandPage: Component { HyprlandPage {} }
 

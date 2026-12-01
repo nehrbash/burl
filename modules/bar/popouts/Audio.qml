@@ -169,6 +169,11 @@ Item {
                 color: root.groove
             }
 
+            InputPresetSelector {
+                Layout.fillWidth: true
+                active: root.visible && root.popouts.hasCurrent && root.popouts.currentName === "audio"
+            }
+
             StyledText {
                 text: qsTr("Input device")
                 font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
