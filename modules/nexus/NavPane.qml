@@ -20,7 +20,7 @@ ColumnLayout {
         Layout.fillWidth: true
 
         placeholderText: qsTr("Search settings")
-        font: Tokens.font.body.large
+        font: Tokens.font.body.medium
 
         bg.color: Colours.tPalette.m3surfaceContainerLowest
         bg.border.color: Colours.palette.m3outlineVariant
@@ -35,8 +35,8 @@ ColumnLayout {
 
         Binding {
             target: root.nState
-            property: "searchOpen"
-            value: searchField.text.length > 0
+            property: "searchQuery"
+            value: searchField.text
         }
     }
 

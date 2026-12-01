@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import Burl.Blobs
+import Quickshell
 import Burl.Config
 import qs.components
 import qs.components.widgets
@@ -14,108 +14,141 @@ Item {
 
     readonly property NexusState nState: NexusState {
         id: nState
-
         onClose: root.close()
     }
-    property color blobColour: Colours.tPalette.m3surfaceContainerLow
 
     signal close
 
     implicitWidth: implicitHeight * Tokens.sizes.nexus.ratio
-    implicitHeight: nState.screen.height * Tokens.sizes.nexus.heightMult
+    implicitHeight: (nState.screen?.height ?? 900) * Tokens.sizes.nexus.heightMult
 
-    Behavior on blobColour {
-        CAnim {}
-    }
-
-    Rectangle { anchors.fill: parent; radius: Tokens.rounding.large; color: Woodland.midnight; z: -1 }
-
-    TapHandler {
-        onTapped: root.focus = true
-    }
-
-    BlobGroup {
-        id: blobGroup
-
-        smoothing: root.Tokens.rounding.medium
-        color: root.blobColour
-    }
-
-    BlobInvertedRect {
+    Rectangle {
         anchors.fill: parent
-        group: blobGroup
-        opacity: root.blobColour.a
-        radius: Tokens.rounding.large
-
-        borderLeft: navPane.width + navPane.anchors.margins * 2
-        borderRight: Tokens.padding.medium
-        borderTop: Tokens.padding.medium
-        borderBottom: Tokens.padding.medium
+        radius: 8
+        color: Woodland.midnight
+        border.color: Woodland.brass
+        border.width: 1
     }
 
-    BlobRect {
-        id: windowBtnRect
-
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: Tokens.padding.large
-
-        group: blobGroup
-        opacity: root.blobColour.a
-        radius: Tokens.rounding.medium
-
-        implicitWidth: windowBtn.implicitWidth + (root.nState.isWindow ? Tokens.padding.extraSmall : Tokens.padding.small) * 2
-        implicitHeight: windowBtn.implicitHeight + (root.nState.isWindow ? Tokens.padding.extraSmall : Tokens.padding.small)
+    Image {
+        x: 8
+        y: 8
+        width: navPane.width + 40
+        height: root.height - 16
+        source: Quickshell.shellPath("assets/book-source/foil/dashboard.png")
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        opacity: Colours.light ? 0.06 : 0.15
+        clip: true
     }
 
-    OccultFrame {
-        anchors.fill: parent
-        radius: Tokens.rounding.large
+    Rectangle {
+        anchors.fill: page
+        anchors.leftMargin: -5
+        anchors.rightMargin: -5
+        anchors.topMargin: 4
+        anchors.bottomMargin: -5
+        color: Colours.light ? Woodland.parchmentEdge : Woodland.barkShaded
+        radius: 3
+        border.color: Qt.alpha(Woodland.parchmentEdge, 0.35)
+    }
+
+    Rectangle {
+        id: page
+        x: navPane.x + navPane.width + 24
+        y: 12
+        width: root.width - x - 16
+        height: root.height - 28
+        radius: 2
+        color: Colours.light ? Woodland.parchmentMid : Woodland.barkEdge
+
+        Image {
+            anchors.fill: parent
+            source: Quickshell.shellPath("assets/images/book/book-25.png")
+            // Crop inside the page so resizing never repeats the rendered book edges.
+            sourceClipRect: Qt.rect(410, 220, 860, 560)
+            fillMode: Image.PreserveAspectCrop
+            opacity: Colours.light ? 0.08 : 0.75
+            asynchronous: true
+            clip: true
+        }
+
+        CelestialSeal {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 24
+            width: Math.min(parent.width, parent.height) * 0.55
+            height: width
+            ink: Woodland.brass
+            opacity: 0.045
+            enabled: false
+        }
+
+        OccultFrame {
+            anchors.fill: parent
+            radius: 2
+            ink: Woodland.brass
+        }
+    }
+
+    Rectangle {
+        x: page.x - 16
+        y: page.y
+        width: 28
+        height: page.height
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: 0.5; color: Qt.alpha(Woodland.midnight, 0.85) }
+            GradientStop { position: 1; color: "transparent" }
+        }
+    }
+
+    StyledText {
+        id: title
+        x: navPane.x + 8
+        y: 26
+        text: qsTr("SETTINGS")
+        color: Woodland.brass
+        font.family: "serif"
+        font.pixelSize: 18
+        font.letterSpacing: 3
     }
 
     IconButton {
         id: windowBtn
-
-        anchors.centerIn: windowBtnRect
+        anchors.right: page.right
+        anchors.top: page.top
+        anchors.margins: 16
         icon: nState.isWindow ? "close" : "pip"
         type: IconButton.Text
         label.fill: 0
-        inactiveOnColour: hovered ? nState.isWindow ? Colours.palette.m3error : Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+        inactiveOnColour: hovered && nState.isWindow ? Colours.palette.m3error : Woodland.brass
         stateLayer.opacity: 0
         onClicked: {
             if (!nState.isWindow)
                 WindowFactory.create();
             root.close();
         }
-
-        label.scale: pressed ? 0.8 : 1
-        label.renderType: Text.QtRendering
-
-        Behavior on label.scale {
-            Anim {}
-        }
     }
 
     NavPane {
         id: navPane
-
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.left: parent.left
-        anchors.margins: Tokens.padding.large
-
+        x: 24
+        y: title.y + title.height + 20
+        width: Math.min(Tokens.sizes.nexus.maxNavWidth, Math.max(220, Math.round(root.width * 0.25)))
+        height: root.height - y - 24
         nState: nState
-        width: Math.min(Tokens.sizes.nexus.maxNavWidth, Math.round(root.width / 3))
     }
 
     Pages {
-        anchors.left: navPane.right
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: navPane.anchors.margins + anchors.margins
-        anchors.margins: Tokens.padding.extraLarge
-
+        id: pages
+        clip: true
+        x: page.x + 28
+        y: windowBtn.y + windowBtn.height + 12
+        width: page.width - 56
+        height: page.y + page.height - y - 20
         nState: nState
+        SurfaceContext.folio: true
     }
 }

@@ -64,7 +64,7 @@ Singleton {
             contentItem.Config.screen: screen.name
             contentItem.Tokens.screen: screen.name
 
-            title: qsTr("Nexus — %1").arg(PageRegistry.page(nexus.nState.currentPageId).label)
+            title: qsTr("Settings — %1").arg(PageRegistry.page(nexus.nState.currentPageId).label)
 
             Nexus {
                 id: nexus

@@ -1,0 +1,83 @@
+property var pageIds: PageRegistry.pages.map(page => page.id)
+property int pageIndex: 0
+property int attempts: 0
+
+function findPages(item) {
+    if (typeof item.loadPage === 'function' && item.currentItem !== undefined) return item;
+    for (const child of item.children ?? []) {
+        const found = findPages(child);
+        if (found) return found;
+    }
+    return null;
+}
+function findNavigation(item) {
+    if (item.entries !== undefined && item.nState !== undefined) return item;
+    for (const child of item.children ?? []) {
+        const found = findNavigation(child);
+        if (found) return found;
+    }
+    return null;
+}
+function checkPage(item) {
+    if (item.flickable !== undefined && item.contentChild !== undefined) {
+        if (item.width <= 0 || item.height <= 0 || item.contentChild.width > item.width + 1)
+            throw new Error('SETTINGS-FAIL page width: ' + item.title);
+        const scroll = item.flickable;
+        if (scroll.contentHeight > scroll.height) {
+            scroll.contentY = scroll.contentHeight - scroll.height;
+            if (scroll.contentY <= 0) throw new Error('SETTINGS-FAIL cannot scroll: ' + item.title);
+        }
+    }
+    for (const child of item.children ?? []) checkPage(child);
+}
+Timer {
+    interval: 150
+    repeat: true
+    running: host.pageIndex < host.pageIds.length
+    onTriggered: {
+        const pages = host.findPages(subject);
+        if (!pages) return;
+        if (++host.attempts > 50) {
+            console.error('SETTINGS-FAIL timed out', subject.nState.currentPageId);
+            Qt.quit();
+            return;
+        }
+        if (subject.nState.currentPageId !== host.pageIds[host.pageIndex]) {
+            subject.nState.currentPageId = host.pageIds[host.pageIndex];
+            return;
+        }
+        if (!pages.currentItem || pages.currentItem.parent.opacity < 0.999 || host.attempts < 8) return;
+        try {
+            host.checkPage(pages.currentItem);
+        } catch (error) {
+            console.error(error.message);
+            Qt.quit();
+            return;
+        }
+        console.log('SETTINGS-PAGE-PASS', subject.nState.currentPageId);
+        host.pageIndex++;
+        host.attempts = 0;
+        if (host.pageIndex === host.pageIds.length) {
+            if (pages.scale !== 1) console.error('SETTINGS-FAIL scaled controls');
+            else {
+                const navigation = host.findNavigation(subject);
+                subject.nState.searchQuery = 'mouse';
+                if (!navigation || navigation.entries.length !== 1 || navigation.entries[0].id !== 'mouse') {
+                    console.error('SETTINGS-FAIL search did not filter navigation');
+                    return;
+                }
+                subject.nState.searchQuery = 'no-such-setting-xyz';
+                if (navigation.entries.length !== 0) {
+                    console.error('SETTINGS-FAIL empty search');
+                    return;
+                }
+                subject.nState.searchQuery = '';
+                if (navigation.entries.length !== host.pageIds.length) {
+                    console.error('SETTINGS-FAIL clearing search');
+                    return;
+                }
+                console.log('SETTINGS-PASS');
+            }
+        }
+    }
+}

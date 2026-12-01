@@ -43,6 +43,9 @@ TextFieldBase {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: root.leftPadding
+        anchors.right: parent.right
+        anchors.rightMargin: root.text ? root.rightPadding : Tokens.padding.large
+        elide: Text.ElideRight
 
         text: root.placeholderText
         color: root.placeholderTextColor

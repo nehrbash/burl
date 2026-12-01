@@ -24,13 +24,15 @@ ColumnLayout {
 
     MouseArea { // Prevent clicks from reaching flickable
         z: 1
-        implicitWidth: header.implicitWidth
+        Layout.fillWidth: true
         implicitHeight: header.implicitHeight - Layout.bottomMargin
         Layout.bottomMargin: -flickable.topMargin // Extra height to block clicks on flickable top margin
         onClicked: focus = true
 
         RowLayout {
             id: header
+            anchors.left: parent.left
+            anchors.right: parent.right
 
             spacing: Tokens.spacing.largeIncreased
 
@@ -60,6 +62,7 @@ ColumnLayout {
 
     VerticalFadeFlickable {
         id: flickable
+        fadeAmount: Math.min(0.04, 16 / Math.max(1, height))
 
         Layout.fillWidth: true
         Layout.fillHeight: true

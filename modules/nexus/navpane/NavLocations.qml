@@ -13,10 +13,15 @@ VerticalFadeFlickable {
     id: root
 
     required property NexusState nState
+    readonly property var entries: PageRegistry.pages.filter(page =>
+        (page.label + " " + page.description).toLocaleLowerCase().includes(root.nState.searchQuery.trim().toLocaleLowerCase()))
+
+    fadeAmount: Math.min(0.04, 16 / Math.max(1, height))
 
     topMargin: Tokens.padding.large
     bottomMargin: Tokens.padding.large
     contentHeight: content.implicitHeight
+    onEntriesChanged: contentY = -topMargin
 
     TapHandler {
         onTapped: root.focus = true
@@ -29,10 +34,17 @@ VerticalFadeFlickable {
         anchors.right: parent.right
         spacing: Tokens.spacing.extraSmall
 
+        StyledText {
+            Layout.fillWidth: true
+            visible: root.entries.length === 0
+            text: qsTr("No settings found")
+            wrapMode: Text.WordWrap
+        }
+
         Repeater {
             id: list
 
-            model: PageRegistry.pages
+            model: root.entries
 
             StyledRect {
                 id: item
@@ -41,7 +53,7 @@ VerticalFadeFlickable {
                 required property int index
 
                 readonly property bool isCurrentPage: modelData.id === root.nState.currentPageId
-                readonly property bool isCategoryStart: index === 0 || PageRegistry.pages[index - 1].category !== modelData.category
+                readonly property bool isCategoryStart: index === 0 || root.entries[index - 1]?.category !== modelData.category
 
                 Layout.fillWidth: true
                 Layout.topMargin: index !== 0 && isCategoryStart ? Tokens.spacing.medium : 0
@@ -114,11 +126,12 @@ VerticalFadeFlickable {
                             text: item.modelData.label
                             color: item.isCurrentPage ? Colours.palette.m3primary : Colours.palette.m3onSurface
                             font: Tokens.font.body.medium
-                            elide: Text.ElideRight
+                            wrapMode: Text.WordWrap
                         }
 
                         StyledText {
                             Layout.fillWidth: true
+                            visible: root.width > 250
                             text: item.modelData.description
                             color: Colours.palette.m3onSurfaceVariant
                             font: Tokens.font.label.small

@@ -75,7 +75,7 @@ StyledSwitch {
                 text: root.subtext
                 color: Woodland.creamSecondary
                 font: Tokens.font.label.small
-                elide: Text.ElideRight
+                wrapMode: Text.WordWrap
             }
         }
     }

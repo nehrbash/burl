@@ -8,7 +8,8 @@ QtObject {
     property bool animatingContainer
     property string currentPageId: "appearance"
     property list<int> subPageIdxStack
-    property bool searchOpen
+    property string searchQuery
+    property bool searchOpen: searchQuery.length > 0
 
     property string selectedWallpaperCategory
     property BluetoothDevice selectedBtDevice
