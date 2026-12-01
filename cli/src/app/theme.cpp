@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <set>
 #include <fcntl.h>
 #include <qdir.h>
+#include <qfile.h>
 #include <qfileinfo.h>
 #include <qjsondocument.h>
 #include <qjsonobject.h>
@@ -158,6 +160,42 @@ void write(const QString& path, const QString& content) {
     writeFileAtomic(path, content.toUtf8());
 }
 
+// Pseudo-terminal numbers whose master side a terminal emulator holds. Other
+// holders (Emacs process buffers, agents' command shells) print OSC codes as text.
+std::set<QString> emulatorPtys() {
+    static const QStringList emulators = {u"alacritty"_s, u"foot"_s, u"kitty"_s, u"wezterm-gui"_s,
+        u"ghostty"_s, u"konsole"_s, u"gnome-terminal-"_s, u"ptyxis-agent"_s, u"xterm"_s, u"urxvt"_s, u"st"_s};
+    std::set<QString> ptys;
+    for (const auto& pid : QDir(u"/proc"_s).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool numeric = false;
+        pid.toUInt(&numeric);
+        if (!numeric) {
+            continue;
+        }
+        QFile comm(u"/proc/%1/comm"_s.arg(pid));
+        if (!comm.open(QIODevice::ReadOnly) || !emulators.contains(QString::fromUtf8(comm.readAll()).trimmed())) {
+            continue;
+        }
+        const QDir fds(u"/proc/%1/fd"_s.arg(pid));
+        for (const auto& fd : fds.entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+            const auto target = QFile::symLinkTarget(fds.filePath(fd));
+            if (target != u"/dev/ptmx" && target != u"/dev/pts/ptmx") {
+                continue;
+            }
+            QFile info(u"/proc/%1/fdinfo/%2"_s.arg(pid, fd));
+            if (!info.open(QIODevice::ReadOnly)) {
+                continue;
+            }
+            for (const auto& line : QString::fromUtf8(info.readAll()).split(u'\n')) {
+                if (line.startsWith(u"tty-index:")) {
+                    ptys.insert(line.mid(10).trimmed());
+                }
+            }
+        }
+    }
+    return ptys;
+}
+
 void applyTerms(const Paths& paths, const QString& sequences, const ThemeOptions& options) {
     const auto bytes = sequences.toUtf8();
     writeFileAtomic(paths.burlStateDir + u"/sequences.txt", bytes);
@@ -165,10 +203,9 @@ void applyTerms(const Paths& paths, const QString& sequences, const ThemeOptions
         return;
     }
 
+    const auto ptys = emulatorPtys();
     for (const auto& name : QDir(u"/dev/pts"_s).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
-        bool numeric = false;
-        name.toUInt(&numeric);
-        if (!numeric) {
+        if (!ptys.contains(name)) {
             continue;
         }
         // Non-blocking so a stuck terminal doesn't hang the whole apply.
