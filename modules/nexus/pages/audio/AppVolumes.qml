@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Services.Pipewire
@@ -23,16 +24,6 @@ PageBase {
         width: root.cappedWidth
         spacing: Tokens.spacing.extraSmall / 2
 
-        StyledText {
-            Layout.fillWidth: true
-            Layout.leftMargin: Tokens.padding.small
-            Layout.bottomMargin: Tokens.spacing.medium
-            text: qsTr("Choose an output and adjust the volume for each app playing audio.")
-            color: Woodland.creamSecondary
-            font: Tokens.font.body.small
-            wrapMode: Text.WordWrap
-        }
-
         ItemList {
             id: streamList
 
@@ -48,7 +39,7 @@ PageBase {
                 values: [...Audio.streams]
             }
 
-            delegate: ColumnLayout {
+            delegate: ConnectedRect {
                 id: stream
 
                 required property PwNode modelData
@@ -56,40 +47,76 @@ PageBase {
 
                 anchors.left: streamList.list.contentItem.left
                 anchors.right: streamList.list.contentItem.right
-                spacing: Tokens.spacing.extraSmall / 2
-                property bool outputsExpanded: false
+                first: index === 0
+                last: index === streamList.list.count - 1
+                implicitHeight: row.implicitHeight + Tokens.padding.small * 2
                 readonly property var targets: [...Pipewire.linkGroups.values]
                     .filter(link => link.source?.id === modelData.id)
                     .map(link => link.target)
                     .filter(node => Audio.sinks.some(sink => sink.id === node.id))
 
-                SliderRow {
-                    first: true
-                    icon: Icons.getVolumeIcon(stream.modelData?.audio?.volume ?? 0, stream.modelData?.audio?.muted ?? false)
-                    label: Audio.getStreamName(stream.modelData)
-                    valueLabel: Math.round(value * 100) + "%"
-                    value: stream.modelData?.audio?.volume ?? 0
-                    enabled: !stream.modelData?.audio?.muted
-                    onMoved: v => Audio.setStreamVolume(stream.modelData, v)
-                }
+                RowLayout {
+                    id: row
+                    anchors.fill: parent
+                    anchors.leftMargin: Tokens.padding.medium
+                    anchors.rightMargin: Tokens.padding.medium
+                    spacing: Tokens.spacing.small
 
-                IconTextButton {
-                    Layout.fillWidth: true
-                    text: stream.targets.length > 0
-                        ? stream.targets.map(node => Audio.outputName(node)).join(", ")
-                        : qsTr("Choose output")
-                    icon: stream.outputsExpanded ? "expand_less" : "expand_more"
-                    onClicked: stream.outputsExpanded = !stream.outputsExpanded
-                }
+                    StyledText {
+                        Layout.preferredWidth: 110
+                        Layout.maximumWidth: stream.width * 0.2
+                        text: Audio.getStreamName(stream.modelData)
+                        elide: Text.ElideRight
+                        font: Tokens.font.body.small
+                    }
 
-                AudioDeviceList {
-                    visible: stream.outputsExpanded
-                    nodes: Audio.sinks
-                    currentId: stream.targets[0]?.id ?? -1
-                    enabled: !Audio.routing
-                    onSelected: node => {
-                        Audio.setStreamOutput(stream.modelData, node);
-                        stream.outputsExpanded = false;
+                    StyledSlider {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 60
+                        implicitHeight: 32
+                        enabled: !Audio.getStreamMuted(stream.modelData)
+                        value: stream.modelData?.audio?.volume ?? 0
+                        onInteraction: v => Audio.setStreamVolume(stream.modelData, v)
+                    }
+
+                    StyledText {
+                        Layout.preferredWidth: 42
+                        text: Math.round((stream.modelData?.audio?.volume ?? 0) * 100) + "%"
+                        horizontalAlignment: Text.AlignRight
+                        font: Tokens.font.label.small
+                    }
+
+                    ComboBox {
+                        id: output
+                        Layout.preferredWidth: 210
+                        Layout.maximumWidth: stream.width * 0.38
+                        implicitHeight: 32
+                        enabled: !Audio.routing
+                        model: Audio.sinks
+                        textRole: "description"
+                        currentIndex: Audio.sinks.findIndex(node => node.id === stream.targets[0]?.id)
+                        displayText: currentIndex < 0 ? qsTr("Choose output") : Audio.outputName(Audio.sinks[currentIndex])
+                        onActivated: index => Audio.setStreamOutput(stream.modelData, Audio.sinks[index])
+                        palette.button: Colours.palette.m3surfaceContainerHigh
+                        palette.buttonText: Colours.palette.m3onSurface
+                        palette.base: Colours.palette.m3surfaceContainerHigh
+                        palette.text: Colours.palette.m3onSurface
+                        palette.highlight: Colours.palette.m3secondaryContainer
+                        palette.highlightedText: Colours.palette.m3onSecondaryContainer
+                        background: StyledRect {
+                            radius: Tokens.rounding.small
+                            color: Colours.palette.m3surfaceContainerHigh
+                        }
+                        contentItem: StyledText {
+                            text: output.displayText
+                            font: Tokens.font.label.small
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            leftPadding: Tokens.padding.small
+                            rightPadding: output.indicator.width + Tokens.padding.small
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: displayText
                     }
                 }
             }

@@ -16,7 +16,6 @@ Item {
     id: root
 
     required property PopoutState popouts
-    property bool appsExpanded: false
 
     // Carved groove divider: shadow line on parchment, pale scratch on dark bark
     readonly property color groove: Qt.alpha(Colours.light ? Woodland.barkShaded : Woodland.parchmentEdge, 0.4)
@@ -225,68 +224,6 @@ Item {
 
                     value: Audio.volume
                     onInteraction: value => Audio.setVolume(value)
-                }
-            }
-
-            StyledRect {
-                Layout.fillWidth: true
-                Layout.topMargin: Tokens.spacing.medium
-                implicitHeight: 1
-                color: root.groove
-                visible: Audio.streams.length > 0
-            }
-
-            IconTextButton {
-                Layout.fillWidth: true
-                text: qsTr("Apps (%1)").arg(Audio.streams.length)
-                icon: root.appsExpanded ? "expand_less" : "expand_more"
-                visible: Audio.streams.length > 0
-                onClicked: root.appsExpanded = !root.appsExpanded
-            }
-
-            Repeater {
-                model: ScriptModel {
-                    values: root.appsExpanded ? [...Audio.streams] : []
-                }
-
-                RowLayout {
-                    id: stream
-
-                    required property PwNode modelData
-
-                    Layout.fillWidth: true
-                    spacing: Tokens.spacing.medium
-
-                    MaterialIcon {
-                        text: Icons.getVolumeIcon(stream.modelData?.audio?.volume ?? 0, stream.modelData?.audio?.muted ?? false)
-                        color: Colours.palette.m3onSurfaceVariant
-                        fontStyle: Tokens.font.icon.small
-
-                        MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -Tokens.padding.extraSmall
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: Audio.setStreamMuted(stream.modelData, !Audio.getStreamMuted(stream.modelData))
-                        }
-                    }
-
-                    StyledText {
-                        Layout.maximumWidth: 120
-                        text: Audio.getStreamName(stream.modelData)
-                        elide: Text.ElideRight
-                        color: Colours.palette.m3onSurfaceVariant
-                        font: Tokens.font.body.small
-                    }
-
-                    StyledSlider {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 90
-                        implicitHeight: Tokens.padding.medium * 3
-
-                        enabled: !Audio.getStreamMuted(stream.modelData)
-                        value: stream.modelData?.audio?.volume ?? 0
-                        onInteraction: v => Audio.setStreamVolume(stream.modelData, v)
-                    }
                 }
             }
 
