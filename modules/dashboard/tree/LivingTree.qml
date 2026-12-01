@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import "SpatialNavigation.js" as SpatialNavigation
+import QtQuick.Controls
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
@@ -796,12 +797,19 @@ Item {
         onClicked: root.dismiss()
     }
 
-    Image {
-        visible: false
-        asynchronous: true
-        source: root.onScreen && !root.cameraMoving && root.openP > 0.999 && root.roomP > 0.999
-            && root.sections.some(s => s.id === "tasks" && s.enabled)
-            ? Quickshell.shellPath("assets/images/book/tasks/opening-sheet.png") : ""
+    Repeater {
+        model: root.sections.filter(section => section.enabled && section.component)
+        delegate: Image {
+            required property var modelData
+            readonly property int columns: modelData.id === "tasks" ? 7 : 5
+            visible: false
+            asynchronous: true
+            sourceSize: Qt.size(columns * 720, columns * 500)
+            source: Ambience.grow && !GameMode.pauseAnimations && root.onScreen
+                && !root.cameraMoving && root.openP > 0.999 && root.roomP > 0.999
+                ? Quickshell.shellPath("assets/images/book/"
+                    + (modelData.id === "dashboard" ? "" : modelData.id + "/") + "opening-sheet.png") : ""
+        }
     }
 
     Repeater {
@@ -1561,7 +1569,7 @@ Item {
 
         Behavior on flightP {
             enabled: Ambience.grow && !GameMode.pauseAnimations
-            NumberAnimation { duration: 1000; easing.type: Easing.Linear }
+            NumberAnimation { duration: 650; easing.type: Easing.Linear }
         }
 
         readonly property real travelP: {
@@ -1569,10 +1577,9 @@ Item {
             return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
         }
         readonly property real unfurlP: (1 - Math.cos(Math.PI * CUtils.clamp((stage.flightP - 0.38) / 0.62, 0, 1))) / 2
-        property real natW: 640
         property real natH: 420
-        readonly property real openW: stage.largePage ? Math.min(1600, root.geomW * 0.90) : Math.min(root.stageZoneW, Math.max(560, (stage.natW + 56)/0.82))
-        readonly property real openH: stage.largePage ? root.geomH * 0.86 : Math.min(root.geomH * 0.70, Math.max(430, stage.natH + 94))
+        readonly property real openW: Math.min(1600, root.geomW * 0.90)
+        readonly property real openH: root.geomH * 0.80
 
         // 48ms + 2px hysteresis, the cardSettle recipe: re-latch only once the
         // pane has stopped changing its mind, and ignore sub-pixel churn.
@@ -1584,10 +1591,7 @@ Item {
                 const it = sectionContent.item;
                 if (!it)
                     return;
-                const w = it.implicitWidth;
                 const h = it.implicitHeight;
-                if (w > 0 && Math.abs(w - stage.natW) > 2)
-                    stage.natW = w;
                 if (h > 0 && Math.abs(h - stage.natH) > 2)
                     stage.natH = h;
             }
@@ -1610,7 +1614,7 @@ Item {
         x: (stage.anchor?.x ?? root.geomW/2) * (1-stage.travelP)
             + root.stageZoneX*stage.travelP - width/2
         y: (stage.anchor?.y ?? root.geomH/2) * (1-stage.travelP)
-            + (root.geomH/2 + (stage.largePage ? 0 : height*0.10))*stage.travelP - height/2
+            + (root.geomH/2)*stage.travelP - height/2
         scale: 0.08 + 0.92*stage.travelP
         opacity: CUtils.clamp(stage.flightP*5, 0, 1)
         rotation: -8*(1-stage.travelP)
@@ -1637,24 +1641,33 @@ Item {
             onRenderReadyChanged: stage.syncFlight()
             opening: stage.unfurlP
             preparing: stage.isOpenNow || stage.flightP > 0
+            animateOpening: Ambience.grow && !GameMode.pauseAnimations
             title: stage.sectionObj?.text ?? ""
-                        coverId: stage.sectionObj?.id ?? "dashboard"
+            coverId: stage.sectionObj?.id ?? "dashboard"
             accent: root.sectionAccent(stage.orbIdx)
             onCloseRequested: root.foldSection(stage.sectionId)
 
-            Loader {
-                id: sectionContent
+            Flickable {
+                id: pageViewport
+                anchors.fill: parent
+                clip: true
+                contentWidth: sectionContent.width
+                contentHeight: sectionContent.height
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: !stage.largePage
+                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.horizontal: ScrollBar {}
 
-                readonly property real fitScale: stage.largePage ? 1 : Math.max(0.01, Math.min(1,
-                    parent.width/Math.max(1, stage.natW), parent.height/Math.max(1, stage.natH)))
-                width: parent.width/fitScale
-                height: parent.height/fitScale
-                scale: fitScale
-                transformOrigin: Item.TopLeft
-                active: root.onScreen && (stage.isOpenNow || stage.flightP > 0.01)
-                asynchronous: true
-                sourceComponent: stage.sectionObj?.component ?? null
-                onLoaded: natSettle.restart()
+                Loader {
+                    id: sectionContent
+
+                    width: stage.largePage ? pageViewport.width : Math.max(pageViewport.width, 520)
+                    height: stage.largePage ? pageViewport.height : Math.max(pageViewport.height, stage.natH)
+                    active: root.onScreen && (stage.isOpenNow || stage.flightP > 0.01)
+                    asynchronous: true
+                    sourceComponent: stage.sectionObj?.component ?? null
+                    onLoaded: natSettle.restart()
+                }
             }
         }
     }

@@ -135,12 +135,14 @@ Item {
         }
     }
 
-    RowLayout {
+    GridLayout {
         id: content
+        columns: root.width < 800 ? 1 : 2
 
         anchors.left: parent.left
         anchors.right: parent.right
-        spacing: root.living ? Tokens.spacing.extraLarge : Tokens.spacing.medium
+        columnSpacing: root.living ? Tokens.spacing.extraLarge : Tokens.spacing.medium
+        rowSpacing: Tokens.spacing.medium
         visible: !placeholder.active
 
         ColumnLayout {
@@ -149,8 +151,11 @@ Item {
             Layout.fillWidth: true
             spacing: Tokens.spacing.medium
 
-            RowLayout {
-                spacing: Tokens.spacing.medium
+            GridLayout {
+                columns: Math.max(1, Math.floor(root.width / 380))
+                Layout.fillWidth: true
+                columnSpacing: Tokens.spacing.medium
+                rowSpacing: Tokens.spacing.medium
                 visible: cpuCard.active || gpuCard.active
 
                 WrappedLoader {
@@ -202,8 +207,11 @@ Item {
                 }
             }
 
-            RowLayout {
-                spacing: Tokens.spacing.medium
+            GridLayout {
+                columns: Math.max(1, Math.floor(root.width / 380))
+                Layout.fillWidth: true
+                columnSpacing: Tokens.spacing.medium
+                rowSpacing: Tokens.spacing.medium
                 visible: storageCard.active || networkCard.active || memoryCard.active
 
                 WrappedLoader {

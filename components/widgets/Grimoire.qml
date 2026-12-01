@@ -11,6 +11,7 @@ Item {
 
     property real opening: 1
     property bool preparing: opening > 0
+    property bool animateOpening: true
     property string title: ""
     property string coverId: "dashboard"
     readonly property string assetDirectory: "assets/images/book/" + (["media", "performance", "weather", "tasks"].includes(coverId) ? coverId + "/" : "")
@@ -27,7 +28,7 @@ Item {
     readonly property bool detailedOpening: coverId === "tasks"
     readonly property int coverFrame: Math.round(Math.max(0, Math.min(1, opening)) * (renderedFrames - 1))
     readonly property int renderedFrames: detailedOpening ? 49 : 25
-    readonly property bool renderReady: openingSheet.status === Image.Ready && finalPage.status === Image.Ready
+    readonly property bool renderReady: finalPage.status === Image.Ready && (!animateOpening || openingSheet.status === Image.Ready)
     default property alias content: contentHost.data
 
     signal closeRequested()
@@ -48,7 +49,8 @@ Item {
             y: -Math.floor(root.coverFrame / columns) * book.height
             width: book.width * columns
             height: book.height * columns
-            source: root.preparing ? Quickshell.shellPath(root.assetDirectory + "opening-sheet.png") : ""
+            source: root.preparing && root.animateOpening ? Quickshell.shellPath(root.assetDirectory + "opening-sheet.png") : ""
+            sourceSize: Qt.size(columns * 720, columns * 500)
             asynchronous: true
             smooth: true
         }

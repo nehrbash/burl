@@ -1,0 +1,64 @@
+property var cycleState: Qt.createQmlObject('import Quickshell; import qs.components; ScreenState { modelData: Quickshell.screens[0] }', host)
+property var ids: ['dashboard', 'tasks', 'media', 'performance', 'weather', 'tasks']
+property int step: -1
+property double started: Date.now()
+property bool captured: false
+function findStage(item, id) {
+    if (item.sectionId === id && item.flightP !== undefined) return item;
+    for (const child of item.children ?? []) {
+        const found = findStage(child, id);
+        if (found) return found;
+    }
+    return null;
+}
+function findViewport(item) {
+    if (item.contentHeight !== undefined && item.flickableDirection !== undefined) return item;
+    for (const child of item.children ?? []) {
+        const found = findViewport(child);
+        if (found) return found;
+    }
+    return null;
+}
+Timer {
+    interval: 100
+    repeat: true
+    running: host.step < host.ids.length
+    onTriggered: {
+        if (host.step === -1) {
+            host.cycleState.openRoom('dashboard', 'key');
+            host.step = 0;
+            host.started = Date.now();
+            host.cycleState.selectDashboardSection(host.ids[host.step]);
+        }
+        const stage = host.findStage(subject, host.ids[host.step]);
+        if (!stage || stage.flightP < 0.999) {
+            if (Date.now() - host.started > 10000) { console.error('BOOK-FAIL', host.ids[host.step]); Qt.quit(); }
+            return;
+        }
+        if (!host.captured) {
+            console.log('BOOK-OPEN', host.ids[host.step], Date.now() - host.started, stage.width, stage.height);
+            host.captured = true;
+            const viewport = host.findViewport(stage);
+            if (!viewport || viewport.width <= 0 || viewport.height <= 0
+                    || viewport.contentWidth > viewport.width + 1) {
+                console.error('BOOK-FAIL', 'page overflows horizontally', host.ids[host.step]);
+                Qt.quit();
+                return;
+            }
+            if (viewport.contentHeight > viewport.height) {
+                viewport.contentY = viewport.contentHeight - viewport.height;
+                if (viewport.contentY <= 0) {
+                    console.error('BOOK-FAIL', 'page cannot scroll', host.ids[host.step]);
+                    Qt.quit();
+                    return;
+                }
+            }
+        }
+        if (Date.now() - host.started < 2500) return;
+        host.step++;
+        host.captured = false;
+        host.started = Date.now();
+        if (host.step < host.ids.length) host.cycleState.selectDashboardSection(host.ids[host.step]);
+        else console.log('BOOK-PASS');
+    }
+}

@@ -18,7 +18,7 @@ Item {
     property bool living: false
 
     implicitWidth: Tokens.sizes.dashboard.mediaTabWidth
-    implicitHeight: Tokens.sizes.dashboard.mediaTabHeight
+    implicitHeight: width < 1000 ? 760 : Tokens.sizes.dashboard.mediaTabHeight
 
     BackgroundShapes {
         id: material
@@ -33,8 +33,10 @@ Item {
 
         CoverVisualiser {
             folio: material.folio
-            Layout.fillHeight: true
-            implicitWidth: Tokens.sizes.dashboard.mediaSectionWidth
+            Layout.fillHeight: root.width >= 1000
+            Layout.preferredHeight: implicitWidth
+            Layout.alignment: Qt.AlignTop
+            implicitWidth: root.width < 1000 ? 240 : Tokens.sizes.dashboard.mediaSectionWidth
         }
 
         Item {
@@ -142,8 +144,10 @@ Item {
                 asynchronous: true
                 active: opacity > 0
 
-                sourceComponent: RowLayout {
-                    spacing: Tokens.spacing.extraLarge
+                sourceComponent: GridLayout {
+                    columns: root.width < 1000 ? 1 : 2
+                    columnSpacing: Tokens.spacing.extraLarge
+                    rowSpacing: Tokens.spacing.extraLarge
 
                     Details {
                         folio: material.folio
@@ -151,7 +155,9 @@ Item {
                     }
 
                     LyricsAndSelector {
+                        Layout.fillWidth: true
                         Layout.fillHeight: true
+                        Layout.minimumHeight: root.width < 1000 ? 320 : 0
                         implicitWidth: Tokens.sizes.dashboard.mediaSectionWidth
                     }
                 }

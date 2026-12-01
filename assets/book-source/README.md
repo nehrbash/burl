@@ -43,3 +43,6 @@ are 1440×1000; other sections use 25 opening frames at 720×500. `book-25.png` 
 section. `registration.json` defines the rendered page rectangle. Update the
 four registration constants in `Grimoire.qml` when changing the camera.
 Regression checks compare them and verify projected hinge and cover motion.
+
+Runtime opening textures use 720×500 pixels per pose, including the 49-pose
+task sheet. The higher-resolution originals remain available for export.

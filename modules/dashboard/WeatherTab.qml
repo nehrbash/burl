@@ -201,9 +201,11 @@ Item {
             color: Colours.palette.m3onSurface
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Tokens.spacing.medium
+            columns: Math.max(1, Math.min(7, Math.floor(root.width / 140)))
+            columnSpacing: Tokens.spacing.medium
+            rowSpacing: Tokens.spacing.medium
 
             Repeater {
                 id: forecastRepeater
