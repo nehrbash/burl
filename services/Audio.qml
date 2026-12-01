@@ -80,6 +80,24 @@ Singleton {
         Pipewire.preferredDefaultAudioSource = newSource;
     }
 
+    function setStreamOutput(stream: PwNode, output: PwNode): void {
+        if (!stream || !output || routeProcess.running)
+            return;
+        routeProcess.command = ["pw-metadata", "-n", "default", String(stream.id),
+                                "target.object", output.name, "Spa:String"];
+        routeProcess.running = true;
+    }
+
+    readonly property bool routing: routeProcess.running
+
+    Process {
+        id: routeProcess
+        onExited: (code, status) => {
+            if (code !== 0)
+                Toaster.toast(qsTr("Could not change app output"), qsTr("Check that the output device is still connected."), "error");
+        }
+    }
+
     function outputName(output: var): string {
         if (!output)
             return qsTr("Unknown Device");

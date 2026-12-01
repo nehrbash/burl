@@ -16,6 +16,7 @@ Item {
     id: root
 
     required property PopoutState popouts
+    property bool appsExpanded: false
 
     // Carved groove divider: shadow line on parchment, pale scratch on dark bark
     readonly property color groove: Qt.alpha(Colours.light ? Woodland.barkShaded : Woodland.parchmentEdge, 0.4)
@@ -39,15 +40,6 @@ Item {
         anchors.right: parent.right
         anchors.margins: Tokens.padding.medium
         spacing: Tokens.spacing.small
-        IconTextButton {
-            Layout.fillWidth: true
-            visible: Config.general.apps.audio.length > 0
-            verticalPadding: Tokens.padding.extraSmall
-            text: qsTr("Effects and mixer")
-            icon: "equalizer"
-            onClicked: Quickshell.execDetached(Config.general.apps.audio)
-        }
-
         IconTextButton {
             Layout.fillWidth: true
             inactiveColour: Colours.palette.m3primaryContainer
@@ -244,15 +236,17 @@ Item {
                 visible: Audio.streams.length > 0
             }
 
-            StyledText {
-                text: qsTr("Apps")
-                font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+            IconTextButton {
+                Layout.fillWidth: true
+                text: qsTr("Apps (%1)").arg(Audio.streams.length)
+                icon: root.appsExpanded ? "expand_less" : "expand_more"
                 visible: Audio.streams.length > 0
+                onClicked: root.appsExpanded = !root.appsExpanded
             }
 
             Repeater {
                 model: ScriptModel {
-                    values: [...Audio.streams]
+                    values: root.appsExpanded ? [...Audio.streams] : []
                 }
 
                 RowLayout {

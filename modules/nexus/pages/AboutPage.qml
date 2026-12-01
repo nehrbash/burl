@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import Quickshell.Io
 import Burl
 import Burl.Config
@@ -15,6 +16,7 @@ PageBase {
 
     property string quickshellVersion
     property string cliVersion
+    readonly property string shellVersion: Quickshell.env("BURL_SHELL_VERSION") || qsTr("Development checkout")
 
     title: qsTr("About")
 
@@ -74,7 +76,7 @@ PageBase {
 
                 StyledText {
                     Layout.alignment: Qt.AlignHCenter
-                    text: CUtils.version ? `v${CUtils.version}` : "…"
+                    text: root.shellVersion
                     color: Colours.palette.m3onSurfaceVariant
                     font: Tokens.font.body.medium
                 }
@@ -119,7 +121,12 @@ PageBase {
         InfoRow {
             first: true
             label: qsTr("Shell")
-            value: CUtils.version || "…"
+            value: root.shellVersion
+        }
+
+        InfoRow {
+            label: qsTr("Plugin")
+            value: Quickshell.env("BURL_PLUGIN_VERSION") || CUtils.version || "…"
         }
 
         InfoRow {
