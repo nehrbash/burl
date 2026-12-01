@@ -247,6 +247,16 @@ Item {
         IconTextButton {
             Layout.fillWidth: true
             Layout.topMargin: Tokens.spacing.medium
+            visible: Config.general.apps.audio.length > 0
+            verticalPadding: Tokens.padding.extraSmall
+            text: qsTr("Effects and mixer")
+            icon: "equalizer"
+            onClicked: Quickshell.execDetached(Config.general.apps.audio)
+        }
+
+        IconTextButton {
+            Layout.fillWidth: true
+            Layout.topMargin: Tokens.spacing.medium
             inactiveColour: Colours.palette.m3primaryContainer
             inactiveOnColour: Colours.palette.m3onPrimaryContainer
             verticalPadding: Tokens.padding.extraSmall
