@@ -13,6 +13,7 @@ QtObject {
 
     property bool popup
     property bool closed
+    property bool destroying
     // Number of identical notifications folded into this one (1 = no repeats).
     property int count: 1
     property var locks: new Set()
@@ -91,6 +92,7 @@ QtObject {
 
     readonly property Connections conn: Connections {
         function onClosed(): void {
+            notif.notification = null;
             notif.close();
         }
 
@@ -222,8 +224,15 @@ QtObject {
         closed = true;
         if (locks.size > 0)
             return false;
-        notification?.dismiss();
-        destroy();
+        if (!destroying) {
+            destroying = true;
+            // Dismiss emits closed synchronously.
+            const live = notification;
+            notification = null;
+            live?.dismiss();
+            // The last lock may be released during delegate destruction.
+            Qt.callLater(() => notif.destroy());
+        }
         return true;
     }
 
