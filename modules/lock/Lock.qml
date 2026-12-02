@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Burl
 import qs.components.misc
 
 Scope {
@@ -14,9 +15,20 @@ Scope {
 
         signal unlock
 
-        // The flag outlives the shell, so a restart or crash while locked re-locks at startup
-        // (Hyprland's allow_session_lock_restore hands the held lock to the new client).
-        onLockedChanged: Quickshell.execDetached(["sh", "-c", locked ? `touch "$XDG_RUNTIME_DIR/burl-lock-on-start"` : `rm -f "$XDG_RUNTIME_DIR/burl-lock-on-start"`])
+        onLockedChanged: {
+            if (locked) {
+                restartFlag.path = `${Quickshell.env("XDG_RUNTIME_DIR")}/burl-lock-on-start`;
+                restartFlag.setText("locked\n");
+            }
+        }
+        // Quickshell 0.3.2 omits lockedChanged when releasing the lock.
+        onSecureChanged: {
+            if (!secure) {
+                CUtils.deleteFile(Qt.resolvedUrl(restartFlag.path));
+                // FileView skips writes matching its cached contents.
+                restartFlag.path = "";
+            }
+        }
 
         LockSurface {
             lock: lock
@@ -30,12 +42,18 @@ Scope {
         lock: lock
     }
 
+    FileView {
+        id: restartFlag
+        preload: false
+        // Detached writes can finish after an unlock or a replacement shell starts.
+        blockWrites: true
+    }
+
     Process {
-        // greetd's warm login (systems/oceania.scm) and a lock held when the
-        // previous shell exited both leave this flag; rm doubles as an atomic claim.
         id: bootLockCheck
 
-        command: ["sh", "-c", `rm "$XDG_RUNTIME_DIR/burl-lock-on-start" 2> /dev/null && echo locked || true`]
+        // Keep recovery armed until the compositor confirms an unlock.
+        command: ["sh", "-c", `test -f "$XDG_RUNTIME_DIR/burl-lock-on-start" && echo locked || true`]
         running: true
         stdout: StdioCollector {
             onStreamFinished: {
