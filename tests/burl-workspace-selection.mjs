@@ -61,3 +61,27 @@ test("workspace controls close only after an intentional click or wheel selectio
     assert.match(bar, /function handleWheel\([\s\S]*ShellState\.selectWorkspace\(/);
     assert.match(graph, /kind: "workspace",[\s\S]*onClicked: \(\) => ShellState\.selectWorkspace\(/);
 });
+
+test("special workspace branches stay separate when numeric IDs collide", () => {
+    const source = readFileSync(new URL("../modules/bar/popouts/WorkspaceApps.qml", import.meta.url), "utf8");
+    const body = source.match(/readonly property var windows: \{([\s\S]*?)\n    \}/)[1];
+    const windows = [
+        { workspace: { id: -1, name: "special:mini" }, app: "emacs" },
+        { workspace: { id: -1, name: "special:spot" }, app: "spotify" },
+        { workspace: { id: -1, name: "special:spot" }, app: "cava" },
+        { workspace: { id: 1, name: "1" }, app: "browser", activated: true },
+        { workspace: { id: 1, name: "1" }, app: "terminal" },
+    ];
+    for (const [name, expected] of [
+        ["special:mini", ["emacs"]],
+        ["special:spot", ["spotify", "cava"]],
+        ["1", ["terminal"]],
+        ["special:missing", []],
+    ]) {
+        const actual = runInNewContext(`(function() {${body}})()`, {
+            Hypr: { toplevels: { values: windows } },
+            root: { popouts: { workspaceName: name } },
+        });
+        assert.deepEqual(Array.from(actual, window => window.app), expected);
+    }
+});

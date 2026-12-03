@@ -55,12 +55,12 @@ Item {
     readonly property var specialWsList: Hypr.workspaces.values.filter(w => w.name.startsWith("special:") && (!GlobalConfig.bar.workspaces.perMonitorWorkspaces || w.monitor === Hypr.monitorFor(screen)))
 
     // Hit-test for Bar.checkPopout — y in this item's coordinate space.
-    // Covers normal and special workspaces; returns [wsId, centerY in this
+    // Covers normal and special workspaces; returns [workspaceName, centerY in this
     // item's space] or null.
     function workspaceInfoAt(y: real): var {
         const w = layout.childAt(layout.width / 2, root.mapToItem(layout, 0, y).y) as Workspace;
         if (w)
-            return [w.ws, w.mapToItem(root, 0, w.size / 2).y];
+            return [String(w.ws), w.mapToItem(root, 0, w.size / 2).y];
 
         if (specialWs.item) {
             const sy = root.mapToItem(specialWs, 0, y).y;

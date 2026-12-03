@@ -3,7 +3,7 @@ import QtQuick
 QtObject {
     property string currentName
     property bool hasCurrent
-    property int workspaceId: -1
+    property string workspaceName: ""
     // Opened deliberately (keyboard / click) rather than by hover, so it must
     // survive the pointer leaving the shell window
     property bool pinned

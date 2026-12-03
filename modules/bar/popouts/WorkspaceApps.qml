@@ -15,7 +15,7 @@ Item {
 
     required property PopoutState popouts
 
-    readonly property int branchSeed: Math.abs(popouts.workspaceId) * 47 + 13
+    readonly property int branchSeed: Array.from(popouts.workspaceName).reduce((seed, ch) => (seed * 31 + ch.charCodeAt(0)) % 65521, 13)
     readonly property bool branchFlipped: branchSeed % 3 === 0
     readonly property real branchAspect: 0.32 + Branch.random(branchSeed) * 0.16
     readonly property real branchSilhouette: [-0.1, 0.1, 0][branchSeed % 3]
@@ -49,8 +49,8 @@ Item {
     }
 
     readonly property var windows: {
-        const all = Hypr.toplevels.values.filter(c => c.workspace?.id === root.popouts.workspaceId);
-        if (root.popouts.workspaceId < 0)
+        const all = Hypr.toplevels.values.filter(c => c.workspace?.name === root.popouts.workspaceName);
+        if (root.popouts.workspaceName.startsWith("special:"))
             return all;
         const active = all.find(t => t.activated) ?? all[0];
         return all.filter(t => t !== active);

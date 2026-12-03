@@ -27,7 +27,7 @@ Item {
 
     property alias currentName: popoutState.currentName
     property alias hasCurrent: popoutState.hasCurrent
-    property alias workspaceId: popoutState.workspaceId
+    property alias workspaceName: popoutState.workspaceName
     property alias pinned: popoutState.pinned
     property real currentCenter
 

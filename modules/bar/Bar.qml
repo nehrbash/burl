@@ -87,7 +87,7 @@ ColumnLayout {
             const minCount = info && info[0] < 0 ? 1 : 2;
             const count = info ? Hypr.toplevels.values.filter(c => c.workspace?.id === info[0]).length : 0;
             if (count >= minCount) {
-                popouts.workspaceId = info[0];
+                popouts.workspaceName = info[0];
                 popouts.currentName = "workspaceapps";
                 popouts.currentCenter = wsComp.mapToItem(root, 0, info[1]).y;
                 popouts.hasCurrent = true;

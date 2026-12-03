@@ -23,10 +23,10 @@ Item {
     implicitHeight: view.contentHeight
 
     // Hit-test for the workspace branch popout — y in this item's space.
-    // Returns [wsId, centerY] or null.
+    // Returns [wsName, centerY] or null.
     function wsAt(y: real): var {
         const d = view.itemAt(view.width / 2, y + view.contentY) as SpecialWsDelegate;
-        return d ? [d.wsId, d.y - view.contentY + d.implicitHeight / 2] : null;
+        return d ? [d.wsName, d.y - view.contentY + d.implicitHeight / 2] : null;
     }
 
     ListView {
@@ -135,30 +135,27 @@ Item {
         readonly property bool isActive: modelData?.name === root.activeSpecial
             && Config.bar.workspaces.activeIndicator
         readonly property int size: Tokens.sizes.bar.innerWidth
-        property int wsId
+        property string wsName
         property string icon
 
-        readonly property bool hasWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces && Hypr.toplevels.values.some(c => c.workspace?.id === ws.wsId)
+        readonly property bool hasWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces && Hypr.toplevels.values.some(c => c.workspace?.name === ws.wsName)
 
         anchors.left: view.contentItem.left
         anchors.right: view.contentItem.right
         implicitHeight: size + (hasWindows ? windowLoader.height * 0.55 : 0)
 
         Component.onCompleted: {
-            wsId = modelData.id;
+            wsName = modelData.name;
             icon = Icons.getSpecialWsIcon(modelData.name);
         }
 
         // modelData gets destroyed before the remove anim finishes
         Connections {
-            function onIdChanged(): void {
-                if (ws.modelData)
-                    ws.wsId = ws.modelData.id;
-            }
-
             function onNameChanged(): void {
-                if (ws.modelData)
+                if (ws.modelData) {
+                    ws.wsName = ws.modelData.name;
                     ws.icon = Icons.getSpecialWsIcon(ws.modelData.name);
+                }
             }
 
             target: ws.modelData ?? null
@@ -241,7 +238,7 @@ Item {
             sourceComponent: BarkSocket {
                 id: appSeal
                 readonly property string activeClass: {
-                    const tls = Hypr.toplevels.values.filter(c => c.workspace?.id === ws.wsId);
+                    const tls = Hypr.toplevels.values.filter(c => c.workspace?.name === ws.wsName);
                     const active = tls.find(t => t.activated) ?? tls[0];
                     return active ? (active.lastIpcObject?.class ?? active.wayland?.appId ?? "") : "";
                 }
