@@ -1,14 +1,13 @@
 #!/bin/sh
 # Satty's copy-command: reads the annotated PNG on stdin and copies it to the
-# clipboard, with rounded corners and a drop shadow when the Screenshots
-# service's polish toggle is on.
+# clipboard, run through burl-polish (rounded corners, drop shadow) when the
+# Screenshots service's polish toggle is on.
 #
 # The state file is services/Screenshots.qml's; keep the two in sync.
 
 set -eu
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/burl/screenshot-polish.json"
-RADIUS=14
 
 enabled=false
 if [ -r "$STATE" ]; then
@@ -23,17 +22,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/in.png"
 
-w=$(identify -format %w "$tmp/in.png")
-h=$(identify -format %h "$tmp/in.png")
-
-# The shadow needs a transparent margin, so the result is larger than the shot.
-if convert "$tmp/in.png" -alpha set \
-    \( -size "${w}x${h}" xc:none -fill white \
-       -draw "roundrectangle 0,0 $((w - 1)),$((h - 1)) $RADIUS,$RADIUS" \) \
-    -compose DstIn -composite \
-    \( +clone -background black -shadow 55x18+0+12 \) +swap \
-    -background none -compose Over -layers merge +repage \
-    "$tmp/out.png"; then
+if burl-polish "$tmp/in.png" "$tmp/out.png"; then
     wl-copy --type image/png <"$tmp/out.png"
 else
     wl-copy --type image/png <"$tmp/in.png"
