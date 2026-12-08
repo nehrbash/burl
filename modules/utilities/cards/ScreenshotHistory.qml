@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import Quickshell.Widgets
 import Burl.Config
 import qs.components
@@ -87,6 +88,18 @@ StyledRect {
                     color: Colours.palette.m3onSurfaceVariant
                     font: Tokens.font.label.small
                     animate: true
+                }
+
+                IconButton {
+                    icon: "rounded_corner"
+                    type: IconButton.Text
+                    isToggle: true
+                    checked: Screenshots.polish
+                    Accessible.name: qsTr("Screenshot polish")
+                    ToolTip.text: checked ? qsTr("Copied annotations get rounded corners and a shadow") : qsTr("Copied annotations stay plain")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    onClicked: Screenshots.togglePolish()
                 }
 
                 IconButton {

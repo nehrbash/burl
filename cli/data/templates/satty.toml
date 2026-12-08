@@ -22,7 +22,7 @@ resize = { mode = "smart" }
 actions-on-enter = ["save-to-clipboard", "exit"]
 actions-on-escape = ["exit"]
 # burl-screenshot-polish is wl-copy plus the optional rounded-corner and
-# shadow pass behind the Screenshot polish quick toggle.
+# shadow pass behind the Screenshots card's polish toggle.
 copy-command = "burl-screenshot-polish"
 
 # Ctrl+S lands in the burl saved-screenshots directory under the SAME bare

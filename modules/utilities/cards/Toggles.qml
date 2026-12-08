@@ -187,16 +187,6 @@ StyledRect {
                     }
                 }
                 DelegateChoice {
-                    roleValue: "screenshotPolish"
-                    delegate: Toggle {
-                        label: qsTr("Screenshot polish")
-                        activeIcon: "rounded_corner"
-                        checked: Screenshots.polish
-                        ToolTip.text: checked ? qsTr("Copied annotations get rounded corners and a shadow") : qsTr("Copied annotations stay plain")
-                        onClicked: Screenshots.togglePolish()
-                    }
-                }
-                DelegateChoice {
                     roleValue: "dnd"
                     delegate: Toggle {
                         label: qsTr("Do not disturb")

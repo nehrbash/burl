@@ -62,7 +62,6 @@ class UtilitiesConfig : public ConfigObject {
             vmap({ { u"id"_s, u"mic"_s }, { u"enabled"_s, true } }),
             vmap({ { u"id"_s, u"mouseAcceleration"_s }, { u"enabled"_s, true } }),
             vmap({ { u"id"_s, u"gameMode"_s }, { u"enabled"_s, true } }),
-            vmap({ { u"id"_s, u"screenshotPolish"_s }, { u"enabled"_s, true } }),
             vmap({ { u"id"_s, u"dnd"_s }, { u"enabled"_s, true } }),
             vmap({ { u"id"_s, u"vpn"_s }, { u"enabled"_s, false } }),
         })
