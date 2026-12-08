@@ -21,7 +21,9 @@ resize = { mode = "smart" }
 # re-copies with the annotations on it; Escape drops them.
 actions-on-enter = ["save-to-clipboard", "exit"]
 actions-on-escape = ["exit"]
-copy-command = "wl-copy"
+# burl-screenshot-polish is wl-copy plus the optional rounded-corner and
+# shadow pass behind the Screenshot polish quick toggle.
+copy-command = "burl-screenshot-polish"
 
 # Ctrl+S lands in the burl saved-screenshots directory under the SAME bare
 # timestamp convention services/Screenshots.qml parses

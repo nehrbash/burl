@@ -43,6 +43,17 @@ Singleton {
     // shelf somebody left open.
     property alias expanded: props.expanded
 
+    // Read by bin/burl-screenshot-polish, satty's copy-command, from the same
+    // state file; keep the two in sync.
+    property bool polish: false
+
+    function togglePolish(): void {
+        root.polish = !root.polish;
+        polishStorage.setText(JSON.stringify({
+            enabled: root.polish
+        }));
+    }
+
     // The preview overlay is anchored by PATH, not by index: deleting entry 3
     // shifts every index above it, and an index-anchored lightbox would
     // silently start showing a different picture. Deriving the index means a
@@ -277,6 +288,19 @@ Singleton {
     function remove(path: string): void {
         if (path)
             CUtils.deleteFile(Qt.resolvedUrl(path));
+    }
+
+    FileView {
+        id: polishStorage
+
+        path: `${Paths.state}/screenshot-polish.json`
+        onLoaded: {
+            try {
+                root.polish = JSON.parse(text()).enabled === true;
+            } catch (e) {
+                root.polish = false;
+            }
+        }
     }
 
     PersistentProperties {
