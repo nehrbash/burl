@@ -3,7 +3,7 @@ name = "burl-polish"
 version = "0.1.0"
 edition = "2021"
 description = "Round a PNG's corners and drop a soft shadow behind it"
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 png = "0.18"
