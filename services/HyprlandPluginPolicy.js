@@ -12,44 +12,27 @@ function manifest(text) {
     return paths;
 }
 
-function pausedForPowerSaver(id, powerSaver) {
-    return powerSaver && id === "hyprmist";
+function desired(choice, performance) {
+    return choice.enabled && !(performance && choice.disableInPerformance);
 }
 
-function preference(id, choices) {
-    var choice = choices[id] || {};
-    // The compositor's manifest loader enables mist unless explicitly disabled.
-    return id === "hyprmist" && typeof choice.enabled !== "boolean"
-        ? Object.assign({}, choice, { enabled: true }) : choice;
-}
-
-function desired(id, choice, performance, powerSaver) {
-    return choice.enabled && !(performance && choice.disableInPerformance) && !pausedForPowerSaver(id, powerSaver);
-}
-
-function loaderSettings(choices, performance, powerSaver) {
-    var ids = Object.keys(choices);
-    if (!ids.includes("hyprmist"))
-        ids.push("hyprmist");
-    var lines = ids.filter(id => /^[a-z0-9_-]+$/.test(id) && typeof preference(id, choices).enabled === "boolean")
-        .map(id => "  [" + JSON.stringify(id) + "] = " + desired(id, preference(id, choices), performance, powerSaver) + ",");
+function loaderSettings(choices, performance) {
+    var lines = Object.keys(choices).filter(id => /^[a-z0-9_-]+$/.test(id) && typeof choices[id].enabled === "boolean")
+        .map(id => "  [" + JSON.stringify(id) + "] = " + desired(choices[id], performance) + ",");
     return "return {\n" + lines.join("\n") + "\n}\n";
 }
 
-function entries(installed, loaded, choices, performance, powerSaver) {
+function entries(installed, loaded, choices, performance) {
     return installed.map(plugin => {
         var actual = loaded.find(item => item.name.toLowerCase() === plugin.id);
-        var choice = preference(plugin.id, choices);
-        var enabled = choice.enabled ?? !!actual;
-        var pausedForPower = enabled && pausedForPowerSaver(plugin.id, powerSaver);
+        var choice = choices[plugin.id] || {};
         return Object.assign({}, plugin, {
             name: actual?.name || plugin.id,
             loaded: !!actual,
-            enabled: enabled,
+            enabled: choice.enabled ?? !!actual,
             disableInPerformance: choice.disableInPerformance === true,
-            pausedForPowerSaver: pausedForPower,
-            paused: pausedForPower || performance && choice.enabled && choice.disableInPerformance,
-            desired: typeof choice.enabled === "boolean" ? desired(plugin.id, choice, performance, powerSaver) : !!actual && !pausedForPower
+            paused: performance && choice.enabled && choice.disableInPerformance,
+            desired: typeof choice.enabled === "boolean" ? desired(choice, performance) : !!actual
         });
     });
 }

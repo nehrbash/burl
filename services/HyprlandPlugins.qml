@@ -14,8 +14,7 @@ Singleton {
     property var loaded: []
     readonly property var choices: GlobalConfig.hyprlandPlugins
     readonly property bool performance: PowerProfiles.profile === PowerProfile.Performance
-    readonly property bool powerSaver: PowerProfiles.profile === PowerProfile.PowerSaver
-    readonly property var plugins: Policy.entries(installed, loaded, choices, performance, powerSaver)
+    readonly property var plugins: Policy.entries(installed, loaded, choices, performance)
     property bool ready: false
     property bool busy: false
     property string error: ""
@@ -46,7 +45,7 @@ Singleton {
         attempted = {};
         changed = false;
         operation = "save";
-        pendingLoaderText = Policy.loaderSettings(choices, performance, powerSaver);
+        pendingLoaderText = Policy.loaderSettings(choices, performance);
         if (pendingLoaderText === savedLoaderText)
             readLoaded();
         else
@@ -119,7 +118,6 @@ Singleton {
 
     onChoicesChanged: Qt.callLater(refresh)
     onPerformanceChanged: Qt.callLater(refresh)
-    onPowerSaverChanged: Qt.callLater(refresh)
 
     FileView {
         path: Quickshell.env("BURL_HYPRLAND_PLUGIN_MANIFEST") || Quickshell.env("HOME") + "/.config/hypr-plugins.lua"
