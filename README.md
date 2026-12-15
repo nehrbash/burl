@@ -96,11 +96,12 @@ Commands marked dangerous follow the existing “Enable dangerous actions” set
 ## Hyprland integration
 
 Cellar installs the Lua modules under `~/.config/hypr/burl/`. In a custom
-Hyprland Lua configuration, load the theme after loading optional plugins:
+Hyprland Lua configuration, load plugins before the theme so it can style them:
 
 ```lua
 local config = os.getenv("XDG_CONFIG_HOME") or os.getenv("HOME") .. "/.config"
 local burl = dofile(config .. "/hypr/burl/init.lua")
+burl.plugins({ hyprbars = false })
 local theme = burl.theme()
 theme.apply()
 burl.layer_rules()
@@ -109,8 +110,10 @@ burl.layer_rules()
 `theme.apply(overrides)` accepts a nested `hl.config` table to override colour
 roles. `theme.rgb(role)` and `theme.rgba(role, alpha)` supply colours for custom
 rules and title-bar buttons. Missing palette entries use Nocturne defaults.
-Personal layouts, bindings, application rules and plugin loading remain in
-the consuming configuration. Cellar's default configuration imports Burl directly.
+`burl.plugins(defaults)` loads the plugins listed in Home's `hypr-plugins.lua`,
+applying the choices saved from Burl's Hyprland settings page; `defaults` sets
+a plugin's state until a choice is saved, and others load. Personal layouts,
+bindings and application rules remain in the consuming configuration. Cellar's default configuration imports Burl directly.
 
 Theme changes atomically write `hypr/scheme/current.conf` and reload the active
 Hyprland instance, preserving disabled outputs. Offline changes take effect at the next compositor start;

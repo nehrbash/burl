@@ -77,6 +77,26 @@ function M.theme(path)
   return theme
 end
 
+-- Loads the plugins in the Home manifest, honouring the choices Burl's plugin
+-- settings save. DEFAULTS maps a plugin id to its state while no choice is
+-- saved; any other plugin loads.
+function M.plugins(defaults)
+  local config = os.getenv("XDG_CONFIG_HOME") or os.getenv("HOME") .. "/.config"
+  local ok, paths = pcall(dofile, config .. "/hypr-plugins.lua")
+  if not ok or type(paths) ~= "table" then return end
+  local saved_ok, saved = pcall(dofile, config .. "/hypr/plugins-generated.lua")
+  if not saved_ok or type(saved) ~= "table" then saved = {} end
+  for _, path in ipairs(paths) do
+    local id = type(path) == "string" and path:match("([^/]+)%.so$")
+    if id then
+      id = id:lower()
+      local enabled = saved[id]
+      if enabled == nil then enabled = (defaults or {})[id] ~= false end
+      if enabled then hl.plugin.load(path) end
+    end
+  end
+end
+
 function M.layer_rules()
   hl.layer_rule({ name = "burl-noanim",
     match = { namespace = "qs-(border-exclusion|area-picker)" }, no_anim = true })
