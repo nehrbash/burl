@@ -55,7 +55,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: Services.Tasks.openTasks()
+        onClicked: Services.Tasks.openTasks("tasks")
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Open tasks")
     }
