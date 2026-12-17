@@ -20,6 +20,7 @@ default.
 | `panels.json` | surface (`popout`, `window`) and maximum size per panel; the single source Rust reads |
 | `tokens.json` | woodland colours, spacing and font sizes, including Burl's own `bark` |
 | `workers.json` | extra workers for the hub; empty, panels start their own workers |
+| `settings.json`, `task-actions.json` | Burl's keybinds, screenshot cache and wallpaper fallback paths, and the four Emacs task expressions the reminders panel may run |
 | `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
 | `scheme/burl/panels/` | one `(burl panels NAME)` module per panel, exporting the hooks `(hearth panel)` resolves |
 | `assets/woodland/` | the bar's art, with its `LICENSE-BURL` |

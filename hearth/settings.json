@@ -1,0 +1,6 @@
+{
+  "keybinds": "~/.local/state/burl/keybinds.json",
+  "task_actions": "task-actions.json",
+  "screenshot_cache": "~/.cache/burl/screenshots",
+  "wallpaper_fallback": "~/.local/state/burl/wallpaper/path.txt"
+}

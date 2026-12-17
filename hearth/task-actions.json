@@ -1,0 +1,6 @@
+{
+  "toggle-clock-in-reminders": "(sn-tasks/toggle-clock-in-reminders)",
+  "toggle-pomodoro-on-clock-in": "(sn-tasks/toggle-pomodoro-on-clock-in)",
+  "end-break": "(sn-tasks/end-break)",
+  "clock-out": "(sn-tasks/clock-out)"
+}
