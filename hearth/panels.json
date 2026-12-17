@@ -1,0 +1,19 @@
+{
+  "audio": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "bluetooth": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "notifications": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "tray": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "media": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "network": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "display": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "capture": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "dashboard": {"surface": "popout", "max_width": 744, "max_height": 784},
+  "cheatsheet": {"surface": "window", "max_width": 1240, "max_height": 840},
+  "reminders": {"surface": "window", "max_width": 744, "max_height": 784},
+  "session": {"surface": "window", "max_width": 744, "max_height": 784},
+  "share": {"surface": "window", "max_width": 744, "max_height": 784},
+  "wallpaper": {"surface": "window", "max_width": 744, "max_height": 784},
+  "tailscale": {"surface": "window", "max_width": 744, "max_height": 784},
+  "syncthing": {"surface": "window", "max_width": 744, "max_height": 784},
+  "guix": {"surface": "window", "max_width": 744, "max_height": 784}
+}

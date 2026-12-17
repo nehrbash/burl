@@ -1,0 +1,28 @@
+(use-modules (burl tokens) (burl frame) (burl legacy-scale) (hearth theme) (srfi srfi-1))
+(install-tokens!)
+(define (check value message) (unless value (error message)))
+(define (key node) (assq-ref node 'key))
+
+(define nodes (burl-frame "root" 400 300))
+(check (equal? "burl-panel-surface" (key (car nodes))) "surface comes first")
+(check (every (lambda (node) (equal? "root" (assq-ref node 'parent))) nodes) "frame nodes not parented to the panel root")
+(check (= 21 (length nodes)) "surface, 4 corners x 3 pieces, 8 edges")
+(check (= 1 (length (filter (lambda (n) (equal? "burl-panel-surface" (key n))) nodes))) "one surface")
+
+(install-frame!)
+(check (equal? (map key nodes) (map key (theme-frame "root" 400 300))) "install-frame! did not set the hook")
+(theme-frame-set! #f)
+
+(define scene
+  (vector '((key . "background") (kind . "rect") (bounds . #(0 0 720 760)))
+          '((key . "title") (kind . "text") (bounds . #(10 10 100 20)) (font_size . 20))))
+(define fitted (legacy-scale-nodes scene 384 404))
+(define (find-key name) (find (lambda (n) (equal? name (key n))) (vector->list fitted)))
+(check (not (find-key "background")) "background kept")
+(check (equal? "service-layout" (assq-ref (find-key "title") 'parent)) "root node not adopted by the layout group")
+(check (equal? #(5 5 50 10) (assq-ref (find-key "title") 'bounds)) "bounds not halved")
+(check (= 10 (assq-ref (find-key "title") 'font_size)) "font not scaled")
+(define popped (legacy-scale-nodes scene 1440 1520 '(60 . 300)))
+(check (< (vector-ref (assq-ref (find (lambda (n) (equal? "service-layout" (key n))) (vector->list popped)) 'bounds) 2) 720)
+       "popout not scaled down")
+(display "Burl frame tests passed\n")
