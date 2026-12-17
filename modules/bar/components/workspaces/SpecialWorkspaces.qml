@@ -120,11 +120,9 @@ Item {
             if (Math.abs(event.y - startY) > drag.threshold)
                 return;
 
-            const ws = view.itemAt(event.x, event.y) as SpecialWsDelegate;
+            const ws = view.itemAt(event.x, event.y + view.contentY) as SpecialWsDelegate;
             if (ws?.modelData)
                 ShellState.selectWorkspace([Hypr.usingLua ? `hl.dsp.workspace.toggle_special("${ws.modelData.name.slice(8)}")` : `togglespecialworkspace ${ws.modelData.name.slice(8)}`]);
-            else
-                ShellState.selectWorkspace([Hypr.usingLua ? 'hl.dsp.workspace.toggle_special("special")' : "togglespecialworkspace special"]);
         }
     }
 
