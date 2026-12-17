@@ -1,1 +1,2 @@
-{}
+{"version":1,
+ "workers":{"burl-tasks":{"argv":["libexec/tasks-worker"],"class":"shared","policy":"resident"}}}

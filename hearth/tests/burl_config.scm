@@ -12,8 +12,13 @@
 
 (for-each (lambda (token) (theme-color token)) core-color-tokens)
 (check (vector? (theme-color 'bark)) "tokens.json lacks bark")
-(check (equal? '() (call-with-input-file (string-append root "/workers.json") json->scm))
-       "workers.json is not empty")
+(check (assoc-ref (assoc-ref (call-with-input-file (string-append root "/workers.json") json->scm)
+                             "workers")
+                  "burl-tasks")
+       "workers.json declares the tasks worker")
+(check (file-exists? (string-append root "/scheme/bar.scm")) "the config has a bar controller")
+(check (assoc-ref (call-with-input-file (string-append root "/settings.json") json->scm) "guix_defaults")
+       "settings.json names the Guix defaults")
 
 (for-each
   (lambda (name)

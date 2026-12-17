@@ -19,9 +19,10 @@ default.
 | `config.scm` | `configure!`: loads `tokens.json`, installs the woodland frame, registers the panels with `define-panel` |
 | `panels.json` | surface (`popout`, `window`) and maximum size per panel; the single source Rust reads |
 | `tokens.json` | woodland colours, spacing and font sizes, including Burl's own `bark` |
-| `workers.json` | extra workers for the hub; empty, panels start their own workers |
+| `workers.json` | extra hub workers: `burl-tasks`, run through `libexec/tasks-worker` (`scheme/burl/tasks-worker.scm`) |
+| `scheme/bar.scm` | the controller `hearth bar` starts; `(burl bar)` draws the woodland bar and drives popouts |
 | `settings.json`, `task-actions.json` | Burl's keybinds, screenshot cache and wallpaper fallback paths, and the four Emacs task expressions the reminders panel may run |
-| `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
+| `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bar)`, `(burl hypr-ipc)`, `(burl tasks-worker)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
 | `scheme/burl/panels/` | one `(burl panels NAME)` module per panel, exporting the hooks `(hearth panel)` resolves |
 | `assets/woodland/` | the bar's art, with its `LICENSE-BURL` |
 | `shaders/`, `fixtures/effects/` | `moon.wgsl` and its texture, kept for the later shader ADR |
