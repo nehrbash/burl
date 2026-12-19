@@ -11,6 +11,7 @@ Singleton {
 
     readonly property var pomodoro: _snapshot.pomodoro ?? _defaultPomo
     readonly property var tasks: _snapshot.tasks ?? []
+    readonly property var projects: _snapshot.projects ?? []
     readonly property string filter: _snapshot.filter ?? "work"
     readonly property int totalCount: _snapshot.counts?.total ?? 0
     readonly property int visibleCount: _snapshot.counts?.visible ?? 0
@@ -109,23 +110,22 @@ Singleton {
         runSideEffect(`(sn-tasks/set-filter "${escaped}")`);
     }
 
-    function clockIn(title: string): void {
-        clockInTask({title});
+    function _lit(value: string): string {
+        return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     }
 
     function clockInTask(task: var): bool {
-        if (clockInPending || !task?.title)
+        if (clockInPending || !task?.id)
             return false;
-        if (["DONE", "HOLD", "CANCELLED"].includes(task.state ?? ""))
+        if (["DONE", "HOLD", "DELEGATED", "CANCELLED"].includes(task.state ?? ""))
             return false;
         clockInError = "";
         if (!integrationEnabled) {
             clockInError = qsTr("Emacs task integration is unavailable.");
             return false;
         }
-        const escaped = task.title.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
         clockInProc.command = ["timeout", "30", "emacsclient", "-e",
-            `(if (sn-tasks/clock-in-by-title "${escaped}") (progn (sn-tasks/write-state) t) (error "Task was not found"))`];
+            `(if (sn-tasks/clock-in-by-id "${_lit(task.id)}") (progn (sn-tasks/write-state) t) (error "Task was not found"))`];
         clockInProc.running = true;
         return true;
     }
@@ -157,26 +157,22 @@ Singleton {
         runSideEffect("(sn-tasks/mark-done)");
     }
 
-    function setState(title: string, state: string): void {
-        const t = title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        const s = state.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        runSideEffect(`(sn-tasks/set-state-by-title "${t}" "${s}")`);
+    function setState(id: string, state: string): void {
+        runSideEffect(`(sn-tasks/set-state-by-id "${_lit(id)}" "${_lit(state)}")`);
     }
 
-    function archive(title: string): void {
-        const t = title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        runSideEffect(`(sn-tasks/archive-by-title "${t}")`);
+    function archive(id: string): void {
+        runSideEffect(`(sn-tasks/archive-by-id "${_lit(id)}")`);
     }
 
     function addProject(title: string): void {
-        const t = title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        runSideEffect(`(sn-tasks/add-project "${t}")`);
+        runSideEffect(`(sn-tasks/add-project "${_lit(title)}")`);
     }
 
-    function addTask(project: string, title: string): void {
-        const p = project.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        const t = title.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        runSideEffect(`(sn-tasks/add-task "${p}" "${t}")`);
+    // target: a project file path or an area key from the snapshot; "" files
+    // the task under the active filter's context.
+    function addTask(target: string, title: string): void {
+        runSideEffect(`(sn-tasks/add-task "${_lit(target)}" "${_lit(title)}")`);
     }
 
     function toggleTypeBreak(): void {

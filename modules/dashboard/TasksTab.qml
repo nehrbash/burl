@@ -33,20 +33,22 @@ Item {
     property bool needsKeyboard: subTab === "tasks"
     property int selectedIndex: 0
 
-    // Flat list of navigable (non-PROJECT) tasks within expanded groups,
-    // in document order. Keyboard selection indexes into this.
+    // Flat list of tasks within expanded groups, in render order (project
+    // tasks, then each area). Keyboard selection indexes into this.
     readonly property var _navTasks: {
         const out = [];
         for (const g of _groups) {
             if (!_isExpanded(g.key))
                 continue;
-            for (const t of (g.tasks ?? []))
-                out.push({
-                    project: g.project,
-                    title: t.title,
-                    state: t.state,
-                    key: g.key + "\u0000" + t.title
-                });
+            for (const s of g.sections)
+                for (const t of s.tasks)
+                    out.push({
+                        id: t.id,
+                        project: g.project,
+                        title: t.title,
+                        state: t.state,
+                        key: t.id
+                    });
         }
         return out;
     }
@@ -326,6 +328,9 @@ Item {
 
                 readonly property string projectTitle: modelData.project ?? ""
                 readonly property var tasks: modelData.tasks ?? []
+                // Area key new tasks go under; empty files them at the project's top level.
+                property string addArea: ""
+                property string addAreaTitle: ""
                 readonly property bool expanded: root._isExpanded(modelData.key)
                 // Exposed for taskDelegate (a separate Component, outside groupGrow's
                 // id-scope) to read via its runtime `parent` reference instead of the
@@ -417,22 +422,57 @@ Item {
                 }
 
                 Repeater {
-                    model: groupCol.expanded ? groupCol.tasks.map(t => ({
-                                title: t.title,
-                                state: t.state,
-                                tags: t.tags,
-                                project: groupCol.projectTitle,
-                                key: groupCol.modelData.key + "\u0000" + t.title
-                            })) : []
+                    model: groupCol.expanded ? groupCol.modelData.sections : []
 
-                    delegate: taskDelegate
+                    delegate: ColumnLayout {
+                        id: sectionCol
+
+                        required property var modelData
+
+                        // Read by taskDelegate through its runtime `parent`.
+                        readonly property real growProgress: groupCol.growProgress
+
+                        Layout.fillWidth: true
+                        spacing: Tokens.spacing.small
+
+                        StyledText {
+                            Layout.leftMargin: Tokens.padding.medium
+                            visible: sectionCol.modelData.area.length > 0
+                            text: sectionCol.modelData.area
+                            font: Tokens.font.label.builders.small.weight(Font.Medium).build()
+                            color: groupCol.addArea === sectionCol.modelData.areaKey ? Colours.palette.m3primary : Woodland.brass
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    const same = groupCol.addArea === sectionCol.modelData.areaKey;
+                                    groupCol.addArea = same ? "" : sectionCol.modelData.areaKey;
+                                    groupCol.addAreaTitle = same ? "" : sectionCol.modelData.area;
+                                }
+                            }
+                        }
+
+                        Repeater {
+                            model: sectionCol.modelData.tasks.map(t => ({
+                                        id: t.id,
+                                        title: t.title,
+                                        state: t.state,
+                                        tags: t.tags,
+                                        project: groupCol.projectTitle,
+                                        key: t.id
+                                    }))
+
+                            delegate: taskDelegate
+                        }
+                    }
                 }
 
                 AddInline {
                     Layout.fillWidth: true
                     visible: groupCol.expanded
-                    placeholder: qsTr("Add task to %1…").arg(groupCol.projectTitle.length > 0 ? groupCol.projectTitle : qsTr("Inbox"))
-                    onSubmitted: title => Tasks.addTask(groupCol.projectTitle, title)
+                    placeholder: qsTr("Add task to %1…").arg(groupCol.addAreaTitle.length > 0 ? groupCol.addAreaTitle : groupCol.projectTitle)
+                    onSubmitted: title => Tasks.addTask(groupCol.addArea || groupCol.modelData.key, title)
                 }
             }
         }
@@ -482,7 +522,7 @@ Item {
                 StyledRect {
                     id: rowRect
 
-                    readonly property bool inactive: modelData.state === "DONE" || modelData.state === "HOLD" || modelData.state === "CANCELLED"
+                    readonly property bool inactive: modelData.state === "DONE" || modelData.state === "HOLD" || modelData.state === "DELEGATED" || modelData.state === "CANCELLED"
                     readonly property bool selected: root.selectedKey.length > 0 && root.selectedKey === modelData.key
 
                     anchors.left: parent.left
@@ -501,7 +541,7 @@ Item {
                         enabled: !rowRect.inactive
                         cursorShape: rowRect.inactive ? Qt.ArrowCursor : Qt.PointingHandCursor
                         onEntered: root.selectByKey(modelData.key)
-                        onClicked: Tasks.clockIn(modelData.title)
+                        onClicked: Tasks.clockInTask(modelData)
                     }
 
                     RowLayout {
@@ -571,27 +611,27 @@ Item {
                             visible: rowRect.inactive
                             icon: "restart_alt"
                             tooltip: qsTr("Resume")
-                            onActivated: Tasks.setState(modelData.title, "TODO")
+                            onActivated: Tasks.setState(modelData.id, "TODO")
                         }
 
                         RowActionIcon {
                             visible: !rowRect.inactive
                             icon: "check_circle"
                             tooltip: qsTr("Done")
-                            onActivated: Tasks.setState(modelData.title, "DONE")
+                            onActivated: Tasks.setState(modelData.id, "DONE")
                         }
 
                         RowActionIcon {
                             visible: !rowRect.inactive
                             icon: "pause_circle"
                             tooltip: qsTr("Hold")
-                            onActivated: Tasks.setState(modelData.title, "HOLD")
+                            onActivated: Tasks.setState(modelData.id, "HOLD")
                         }
 
                         RowActionIcon {
                             icon: "archive"
                             tooltip: qsTr("Cancel & archive")
-                            onActivated: Tasks.archive(modelData.title)
+                            onActivated: Tasks.archive(modelData.id)
                         }
                     }
                 }
@@ -605,15 +645,23 @@ Item {
     readonly property var _groups: {
         const out = [];
         for (const task of (Tasks.tasks ?? [])) {
-            const key = task.projectKey || "inbox";
+            const key = task.projectKey;
             let group = out.find(g => g.key === key);
             if (!group) {
-                group = {key, project: task.project || "", tasks: []};
+                group = {key, project: task.project || "", tasks: [], sections: [{area: "", areaKey: "", tasks: []}]};
                 out.push(group);
             }
-            if (!task.projectHeading && task.state !== "PROJECT")
-                group.tasks.push(task);
+            let section = group.sections.find(s => s.areaKey === (task.areaKey ?? ""));
+            if (!section) {
+                section = {area: task.area, areaKey: task.areaKey, tasks: []};
+                group.sections.push(section);
+            }
+            section.tasks.push(task);
+            group.tasks.push(task);
         }
+        for (const p of (Tasks.projects ?? []))
+            if (!out.find(g => g.key === p.key))
+                out.push({key: p.key, project: p.project, tasks: [], sections: [{area: "", areaKey: "", tasks: []}]});
         return out;
     }
 

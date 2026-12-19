@@ -20,7 +20,7 @@ FocusScope {
 
     property string query: ""
     readonly property var availableTasks: (Tasks.tasks ?? []).filter(task =>
-        !task.projectHeading && !["PROJECT", "DONE", "HOLD", "CANCELLED"].includes(task.state))
+        !["DONE", "HOLD", "DELEGATED", "CANCELLED"].includes(task.state))
     readonly property var matchingTasks: {
         const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
         return availableTasks.filter(task => {
