@@ -306,7 +306,7 @@
 (define (run-notification-popups renderer server overlay-control)
   (let ((p (make-popups)) (model (make-notifications-ui)) (server-port #f) (read-message #f)
         (connection #f) (width 1920) (shown? #f) (dirty? #f))
-    (define (data) '((sensitive . #t) (input_region . "nodes")))
+    (define (data) '((sensitive . #t) (input_region . "nodes") (keyboard . "none")))
     (define (send request) (ui-write-json! server-port request))
     (let loop ()
       (catch #t

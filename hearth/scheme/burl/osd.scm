@@ -429,7 +429,7 @@
           (when (and (not connection) (>= now retry-at))
             (set! connection (make-ui-client renderer "volume-osd"
                                              (osd-nodes o width height #f now)
-                                             '((input_region . "nodes"))))
+                                             '((input_region . "nodes") (keyboard . "none"))))
             (ui-connect! connection)
             (set! mapped? #f)
             (set! open? #f))
