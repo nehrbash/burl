@@ -1,3 +1,5 @@
 {"version":1,
  "workers":{"burl-tasks":{"argv":["libexec/tasks-worker"],"class":"shared","policy":"resident"},
-            "burl-system":{"argv":["libexec/system-worker"],"class":"shared-actions","policy":"resident"}}}
+            "burl-brightness":{"argv":["libexec/brightness-worker"],"class":"shared-actions","policy":"resident"},
+            "burl-session":{"argv":["libexec/session-worker"],"class":"shared-actions","policy":"resident"},
+            "burl-system":{"argv":["libexec/system-worker","--no-session"],"class":"shared-actions","policy":"resident"}}}

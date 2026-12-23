@@ -1,0 +1,92 @@
+(define-module (burl settings monitors)
+  #:declarative? #f
+  #:use-module (burl panel-kit)
+  #:use-module (burl settings kit)
+  #:use-module ((burl panels display)
+                #:select (make-display-ui display-ui-update! display-ui-nodes display-ui-activate!
+                          display-ui-input! display-ui-tick! display-canvas-width))
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
+  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
+            page-tick! page-message! page-worker-specs))
+
+(define page-id "display")
+(define page-title "Monitors")
+(define page-icon "monitor")
+
+(define prefix "display/")
+
+(define-record-type <page>
+  (%make-page ui)
+  page?
+  (ui page-ui))
+
+(define (make-page _context) (%make-page (make-display-ui)))
+
+(define (canvas) (- (kit-width) 48))
+
+(define (prefixed node)
+  (filter-map (lambda (entry)
+                (case (car entry)
+                  ((key parent) (cons (car entry) (string-append prefix (cdr entry))))
+                  ((children)
+                   (cons 'children
+                         (list->vector
+                          (filter-map (lambda (key) (and (not (equal? key "title"))
+                                                         (string-append prefix key)))
+                                      (vector->list (cdr entry))))))
+                  (else entry)))
+              node))
+
+(define (unprefixed key)
+  (and (string? key) (string-prefix? prefix key) (substring key (string-length prefix))))
+
+;; The shell draws the title and takes the keyboard, so the panel's own go.
+(define (page-nodes model)
+  (parameterize ((display-canvas-width (canvas)))
+    (map prefixed
+         (remove (lambda (node) (member (assq-ref node 'key) '("display-focus" "title")))
+                 (vector->list (display-ui-nodes (page-ui model)))))))
+
+(define (page-activate! model key send!)
+  (let ((inner (unprefixed key)))
+    (and inner
+         (begin (parameterize ((display-canvas-width (canvas)))
+                  (display-ui-activate! (page-ui model) inner (panel-send-to send! "display")))
+                #t))))
+
+;; Escape reverts a preview or closes the mode list before it leaves the page.
+(define (dismiss! model send!)
+  (let* ((keys (map (lambda (node) (assq-ref node 'key))
+                    (vector->list (display-ui-nodes (page-ui model)))))
+         (action (cond ((member "display-revert" keys) "display-revert")
+                       ((any (lambda (key) (string-prefix? "display-mode-" key)) keys)
+                        "display-mode")
+                       (else #f))))
+    (and action
+         (begin (display-ui-activate! (page-ui model) action (panel-send-to send! "display"))
+                #t))))
+
+(define (page-input! model message send!)
+  (let ((inner (unprefixed (kit-field-of message "key"))))
+    (parameterize ((display-canvas-width (canvas)))
+      (cond ((and (equal? (kit-field-of message "event") "keypress")
+                  (equal? (kit-field-of message "name") "Escape"))
+             (dismiss! model send!))
+            (inner
+             (display-ui-input! (page-ui model)
+                                (acons "key" inner
+                                       (remove (lambda (entry) (member (car entry) '(key "key")))
+                                               message))
+                                (panel-send-to send! "display")))
+            (else #f)))))
+
+(define (page-tick! model _now) (display-ui-tick! (page-ui model) (panel-wall-ms)))
+
+(define (page-message! model worker message _send!)
+  (and (equal? worker "display")
+       (begin (display-ui-update! (page-ui model) (panel-service-envelope message "display"))
+              #t)))
+
+(define (page-worker-specs _model)
+  (list (acons 'shutdown_grace_ms 16000 (panel-worker "display" "hearth-display" #()))))

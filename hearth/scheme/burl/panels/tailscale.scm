@@ -4,30 +4,65 @@
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
+  #:use-module (burl settings store)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-tailscale-ui tailscale-ui-update! tailscale-ui-activate! tailscale-ui-input!
-            tailscale-ui-nodes tailscale-ui-data tailscale-ui-status tailscale-ui-page))
+            tailscale-ui-nodes tailscale-ui-data tailscale-ui-status tailscale-ui-page
+            tailscale-ui-tick!))
 
 (define page-size 8)
 (define max-peers 48)
+(define copied-ms 1500)
+(define admin-url "https://login.tailscale.com/admin/machines")
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (text-field value key)
   (let ((text (field value key))) (if (string? text) text "")))
 
+;; Returns a thunk that answers #f while ARGV runs, then (OK? OUTPUT ERRORS).
+(define (run-detached argv)
+  (let ((program (start-program (append '("setsid" "-f") argv))))
+    (lambda () (poll-program program))))
+
 (define-record-type <tailscale-ui>
-  (%make-tailscale-ui info peers status page pending)
+  (%make-tailscale-ui info peers status page pending launch jobs copied)
   tailscale-ui?
   (info info set-info!)
   (peers peers set-peers!)
   (status tailscale-ui-status set-status!)
   (page tailscale-ui-page set-page!)
-  (pending pending set-pending!))
+  (pending pending set-pending!)
+  (launch launcher)
+  (jobs jobs set-jobs!)
+  (copied copied set-copied!))
 
-(define (make-tailscale-ui)
-  (%make-tailscale-ui #f '() "Loading Tailscale…" 0 #f))
+(define* (make-tailscale-ui #:key (launch run-detached))
+  (%make-tailscale-ui #f '() "Loading Tailscale…" 0 #f launch '() #f))
+
+(define (launch! model argv)
+  (catch #t
+    (lambda () (set-jobs! model (cons ((launcher model) argv) (jobs model))) #t)
+    (lambda _ (set-status! model (string-append "Cannot start " (car argv))) #f)))
+
+(define (sign-in-url model)
+  (let ((url (and (info model) (text-field (info model) "auth_url"))))
+    (and url (string-prefix? "https://" url) url)))
+
+(define (copy! model target ip now)
+  (and (not (string-null? ip))
+       (launch! model (list "wl-copy" "--" ip))
+       (begin (set-copied! model (cons target (+ now copied-ms))) #t)))
+
+(define (copy-caption model target)
+  (if (and (copied model) (eqv? (car (copied model)) target)) "Copied" "Copy IP"))
+
+(define (tailscale-ui-tick! model now)
+  (let ((done (filter (lambda (job) (job)) (jobs model))))
+    (unless (null? done) (set-jobs! model (remove (lambda (job) (memq job done)) (jobs model))))
+    (and (copied model) (>= now (cdr (copied model)))
+         (begin (set-copied! model #f) #t))))
 
 (define (pages model)
   (max 1 (quotient (+ (length (peers model)) (- page-size 1)) page-size)))
@@ -77,7 +112,7 @@
       ((and data (pair? (strings (field data "health"))))
        (cons (string-join (strings (field data "health")) " · ") 'text-muted))
       ((and data (not (string-null? (text-field data "auth_url"))))
-       (cons (text-field data "auth_url") 'text-muted))
+       (cons "Sign-in required" 'text-muted))
       (else #f))))
 
 (define (tailscale-ui-update! model message)
@@ -114,9 +149,20 @@
   (set-pending! model #t)
   #t)
 
-(define (tailscale-ui-activate! model key send)
-  (let ((exit (indexed key "tailscale-exit-")))
+(define* (tailscale-ui-activate! model key send #:optional (now (panel-monotonic-ms)))
+  (let ((exit (indexed key "tailscale-exit-"))
+        (copy (indexed key "tailscale-copy-")))
     (cond
+      ((equal? key "tailscale-refresh")
+       (and (info model) (not (busy? model)) (not (pending model))
+            (request! model send '((type . "refresh")))))
+      ((equal? key "tailscale-signin")
+       (and (sign-in-url model) (launch! model (list "xdg-open" (sign-in-url model)))))
+      ((equal? key "tailscale-admin") (launch! model (list "xdg-open" admin-url)))
+      ((equal? key "tailscale-copy-self")
+       (and (running? model) (copy! model 'self (text-field (info model) "ip") now)))
+      ((and copy (< copy (length (peers model))))
+       (copy! model copy (peer-ip (list-ref (peers model) copy)) now))
       ((equal? key "tailscale-previous")
        (and (> (tailscale-ui-page model) 0)
             (begin (set-page! model (- (tailscale-ui-page model) 1)) #t)))
@@ -171,6 +217,9 @@
                  (layout-text (string-append "tailscale-tag-" suffix)
                               (if (peer-online? peer) "Online" "Offline") #:overflow "clip"
                               #:color (if (peer-online? peer) (theme-color 'text) muted))
+                 (and (not (string-null? (peer-ip peer)))
+                      (layout-button (string-append "tailscale-copy-" suffix) (copy-caption model index)
+                                     #t 'surface))
                  (and (peer-offered? peer)
                       (layout-button (string-append "tailscale-exit-" suffix) "Exit node"
                                      (actionable? model)
@@ -181,14 +230,27 @@
                `((key . "tailscale-focus") (parent . "tailscale-panel") (kind . "rect")
                  (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t)
                  (autofocus . #t))
-               (layout-column "tailscale-panel" '((width . 480) (padding . 20) (gap . 12))
+               (layout-column "tailscale-panel" '((width . 560) (padding . 20) (gap . 12))
                  (layout-row "tailscale-header" '((align . "center") (gap . 12))
                    (layout-column "tailscale-heading" '((grow . 1) (gap . 4))
                      (layout-text "tailscale-title" "Tailscale" #:size (size 'extra-large))
                      (layout-text "tailscale-status" (tailscale-ui-status model)
                                   #:size (size 'larger) #:color muted))
+                   (layout-button "tailscale-refresh" "Refresh"
+                                  (and (info model) (not (busy? model)) (not (pending model)) #t)
+                                  'surface-raised)
                    (layout-button "tailscale-toggle" (if (running? model) "Disconnect" "Connect")
                                   (actionable? model) 'primary #:text-size (size 'larger)))
+                 (layout-row "tailscale-links" '((gap . 8) (wrap . #t))
+                   (and (running? model) (not (string-null? (text-field (info model) "ip")))
+                        (layout-button "tailscale-copy-self"
+                                       (if (equal? (copy-caption model 'self) "Copied")
+                                           "Copied"
+                                           "Copy my IP")
+                                       #t 'surface-raised))
+                   (and (sign-in-url model)
+                        (layout-button "tailscale-signin" "Sign in" #t 'primary))
+                   (layout-button "tailscale-admin" "Open Tailscale admin" #t 'surface-raised))
                  (and line
                       (layout-text "tailscale-message" (car line) #:overflow "wrap"
                                    #:color (theme-color (cdr line))))
@@ -208,8 +270,10 @@
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!)
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
+        panel-tick!)
 (define (make-panel _name) (make-tailscale-ui))
+(define (panel-tick! model _now) (tailscale-ui-tick! model (panel-monotonic-ms)))
 (define (panel-nodes model) (tailscale-ui-nodes model))
 (define (panel-data model) (tailscale-ui-data model))
 (define (panel-worker-specs _model) (list (panel-worker "tailscale" "hearth-tailscale" #())))

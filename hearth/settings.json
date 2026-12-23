@@ -2,6 +2,7 @@
   "keybinds": "~/.local/state/burl/keybinds.json",
   "task_actions": "task-actions.json",
   "screenshot_cache": "~/.cache/burl/screenshots",
+  "asset_cache": "~/.cache/burl/launcher",
   "wallpaper_fallback": "~/.local/state/burl/wallpaper/path.txt",
   "guix_defaults": "~/.config/burl/defaults.json",
   "wallpaper_overlays": [

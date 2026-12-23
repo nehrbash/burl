@@ -1,0 +1,131 @@
+;; Emacs editing for the search field, matching modules/launcher/SearchEditing.js,
+;; and the caret geometry the field is drawn from.
+(define-module (burl launcher editing)
+  #:use-module (ice-9 match)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-13)
+  #:use-module (text-editor)
+  #:export (key->command previous-word next-word edit apply-edit!
+            caret-row row-points nearest-caret))
+
+(define (key->command name modifiers)
+  (let ((control? (equal? modifiers '("ctrl")))
+        (meta? (equal? modifiers '("alt")))
+        (letter (string-downcase name)))
+    (cond ((and control? (member letter '("a" "e" "b" "f" "k" "u" "w" "h" "d" "y")))
+           (string-append "C-" letter))
+          ((and meta? (member letter '("b" "f" "d"))) (string-append "M-" letter))
+          ((and meta? (equal? name "BackSpace")) "M-Backspace")
+          (else #f))))
+
+(define (word-char? ch)
+  (or (char-alphabetic? ch) (char-numeric? ch) (char=? ch #\_)
+      (and (memq (char-general-category ch) '(Mn Mc Me)) #t)))
+
+(define (previous-word text position)
+  (let* ((start (let skip ((i position))
+                  (if (and (> i 0) (not (word-char? (string-ref text (- i 1))))) (skip (- i 1)) i))))
+    (let skip ((i start))
+      (if (and (> i 0) (word-char? (string-ref text (- i 1)))) (skip (- i 1)) i))))
+
+(define (next-word text position)
+  (let* ((end (string-length text))
+         (start (let skip ((i position))
+                  (if (and (< i end) (not (word-char? (string-ref text i)))) (skip (+ i 1)) i))))
+    (let skip ((i start))
+      (if (and (< i end) (word-char? (string-ref text i))) (skip (+ i 1)) i))))
+
+;; SELECTION is (start . end) or #f. Returns (TEXT CURSOR KILL), or #f when
+;; COMMAND is not an editing command.
+(define (edit command text cursor selection kill)
+  (let* ((size (string-length text))
+         (selected? (and selection (< (car selection) (cdr selection))))
+         (start (if selected? (car selection) cursor))
+         (end (if selected? (cdr selection) cursor))
+         (move (lambda (target) (list text target kill)))
+         (cut (lambda (from to save?)
+                (let ((from (if selected? start from))
+                      (to (if selected? end to)))
+                  (list (string-append (substring text 0 from) (substring text to))
+                        from
+                        (if (and save? (< from to)) (substring text from to) kill))))))
+    (match command
+      ("C-a" (move 0))
+      ("C-e" (move size))
+      ("C-b" (move (max 0 (- cursor 1))))
+      ("C-f" (move (min size (+ cursor 1))))
+      ("M-b" (move (previous-word text cursor)))
+      ("M-f" (move (next-word text cursor)))
+      ("C-y"
+       (if (string-null? kill)
+           (list text cursor kill)
+           (list (string-append (substring text 0 start) kill (substring text end))
+                 (+ start (string-length kill))
+                 kill)))
+      ("C-k" (cut cursor size #t))
+      ("C-u" (cut 0 cursor #t))
+      ((or "C-w" "M-Backspace") (cut (previous-word text cursor) cursor #t))
+      ("M-d" (cut cursor (next-word text cursor) #t))
+      ("C-h" (cut (max 0 (- cursor 1)) cursor #f))
+      ("C-d" (cut cursor (min size (+ cursor 1)) #f))
+      (_ #f))))
+
+;; Applies COMMAND to EDITOR and returns the kill buffer, or #f when unhandled.
+(define (apply-edit! editor command kill)
+  (match (edit command (editor-text editor) (editor-cursor editor)
+               (editor-selection editor) kill)
+    ((text cursor kill)
+     (unless (equal? text (editor-text editor))
+       (editor-set-text! editor text))
+     (editor-place! editor cursor #f)
+     kill)
+    (#f #f)))
+
+(define (field value key)
+  (and (list? value) (or (assoc-ref value key) (assq-ref value (string->symbol key)))))
+
+(define (geometry-point point)
+  (cond ((and (pair? point) (number? (car point)) (number? (cdr point))) point)
+        ((and (vector? point) (= (vector-length point) 2)
+              (number? (vector-ref point 0)) (number? (vector-ref point 1)))
+         (cons (vector-ref point 0) (vector-ref point 1)))
+        (else #f)))
+
+(define (items value)
+  (cond ((vector? value) (vector->list value)) ((list? value) value) (else '())))
+
+(define (usable-row? row cursor query)
+  (let ((start (field row "start")) (end (field row "end")) (points (items (field row "points"))))
+    (and (integer? start) (integer? end) (<= start cursor end)
+         (<= 0 start end (string-length query))
+         (pair? points)
+         (every geometry-point points))))
+
+(define (fallback-row query cursor width size)
+  (let* ((advance (* size 0.56))
+         (limit (max 1 (inexact->exact (floor (/ width advance)))))
+         (start (max 0 (min (- (string-length query) limit) (- cursor (quotient limit 2)))))
+         (end (min (string-length query) (+ start limit))))
+    `((text . ,(substring query start end)) (start . ,start) (end . ,end)
+      (points . ,(map (lambda (index) (cons index (* (- index start) advance)))
+                      (iota (+ 1 (- end start)) start))))))
+
+;; The visible line holding CURSOR: from the shaper's GEOMETRY when it has one.
+(define (caret-row geometry query cursor width size)
+  (let ((native (find (lambda (row) (usable-row? row cursor query)) (items geometry))))
+    (cond ((not native) (fallback-row query cursor width size))
+          ((string? (field native "text")) native)
+          (else (acons 'text (substring query (field native "start") (field native "end"))
+                       native)))))
+
+;; (INDEX . X) pairs of ROW, offset to the field's left edge at X.
+(define (row-points row x)
+  (map (lambda (point)
+         (let ((point (geometry-point point)))
+           (cons (car point) (+ x (cdr point)))))
+       (items (field row "points"))))
+
+(define (nearest-caret points x)
+  (car (fold (lambda (point best)
+               (if (< (abs (- x (cdr point))) (abs (- x (cdr best)))) point best))
+             (car points) (cdr points))))

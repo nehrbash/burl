@@ -1,238 +1,198 @@
 (define-module (burl panels reminders)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (hearth ui)
-  #:use-module (services)
+  #:use-module (burl task-nudge)
+  #:use-module (burl tasks-worker)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
-  #:use-module (json)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:use-module (srfi srfi-13)
-  #:export (make-reminders-ui reminders-message! reminders-nodes reminders-data
-            reminders-activate! reminders-input! reminders-tick! reminders-closed?
-            reminders-status reminders-pending? reminders-actions))
+  #:export (make-timer-ui timer-message! timer-activate! timer-nodes
+            make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
+            panel-tick! panel-closed?))
 
-(define stale-after-ms 15000)
+;; The bar's focus popout (Burl's TaskTimerPanel) and, under the name
+;; `focustimer`, its standalone focus timer (FocusTimerPanel).
 
-(define (field value key)
-  (and (list? value) (ui-field value key)))
-(define (wall-ms)
-  (let ((now (gettimeofday))) (+ (* 1000 (car now)) (quotient (cdr now) 1000))))
-(define (short value limit)
-  (let ((text (if (string? value) (string-join (string-tokenize value) " ") "")))
-    (if (> (string-length text) limit) (string-append (substring text 0 (- limit 1)) "…") text)))
-
-;; Each id maps to one fixed Emacs task API call made by the desktop worker.
-(define reminders-actions
-  '("toggle-clock-in-reminders" "toggle-pomodoro-on-clock-in" "end-break" "clock-out"))
-
-(define-record-type <reminders-ui>
-  (%make-reminders-ui envelope updated stale now pending status counter view closed?)
-  reminders-ui?
-  (envelope envelope set-envelope!)
-  (updated updated set-updated!)
-  (stale stale? set-stale!)
-  (now now set-now!)
+(define-record-type <timer-ui>
+  (%make-timer-ui mode state error sequence pending closed shown focus-path request-path)
+  timer-ui?
+  (mode mode)
+  (state state set-state!)
+  (error action-error set-error!)
+  (sequence sequence set-sequence!)
   (pending pending set-pending!)
-  (status reminders-status set-status!)
-  (counter counter set-counter!)
-  (view view set-view!)
-  (closed? reminders-closed? set-closed!))
+  (closed closed? set-closed!)
+  (shown shown set-shown!)
+  (focus-path focus-path)
+  (request-path request-path))
 
-(define (make-reminders-ui)
-  (%make-reminders-ui #f #f #f (wall-ms) #f "Waiting for task observation" 0 0 #f))
+(define* (make-timer-ui #:optional (mode 'task)
+                        #:key (focus-path (focus-file)) (request-path (request-file)))
+  (%make-timer-ui mode #f #f 0 #f #f #f focus-path request-path))
 
-(define (reminders-pending? model) (and (pending model) #t))
+;;; Standalone timer
 
-(define (touch! model)
-  (set-view! model (+ 1 (view model)))
-  #t)
+(define (current-focus model now)
+  (car (focus-step (focus-load (focus-path model)) now)))
 
-(define (snapshot model)
-  (let ((item (envelope model)))
-    (and item (not (stale? model)) (equal? (field item "status") "available")
-         (field item "state"))))
+;;; Messages and actions
 
-(define (reminders-data model)
-  `((sensitive . #t) (surface . "reminders")
-    (status . ,(cond ((not (envelope model)) "unavailable")
-                     ((stale? model) "stale")
-                     (else (field (envelope model) "status"))))))
+(define (timer-message! model message)
+  (match (task-field message "type")
+    ("unavailable"
+     (set-pending! model #f)
+     (set-error! model "Emacs task integration is unavailable.")
+     #t)
+    ("result"
+     (and (equal? (task-field message "request_id") (pending model))
+          (begin
+            (set-pending! model #f)
+            (set-error! model
+                        (and (not (equal? (task-field message "status") "applied"))
+                             (or (task-field message "error") "Emacs rejected the request")))
+            #t)))
+    (_
+     (let ((next (task-field message "state")))
+       (and (equal? (task-field message "service") "burl-tasks")
+            next
+            (not (equal? next (state model)))
+            (begin (set-state! model next) #t))))))
 
-(define (remaining model)
-  (let ((state (snapshot model)))
-    (and state
-         (let ((pomodoro (field state "pomodoro")))
-           (and (field pomodoro "enabled")
-                (or (field pomodoro "clocked-in") (field pomodoro "on-break"))
-                (let ((elapsed (max 0 (inexact->exact
-                                        (floor (- (/ (now model) 1000.0)
-                                                  (field state "generated_at")))))))
-                  (max 0 (- (field pomodoro "remaining-seconds") elapsed))))))))
-
-(define (reminders-message! model worker-name message)
-  (cond
-    ((equal? worker-name "tasks")
-     (let* ((decoded (hearth-service-decode (scm->json-string message)))
-            (timestamp (field decoded "observed_at_ms")))
-       (unless (equal? "tasks" (field decoded "service"))
-         (error "Reminders worker sent the wrong service" (field decoded "service")))
-       (if (and (updated model) (< timestamp (updated model)))
-           #f
-           (begin
-             (set-envelope! model decoded)
-             (set-updated! model timestamp)
-             (set-stale! model #f)
-             (set-status! model (if (equal? (field decoded "status") "available")
-                                    "Live observation"
-                                    (format #f "Unavailable · ~a"
-                                            (short (field decoded "error") 48))))
-             (touch! model)))))
-    ((equal? worker-name "desktop")
-     (let ((id (field message "request_id")))
-       (cond
-         ((equal? (field message "type") "unavailable")
-          (set-pending! model #f)
-          (set-status! model "Task service unavailable")
-          (touch! model))
-         ((not (and id (equal? id (pending model)))) #f)
-         (else
-           (set-pending! model #f)
-           (set-status! model (if (eq? (field message "ok") #t)
-                                  "Request sent to Emacs"
-                                  (format #f "Failed: ~a" (short (field message "error") 64))))
-           (touch! model)))))
-    (else (error "Unknown reminders worker" worker-name))))
-
-(define (reminders-tick! model timestamp)
-  (let ((before (remaining model)))
-    (set-now! model timestamp)
-    (when (and (updated model) (not (stale? model))
-               (> (- timestamp (updated model)) stale-after-ms))
-      (set-stale! model #t)
-      (set-status! model "Observation stale"))
-    (and (or (stale? model) (not (equal? before (remaining model))))
-         (touch! model))))
-
-(define (action-available? model id)
-  (let* ((state (snapshot model)) (pomodoro (field state "pomodoro")))
-    (and state
-         (cond ((equal? id "end-break") (field pomodoro "on-break"))
-               ((equal? id "clock-out") (field pomodoro "clocked-in"))
-               (else #t)))))
-
-(define (reminders-activate! model key send!)
-  (let ((id (and (string? key) (string-prefix? "reminder-action-" key)
-                 (substring key 16))))
-    (and id (member id reminders-actions)
-         (not (pending model)) (action-available? model id)
-         (let ((request-id (format #f "reminder-~a" (+ 1 (counter model)))))
-           (set-counter! model (+ 1 (counter model)))
+(define (request! model send! action)
+  (and (not (pending model))
+       (begin
+         (set-sequence! model (+ 1 (sequence model)))
+         (let ((id (format #f "timer-~a" (sequence model))))
            (catch #t
              (lambda ()
-               (send! "desktop" `((request_id . ,request-id) (type . "task_action")
-                                  (action . ,id)))
-               (set-pending! model request-id)
-               (set-status! model "Sending to Emacs…"))
-             (lambda _
-               (set-pending! model #f)
-               (set-status! model "Task service unavailable")))
-           (touch! model)))))
+               (send! "tasks" (tasks-action-line id `((action . ,action))))
+               (set-pending! model id)
+               (set-error! model #f))
+             (lambda _ (set-error! model "Emacs task integration is unavailable.")))
+           #t))))
 
-(define (reminders-input! model message send!)
-  (let ((event (field message "event")) (name (field message "name")))
+(define (timer-activate! model key send!)
+  (let ((now (panel-wall-ms)))
     (cond
-      ((equal? event "activate") (reminders-activate! model (field message "key") send!))
-      ((and (equal? event "keypress") (equal? name "Escape")) (set-closed! model #t) #t)
-      (else #f))))
+     ((equal? key "timer-break")
+      (if (snapshot-on-break? (state model))
+          (begin (request-write! (request-path model) "close")
+                 (request! model send! "end-break"))
+          (request! model send! "start-break")))
+     ((equal? key "timer-tasks")
+      (request-write! (request-path model) "open")
+      (set-closed! model #t)
+      #t)
+     ((equal? key "focusTimerToggle")
+      (focus-save! (focus-path model) (focus-toggle (current-focus model now) now))
+      #t)
+     ((equal? key "focusTimerReset")
+      (and (focus-field (current-focus model now) "active")
+           (begin (focus-save! (focus-path model) focus-idle) #t)))
+     (else #f))))
 
-(define (clock-text seconds)
-  (format #f "~a:~2,'0d" (quotient seconds 60) (modulo seconds 60)))
+;;; Scene
 
-(define action-captions
-  '("Toggle clock-in reminders" "Toggle Pomodoro on clock-in" "End break" "Clock out"))
+(define (linear v)
+  (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4)))
+(define (srgb r g b)
+  (vector (linear (/ r 255.0)) (linear (/ g 255.0)) (linear (/ b 255.0)) 1.0))
+(define (with-alpha color alpha)
+  (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
+(define break-ink (srgb #x8a #xbd #xb5))
+(define timer-track (srgb #x35 #x2d #x36))
 
-(define (state-card state model)
-  (let* ((muted (theme-color 'text-muted))
-         (size (lambda (name) (theme-font-size name)))
-         (pomodoro (field state "pomodoro")) (prefs (field state "prefs"))
-         (clocked-in? (field pomodoro "clocked-in")) (on-break? (field pomodoro "on-break"))
-         (due? (and (not clocked-in?) (not on-break?) (field prefs "clock-in-reminders")))
-         (left (remaining model)))
-    (layout-column "reminders-card" '((padding . 16) (gap . 6))
-      (layout-fill "reminders-card-bg" (theme-color 'surface-raised))
-      (layout-text "reminders-headline"
-                   (cond (on-break? "On a break")
-                         (clocked-in? (format #f "Clocked in · ~a"
-                                              (or (field pomodoro "task") "")))
-                         (due? "Clock-in reminder due")
-                         (else "Not clocked in"))
-                   #:size (size 'large) #:color (theme-color (if due? 'primary 'text)))
-      (layout-text "reminders-pomodoro"
-                   (cond (left (format #f "~a · ~a remaining"
-                                       (if on-break? "Break" "Pomodoro") (clock-text left)))
-                         ((field pomodoro "enabled") "Pomodoro idle")
-                         (else "Pomodoro disabled"))
-                   #:size (size 'larger) #:color muted)
-      (layout-text "reminders-clock-in"
-                   (format #f "Clock-in reminders ~a"
-                           (if (field prefs "clock-in-reminders") "on" "off"))
-                   #:color muted)
-      (layout-text "reminders-auto-pomodoro"
-                   (format #f "Pomodoro on clock-in ~a"
-                           (if (field prefs "pomodoro-on-clock-in") "on" "off"))
-                   #:color muted)
-      (layout-text "reminders-counts"
-                   (format #f "~a tasks · ~a visible · filter ~a"
-                           (field (field state "counts") "total")
-                           (field (field state "counts") "visible") (field state "filter"))
-                   #:color muted))))
+(define* (label key text #:key (size 13) (color (theme-color 'text)) (style '())
+                (overflow "ellipsis") (family #f) (spacing #f))
+  (let ((node (car (layout-text key text #:size size #:color color #:style style
+                                #:overflow overflow))))
+    (list (append node
+                  (if family `((font_family . ,family)) '())
+                  (if spacing `((letter_spacing . ,spacing)) '())))))
 
-(define (reminders-nodes model)
-  (let* ((muted (theme-color 'text-muted))
-         (size (lambda (name) (theme-font-size name)))
-         (state (snapshot model)))
-    (list->vector
-      (cons
-        `((key . "reminders-focus") (parent . "reminders-panel") (kind . "rect")
-          (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t)
-          (autofocus . #t))
-        (layout-column "reminders-panel" '((width . 560) (padding . 24) (gap . 12))
-          (layout-column "reminders-heading" '((gap . 4))
-            (layout-text "reminders-title" "Reminders" #:size (size 'extra-large))
-            (layout-text "reminders-status" (reminders-status model)
-                         #:size (size 'larger) #:color muted))
-          (if state
-              (state-card state model)
-              (layout-text "reminders-unavailable" "Task state is not available"
-                           #:size (size 'large) #:color muted
-                           #:style '((padding . #(8 0 8 0)))))
-          (apply layout-column "reminders-actions" '((gap . 8))
-                 (map (lambda (id caption)
-                        (layout-button (string-append "reminder-action-" id) caption
-                                       (and (not (pending model)) (action-available? model id))
-                                       'primary-soft #:text-size (size 'larger)))
-                      reminders-actions action-captions))
-          (layout-text "reminders-footer" "Actions go through Emacs · Esc closes"
-                       #:size (size 'small) #:color muted))))))
+(define (dial size margin ink opacity value foreground track time caption gap)
+  (apply layout-column "timer-dial"
+         `((width . ,size) (height . ,size) (self . "center") (justify . "center")
+           (align . "center") (gap . ,gap) (shrink . 0))
+         (append
+          (map list (seal-nodes "timer-seal" 0 0 size ink opacity))
+          (map list (progress-nodes "timer-progress" 0 0 size margin 3 value foreground track))
+          (list (label "timer-time" time #:size 30 #:family "DejaVu Sans Mono")
+                (label "timer-caption" caption #:size 10 #:spacing 2 #:color ink)))))
+
+(define (heading text)
+  (label "timer-heading" text #:size 12 #:spacing 2 #:color (theme-color 'primary)))
+
+(define (task-nodes model now)
+  (let* ((snapshot (state model))
+         (pomodoro (task-field snapshot "pomodoro"))
+         (enabled? (eq? #t (task-field pomodoro "enabled")))
+         (break? (snapshot-on-break? snapshot))
+         (brass (theme-color 'primary)))
+    (layout-column "timer-panel" '((width . 400) (padding . 20) (gap . 12))
+      (heading "FOCUS & REST")
+      (dial 170 14 brass 0.5 (ring-value snapshot now)
+            (if break? (theme-color 'accent) brass) (with-alpha brass 0.12)
+            (if enabled? (countdown-text (live-remaining snapshot now)) "OFF")
+            (cond (break? "REST") (enabled? "FOCUS") (else "REMINDERS")) 6)
+      (label "timer-task" (or (task-field pomodoro "task") "No active task") #:overflow "wrap")
+      (layout-row "timer-actions" '((gap . 8))
+        (layout-button "timer-break" (if break? "End break" "Take a break")
+                       (not (pending model)) 'primary)
+        (layout-button "timer-tasks" "Open tasks" #t 'surface-raised))
+      (and (action-error model)
+           (label "timer-error" (action-error model) #:color (theme-color 'danger)
+                  #:overflow "wrap")))))
+
+(define (focus-nodes model now)
+  (let* ((f (current-focus model now))
+         (active? (focus-field f "active"))
+         (running? (focus-field f "running"))
+         (brass (theme-color 'primary))
+         (muted (theme-color 'text-muted)))
+    (layout-column "timer-panel" '((width . 380) (padding . 20) (gap . 14))
+      (heading "FOCUS TIMER")
+      (dial 150 12 brass 0.45 (if active? (- 1 (focus-progress f now)) 1)
+            (if (focus-field f "on-break") break-ink brass) timer-track
+            (focus-text (focus-remaining f now))
+            (cond ((not active?) "READY") ((not running?) "PAUSED")
+                  ((focus-field f "on-break") "BREAK") (else "FOCUS"))
+            4)
+      (layout-row "timer-actions" '((gap . 10) (justify . "center"))
+        (layout-button "focusTimerToggle"
+                       (cond (running? "Pause") (active? "Resume") (else "Start focus")) #t 'primary)
+        (layout-button "focusTimerReset" "Reset" active? 'surface-raised))
+      (label "timer-sessions" (format #f "~a focus sessions completed" (focus-field f "sessions"))
+             #:size 12 #:color muted #:style '((self . "center")))
+      (label "timer-about"
+             "25 minutes of focus, then a 5-minute break. Repeats until paused or reset."
+             #:size 12 #:color muted #:overflow "wrap")
+      (label "timer-separate" "Task clocking and its break reminders are separate."
+             #:size 11 #:color muted #:overflow "wrap"))))
+
+(define (shown-value model now)
+  (if (eq? (mode model) 'focus)
+      (focus-status (current-focus model now) now)
+      (live-remaining (state model) now)))
+
+(define (timer-nodes model)
+  (let ((now (panel-wall-ms)))
+    (set-shown! model (shown-value model now))
+    (list->vector (if (eq? (mode model) 'focus) (focus-nodes model now) (task-nodes model now)))))
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick! panel-closed?)
-(define (make-panel _name) (make-reminders-ui))
-(define (panel-nodes model) (reminders-nodes model))
-(define (panel-data model) (reminders-data model))
-(define (panel-worker-specs _model)
-  (list (panel-worker "tasks" "hearth-tasks" #("--observe"))
-        (panel-worker "desktop" "hearth-desktop" #())))
+(define (make-panel name) (make-timer-ui (if (equal? name "focustimer") 'focus 'task)))
+(define (panel-nodes model) (timer-nodes model))
+(define (panel-data model) '((surface . "reminders")))
+(define (panel-worker-specs model)
+  (if (eq? (mode model) 'focus) '() (list (tasks-worker-spec "tasks"))))
 (define (panel-message! model worker message _send!)
-  (cond ((equal? worker "tasks")
-         (reminders-message! model worker (panel-service-envelope message "tasks")))
-        ((equal? worker "desktop") (reminders-message! model worker message))
-        (else (error "Unknown reminders worker" worker))))
-(define (panel-activate! model key send!) (reminders-activate! model key send!))
-(define (panel-input! model message channel _epoch _applied _sequence send!)
-  (and (equal? channel "desktop") (reminders-input! model message send!)))
-(define (panel-tick! model _now) (reminders-tick! model (panel-wall-ms)))
-(define (panel-closed? model) (reminders-closed? model))
+  (unless (equal? worker "tasks") (error "Unknown focus panel worker" worker))
+  (timer-message! model message))
+(define (panel-activate! model key send!) (timer-activate! model key send!))
+(define (panel-tick! model _now)
+  (not (equal? (shown model) (shown-value model (panel-wall-ms)))))
+(define (panel-closed? model) (closed? model))

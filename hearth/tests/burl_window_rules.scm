@@ -1,0 +1,58 @@
+(use-modules (burl window-rules))
+(define (check value message) (unless value (error message)))
+
+(define (rule-name title)
+  (let ((rule (find-window-rule default-window-rules title title)))
+    (and rule (assq-ref rule 'name))))
+(check (equal? "(Bitwarden" (rule-name "Extension: (Bitwarden Password Manager)")) "contains")
+(check (equal? "oauth" (rule-name "sign in - oauth")) "oauth")
+(check (rule-name "Picture-in-Picture") "pip")
+(check (rule-name "picture in picture") "pip with spaces")
+(check (not (rule-name "About Picture-in-Picture")) "pip is anchored")
+
+(define (window line) (event-window (parse-hypr-event line)))
+(check (equal? '("0xab12" . "a, b") (window "openwindow>>ab12,3,cls,a, b")) "open with commas")
+(check (equal? '("0xab12" . "new, title") (window "windowtitlev2>>ab12,new, title")) "retitle")
+(check (not (window "windowtitle>>ab12")) "the v1 duplicate is ignored")
+(check (not (window "openwindow>>not hex,3,cls,title")) "bad address")
+(check (not (window "openwindow>>ab12,3")) "short event")
+(check (not (parse-hypr-event "noise")) "not an event")
+
+(check (= 768 (window-dimension "20%" 3840)) "percent")
+(check (= 500 (window-dimension "500" 3840)) "pixels")
+(check (not (window-dimension "" 3840)) "empty")
+
+(define monitor
+  '(("id" . 1) ("x" . 100) ("y" . 0) ("width" . 3840) ("height" . 2160) ("scale" . 1.5)
+    ("transform" . 0)))
+(define (client floating)
+  `(("address" . "0xab") ("floating" . ,floating) ("size" . #(1600 900)) ("monitor" . 1)))
+(check (eq? monitor (client-monitor (client #t) (list '(("id" . 0)) monitor))) "monitor by id")
+
+;; 2560x1440 logical: a quarter of the height, 3% from the corner.
+(check (equal? (list (- (+ 100 2560) 640 44) (- 1440 360 44) 640 360)
+               (let ((g (pip-geometry monitor #(1600 900))))
+                 (list (car g) (cadr g) (caddr g) (cadddr g))))
+       "pip geometry")
+(check (null? (pip-commands (client #f) monitor)) "tiled windows are left alone")
+(check (= 2 (length (pip-commands (client #t) monitor))) "resize then move")
+
+(define bitwarden (find-window-rule default-window-rules "(Bitwarden" ""))
+(define commands (rule-commands bitwarden (client #f) monitor))
+(check (= 3 (length commands)) "float, resize, center")
+(check (equal? "togglefloating address:0xab" (cadr (car commands))) "float first")
+(check (equal? "resizewindowpixel exact 512 777,address:0xab" (cadr (cadr commands)))
+       "percentages resolve against the monitor")
+(check (= 2 (length (rule-commands bitwarden (client #t) monitor))) "already floating")
+
+(call-with-values (lambda () (rate-limit '() "0xab" 1000))
+  (lambda (ok? table)
+    (check ok? "first")
+    (call-with-values (lambda () (rate-limit table "0xab" 1999))
+      (lambda (again? _) (check (not again?) "within a second")))
+    (call-with-values (lambda () (rate-limit table "0xab" 2000))
+      (lambda (later? next)
+        (check later? "after a second")
+        (check (= 1 (length next)) "bounded")))))
+
+(display "Window rule tests passed\n")

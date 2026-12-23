@@ -20,7 +20,7 @@ sleep 3
 wtype alacritty
 sleep 2
 timeout 10 grim -o BAR "$out/typed.png" || echo "grim could not capture"
-wtype -k Return
+wtype -k BackSpace y -k Return
 sleep 3
 ! kill -0 "$pid" 2>/dev/null || fail "Return did not close the launcher"
 hyprctl clients | grep -qi 'class: *alacritty' || fail "Alacritty did not open"

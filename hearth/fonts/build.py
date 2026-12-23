@@ -1,7 +1,7 @@
 """Subset the bar's fonts and print (NAME . CODEPOINT) for each icon.
 
 Usage: guix shell python python-fonttools -- python3 -I build.py \
-         MaterialSymbolsRounded.ttf GoogleSansFlex.ttf OUT_DIR
+         MaterialSymbolsRounded.ttf GoogleSansFlex.ttf 'Rubik[wght].ttf' OUT_DIR
 """
 import sys
 
@@ -20,6 +20,40 @@ signal_wifi_0_bar
 no_sound volume_up volume_down volume_mute mic mic_off
 calendar_month schedule sync sync_problem sync_disabled usb
 keyboard_capslock_badge looks_one star forum music_cast checklist monitor_heart
+account_tree add add_task air album animated_images apps archive arrow_back
+arrow_circle_up art_track artist backspace battery_android_alert battery_android_frame_1
+battery_android_frame_2 bedtime block bluetooth_searching bolt bookmark bookmark_add
+bookmarks brightness_1 brightness_2 brightness_3 brightness_4 brightness_5 brightness_6
+brightness_7 broken_image build cached call cancel capture casino category
+center_focus_strong chat check check_circle chevron_left chevron_right
+cleaning_services clear clear_all clear_day clock_arrow_up close cloud cloud_alert
+cloud_sync cloudy_snowing code coffee colors comment commit content_copy content_paste
+dangerous dark_mode dashboard deck delete delete_forever deployed_code deployed_code_alert
+description desktop_windows devices devices_other dns do_not_disturb_off
+do_not_disturb_on dock dock_to_bottom dock_to_right done downhill_skiing download
+downloading draw edit eject email equalizer error event exit_to_app expand_less
+expand_more favorite filter foggy folder folder_copy folder_open folder_special fullscreen
+gif globe gradient grid_view group hard_drive headset height help help_outline hide
+hide_image history home hub image info input inventory join keep key
+keyboard_arrow_right keyboard_capslock keyboard_double_arrow_down label lan language
+layers library_music light light_mode link link_off list local_cafe location_on
+location_searching lock logout loop lyrics mail map memory memory_alt menu message mobile
+monitor more_vert movie_off music_note music_off no_photography notifications
+notifications_active notifications_off opacity open_in_new output overview package
+page_header palette partly_cloudy_day passkey pause pause_circle percent person person_add
+phone photo_library picture_in_picture_center pin pip play_arrow play_circle play_pause
+potted_plant power power_off power_settings_new preview progress_activity queue_music
+radio radio_button_unchecked rainy refresh release_alert remove repeat repeat_one reply
+report resize restart_alt resume rounded_corner route rule rule_settings save scale scan
+scan_delete screen_record screenshot screenshot_monitor screenshot_region search security
+select select_to_speak select_window sentiment_sad settings settings_alert
+settings_ethernet share shuffle signal_cellular_alt signal_wifi_off skip_next
+skip_previous sleep snowing_heavy source speed splitscreen_right sports_esports start stop
+stop_circle storage style swap_vert tab tag target task terminal thermometer thermostat
+thunderstorm timer timer_1 timer_off title today toolbar tooltip transform travel_explore
+tune tv unfold_less unfold_more update upload video_library videocam wallpaper warning
+watch water_drop waving_hand wb_twilight web web_asset web_asset_off widgets width wifi
+window work work_off workspaces
 """.split()
 
 
@@ -59,7 +93,7 @@ def icon_codepoints(font):
     return {name: found[name] for name in ICONS}
 
 
-symbols, sans, out = sys.argv[1:4]
+symbols, sans, clock, out = sys.argv[1:5]
 icons = icon_codepoints(TTFont(symbols))
 for fill, family in ((0, "Burl Icons"), (1, "Burl Icons Filled")):
     font = instantiateVariableFont(
@@ -68,5 +102,6 @@ for fill, family in ((0, "Burl Icons"), (1, "Burl Icons Filled")):
 font = instantiateVariableFont(
     TTFont(sans), {"opsz": 14, "wdth": 100, "wght": 400, "GRAD": 0, "ROND": 25, "slnt": 0})
 write(font, "Burl Sans", range(0x20, 0x250), f"{out}/BurlSans.ttf")
+write(TTFont(clock), "Rubik", range(0x20, 0x250), f"{out}/Rubik.ttf")
 for name, code in sorted(icons.items()):
     print(f'    ("{name}" . #x{code:x})')

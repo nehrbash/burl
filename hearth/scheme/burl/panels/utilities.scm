@@ -1,0 +1,615 @@
+(define-module (burl panels utilities)
+  #:declarative? #f
+  #:use-module (burl icons)
+  #:use-module (burl panel-kit)
+  #:use-module ((burl panels capture)
+                #:select (make-capture-ui capture-ui-update! capture-ui-activate!
+                          capture-ui-pending? capture-ui-status capture-ui-tick!
+                          elapsed-text recording-title))
+  #:use-module ((burl toasts) #:select (rounded-path hit-rect))
+  #:use-module (hearth theme)
+  #:use-module (hearth ui)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
+  #:use-module (srfi srfi-13)
+  #:export (make-utilities-ui utilities-message! utilities-activate! utilities-hover!
+            utilities-tick! utilities-nodes utilities-height))
+
+;; The utilities drawer: keep awake, screen recorder, recent screenshots and the
+;; quick toggles, fed by the burl-session service and the capture worker.
+
+(define (field object key) (and (list? object) (ui-field object key)))
+(define (items value) (if (vector? value) (vector->list value) '()))
+
+;; ID -> (LABEL ACTIVE-ICON INACTIVE-ICON)
+(define toggle-faces
+  '(("wifi" "Wi-Fi" "wifi" "wifi_off")
+    ("bluetooth" "Bluetooth" "bluetooth" "bluetooth_disabled")
+    ("mic" "Microphone" "mic" "mic_off")
+    ("mouseAcceleration" "Mouse acceleration" "mouse" "mouse")
+    ("gameMode" "Performance mode" "rocket_launch" "rocket_launch")
+    ("breakReminders" "Break reminders" "timer" "timer_off")
+    ("clockInReminders" "Clock-in reminders" "work" "work_off")
+    ("dnd" "Do not disturb" "do_not_disturb_on" "do_not_disturb_off")
+    ("keepAwake" "Keep awake" "coffee" "coffee")
+    ("focusMode" "Focus mode" "center_focus_strong" "center_focus_strong")))
+
+;; action, menu label, button label
+(define record-modes
+  '(("record_screen" "Record fullscreen" "Fullscreen" "fullscreen")
+    ("record_region" "Record region" "Region" "screenshot_region")
+    ("record_screen_sound" "Record fullscreen with sound" "Fullscreen + sound" "select_to_speak")
+    ("record_region_sound" "Record region with sound" "Region + sound" "volume_up")))
+
+(define recordings-shown 3)
+(define recordings-expanded 8)
+
+(define-record-type <utilities>
+  (%make-utilities clock state capture shots recordings recorder received mode menu?
+                   expanded? action confirm failed? hovered error serial)
+  utilities?
+  (clock clock)
+  (state state set-state!)
+  (capture capture)
+  (shots shots set-shots!)
+  (recordings recordings set-recordings!)
+  (recorder recorder set-recorder!)     ; (STATE . ELAPSED-MS)
+  (received received set-received!)
+  (mode mode set-mode!)
+  (menu? menu? set-menu!)
+  (expanded? expanded? set-expanded!)
+  (action last-action set-last-action!) ; the capture action last sent
+  (confirm confirm set-confirm!)        ; (KIND . ID)
+  (failed? failed? set-failed!)
+  (hovered hovered set-hovered!)
+  (error action-error set-action-error!)
+  (serial serial set-serial!))
+
+(define* (make-utilities-ui #:key (clock panel-monotonic-ms))
+  (%make-utilities clock #f (make-capture-ui #:clock clock) '() '() '("idle" . 0) 0
+                   0 #f #f #f #f #f #f #f 0))
+
+(define (recorder-state model) (car (recorder model)))
+(define (running? model) (not (equal? (recorder-state model) "idle")))
+(define (busy? model) (and (capture-ui-pending? (capture model)) #t))
+
+(define (elapsed-ms model)
+  (+ (cdr (recorder model))
+     (if (equal? (recorder-state model) "recording")
+         (- ((clock model)) (received model))
+         0)))
+
+(define (recorder-of state)
+  (let* ((shown (field state "recorder"))
+         (name (field shown "state"))
+         (elapsed (field shown "elapsed_ms")))
+    (cons (cond ((string? name) name)
+                ((eq? #t (field state "recording")) "recording")
+                (else "idle"))
+          (if (integer? elapsed) elapsed 0))))
+
+(define (listed? list id) (find (lambda (item) (equal? (field item "id") id)) list))
+
+(define (capture-message! model message)
+  (let ((answer? (and (equal? (field message "type") "result")
+                      (busy? model)
+                      (equal? (field message "request_id") (capture-ui-pending? (capture model)))
+                      (not (equal? (field message "status") "started")))))
+    (capture-ui-update! (capture model) message)
+    (when answer?
+      (set-failed! model (equal? (field message "status") "failed"))
+      (set-confirm! model #f))
+    (when (equal? (field message "service") "capture")
+      (let ((shown (and (equal? (field message "status") "available") (field message "state"))))
+        (set-shots! model (items (field shown "items")))
+        (set-recordings! model (items (field shown "recordings")))
+        (set-recorder! model (recorder-of shown))
+        (set-received! model ((clock model)))
+        (set-failed! model (and (failed? model) shown #t))
+        (when (confirm model)
+          (unless (listed? (if (eq? (car (confirm model)) 'shot) (shots model) (recordings model))
+                           (cdr (confirm model)))
+            (set-confirm! model #f)))))
+    #t))
+
+(define (utilities-message! model worker message)
+  (cond
+   ((equal? worker "capture") (capture-message! model message))
+   ((equal? (field message "type") "result")
+    (set-action-error! model
+                       (and (not (equal? (field message "status") "applied"))
+                            (let ((text (field message "error")))
+                              (if (string? text) text "Action failed"))))
+    #t)
+   ((or (equal? (field message "type") "unavailable")
+        (equal? (field message "status") "unavailable"))
+    (set-state! model #f)
+    #t)
+   (else
+    (let ((next (field message "state")))
+      (and next
+           (not (equal? next (state model)))
+           (begin (set-state! model next) #t))))))
+
+;; #t when the elapsed time or the blinking badge changed.
+(define (utilities-tick! model) (capture-ui-tick! (capture model)))
+
+(define (toggle-value model id)
+  (let* ((toggles (field (state model) "toggles"))
+         (entry (and (list? toggles)
+                     (or (assoc id toggles) (assq (string->symbol id) toggles)))))
+    (if (and entry (boolean? (cdr entry))) (cdr entry) 'null)))
+
+(define (suffix key prefix)
+  (and (string-prefix? prefix key) (substring key (string-length prefix))))
+
+(define (capture-activate! model key send)
+  (define (forward key)
+    (capture-ui-activate!
+     (capture model) key
+     (lambda (request)
+       (set-last-action! model (assq-ref request 'action))
+       (set-failed! model #f)
+       (send request))))
+  (cond
+   ;; The capture model ignores actions while one is pending, so a confirm row
+   ;; opened now could never delete anything.
+   ((busy? model) #f)
+   (else
+    ;; It also ignores everything but the answer while it asks for one.
+    (when (and (confirm model) (not (member key '("confirm-delete" "cancel-delete"))))
+      (set-confirm! model #f)
+      (forward "cancel-delete"))
+    (cond
+     ((suffix key "delete-") => (lambda (id) (set-confirm! model (cons 'shot id))))
+     ((suffix key "remove-") => (lambda (id) (set-confirm! model (cons 'recording id))))
+     ((member key '("confirm-delete" "cancel-delete")) (set-confirm! model #f))
+     ((equal? key "record-menu") (set-menu! model (not (menu? model))))
+     ((equal? key "record-start") (set-menu! model #f))
+     ((suffix key "record-mode-")
+      => (lambda (text)
+           (let ((index (string->number text)))
+             (when (and index (< -1 index (length record-modes)))
+               (set-mode! model index)
+               (set-menu! model #f)))))
+     ((equal? key "recordings-expand") (set-expanded! model (not (expanded? model)))))
+    (forward key)
+    #t)))
+
+(define (utilities-activate! model key send-session send-capture)
+  (cond
+   ((or (equal? key "awake-switch") (string-prefix? "toggle-" key))
+    (let ((id (if (equal? key "awake-switch") "keepAwake" (substring key 7))))
+      (and (boolean? (toggle-value model id))
+           (begin
+             (set-serial! model (+ 1 (serial model)))
+             (set-action-error! model #f)
+             (send-session `((type . "action")
+                             (request_id . ,(format #f "utilities-~a" (serial model)))
+                             (request . ((action . "toggle") (id . ,id)))))
+             #t))))
+   (else (capture-activate! model key send-capture))))
+
+(define (utilities-hover! model message)
+  (let* ((key (field message "key"))
+         (next (cond ((equal? (field message "event") "hover_enter") key)
+                     ((equal? (field message "event") "hover_leave")
+                      (and (not (equal? key (hovered model))) (hovered model)))
+                     (else (hovered model)))))
+    (and (not (equal? next (hovered model)))
+         (begin (set-hovered! model next) #t))))
+
+;;; Drawing
+
+(define width 430)
+(define pad 16)
+(define inner (- width (* 2 pad)))
+(define gap 12)
+(define root "utilities-panel")
+
+(define (shape key x y w h radius color . extra)
+  `((key . ,key) (parent . ,root) (kind . "path") (bounds . ,(vector x y w h))
+    (color . ,(theme-color color))
+    (path . ((commands . ,(rounded-path w h radius)) (fill . #t)))
+    ,@extra))
+
+(define* (label key text x y w h size color #:optional (family #f))
+  `((key . ,key) (parent . ,root) (kind . "text") (bounds . ,(vector x y w h)) (text . ,text)
+    (font_size . ,size) (color . ,(theme-color color)) (overflow . "ellipsis")
+    ,@(if family `((font_family . ,family)) '())))
+
+;; A glyph the font subset lacks falls back to plain characters.
+(define (symbol-label key name fallback cx cy size color)
+  (let ((icon (false-if-exception (icon-text name))))
+    (label key (or icon fallback) (- cx (/ size 2)) (- cy (quotient (+ size 8) 2)) (+ size 2)
+           (+ size 8) size color (and icon (icon-family #f)))))
+
+(define (hit key x y w h)
+  (hit-rect key root x y w h '(input_role . "button")))
+
+(define (text-button model key caption x y w h background color)
+  (let ((hovered? (equal? key (hovered model))))
+    (list (shape (string-append key "-face") x y w h 12
+                 (if hovered? 'primary-soft background))
+          (hit key x y w h)
+          (label (string-append key "-caption") caption (+ x 8) (+ y (quotient (- h 18) 2))
+                 (- w 10) 18 13 (if hovered? 'text color)))))
+
+(define* (icon-button model key name fallback x y side #:key (background 'surface) (color 'text))
+  (let ((hovered? (equal? key (hovered model))))
+    (list (shape (string-append key "-face") x y side side (quotient side 2)
+                 (if hovered? 'primary-soft background))
+          (hit key x y side side)
+          (symbol-label (string-append key "-icon") name fallback (+ x (quotient side 2))
+                        (+ y (quotient side 2)) 18 (if hovered? 'text color)))))
+
+;; A card with a bark rim.
+(define (card name y height)
+  (list (shape (string-append name "-bark") pad y inner height 17 'bark)
+        (shape (string-append name "-face") (+ pad 3) (+ y 3) (- inner 6) (- height 6) 14
+               'surface-raised)))
+
+(define (awake-card model y)
+  (let* ((on? (eq? #t (field (field (state model) "keep_awake") "enabled")))
+         (since (field (field (state model) "keep_awake") "since"))
+         (height (if on? 108 76))
+         (x pad))
+    (cons
+     height
+     (append
+      (card "awake" y height)
+      (list
+       (shape "awake-disc" (+ x 14) (+ y 16) 44 44 22 (if on? 'primary 'surface))
+       (symbol-label "awake-icon" "coffee" "☕" (+ x 36) (+ y 38) 22 (if on? 'on-primary 'text))
+       (label "awake-title" "Keep Awake" (+ x 70) (+ y 17) 220 22 15 'text)
+       (label "awake-detail"
+              (cond ((not (state model)) "Session service unavailable")
+                    (on? "Prevent lock and sleep")
+                    (else "Normal power management"))
+              (+ x 70) (+ y 40) 240 20 13 'text-muted)
+       (shape "awake-switch-face" (+ x (- inner 66)) (+ y 24) 52 28 14
+              (if on? 'primary 'surface))
+       (shape "awake-knob" (+ x (- inner 62)) (+ y 28) 20 20 10
+              (if on? 'on-primary 'text-muted)
+              `(state . ,(if on? "on" ""))
+              '(states . ((on . ((offset . #(24 0)))))))
+       (hit "awake-switch" (+ x (- inner 66)) (+ y 24) 52 28))
+      (if (and on? (string? since))
+          (list (shape "awake-chip" (+ x 14) (+ y 72) 180 24 12 'primary)
+                (label "awake-since" (string-append "Active since " since)
+                       (+ x 26) (+ y 76) 164 18 12 'on-primary))
+          '())))))
+
+;;; Screen recorder
+
+(define (recorder-status model)
+  (let ((action (and (busy? model) (last-action model))))
+    (cond ((and action (string-prefix? "record_region" action)) "Select a region…")
+          ((and action (string-prefix? "record_screen" action)) "Starting…")
+          ((equal? action "record_stop") "Saving…")
+          ((equal? (recorder-state model) "recording") "Recording…")
+          ((equal? (recorder-state model) "paused") "Paused")
+          (else "Ready"))))
+
+(define (split-button model x y w)
+  (let* ((idle? (not (or (running? model) (busy? model))))
+         (ink (if idle? 'on-primary 'text-muted))
+         (back (if idle? 'primary 'surface))
+         (left (+ x (- w 160))))
+    (append
+     (text-button model "record-start" (caddr (list-ref record-modes (mode model)))
+                  left (+ y 2) 124 34 back ink)
+     (icon-button model "record-menu" "expand_more" "▾" (+ left 126) (+ y 2) 34
+                  #:background back #:color ink))))
+
+(define (mode-menu model x y w)
+  (append-map
+   (lambda (entry index)
+     (let ((key (format #f "record-mode-~a" index))
+           (top (+ y (* index 34))))
+       (append
+        (text-button model key "" x top w 30
+                     (if (= index (mode model)) 'primary-soft 'surface) 'text)
+        (list (symbol-label (string-append key "-glyph") (cadddr entry) "•"
+                            (+ x 18) (+ top 15) 16 'text)
+              (label (string-append key "-label") (cadr entry) (+ x 36) (+ top 6) (- w 44) 18
+                     13 'text)))))
+   record-modes (iota (length record-modes))))
+
+(define (record-controls model x y w)
+  (let* ((paused? (equal? (recorder-state model) "paused"))
+         (capturing? (running? model))
+         (elapsed (elapsed-ms model))
+         (lit? (or paused? (even? (quotient elapsed 500)))))
+    (append
+     (list
+      (shape "record-badge" x (+ y 3) 72 28 14
+             (cond (paused? 'accent) (lit? 'danger) (else 'surface))
+             '(transition_ms . 400))
+      (label "record-badge-text"
+             (cond (paused? "PAUSED") ((and capturing? (not (busy? model))) "REC") (else "WAIT"))
+             (+ x 12) (+ y 9) 56 16 12 (if paused? 'background 'on-danger))
+      (label "record-elapsed" (string-append "Recording for " (elapsed-text elapsed))
+             (+ x 82) (+ y 8) (- w 166) 20 14 'text))
+     (icon-button model "record-pause" (if paused? "play_arrow" "pause") (if paused? "▶" "‖")
+                  (+ x (- w 76)) y 34 #:background (if paused? 'primary-soft 'surface))
+     (icon-button model "record-stop" "stop" "■" (+ x (- w 36)) y 34
+                  #:background 'danger #:color 'on-danger))))
+
+(define (recording-row model item x y w)
+  (let* ((id (field item "id"))
+         (key (lambda (prefix) (string-append prefix id))))
+    (if (equal? (confirm model) (cons 'recording id))
+        (append
+         (list (label (key "recording-name-") (string-append "Delete " (recording-title item) "?")
+                      x (+ y 6) (- w 152) 18 13 'text))
+         (text-button model "confirm-delete" "Delete" (+ x (- w 148)) y 70 28 'danger 'on-danger)
+         (text-button model "cancel-delete" "Cancel" (+ x (- w 72)) y 72 28 'surface 'text))
+        (append
+         (list (label (key "recording-name-") (recording-title item) x (+ y 6) (- w 100) 18 13
+                      'text-muted))
+         (icon-button model (key "play-") "play_arrow" "▶" (+ x (- w 92)) y 28)
+         (icon-button model (key "recordings-folder-") "folder" "⌂" (+ x (- w 60)) y 28)
+         (icon-button model (key "remove-") "delete_forever" "×" (+ x (- w 28)) y 28
+                      #:color 'danger)))))
+
+;; (HEIGHT . NODES) of the list below the header.
+(define (recording-list model x y w)
+  (let* ((all (recordings model))
+         (limit (if (expanded? model) recordings-expanded recordings-shown))
+         (shown (take all (min limit (length all))))
+         (more (- (length all) (length shown))))
+    (cons
+     (+ 34 (* 32 (max 1 (length shown))) (if (> more 0) 18 0))
+     (append
+      (list (label "recordings-title" "Recordings" x (+ y 6) 200 20 14 'text))
+      (icon-button model "recordings-expand" (if (expanded? model) "unfold_less" "unfold_more")
+                   (if (expanded? model) "−" "+") (+ x (- w 28)) y 28)
+      (if (null? shown)
+          (list (label "recordings-empty" "No recordings found" x (+ y 40) 240 20 13
+                       'text-muted))
+          (append-map (lambda (item index)
+                        (recording-row model item x (+ y 34 (* 32 index)) w))
+                      shown (iota (length shown))))
+      (if (> more 0)
+          (list (label "recordings-more" (format #f "~a more" more)
+                       x (+ y 34 (* 32 (length shown))) 200 16 12 'text-muted))
+          '())))))
+
+(define (record-card model y)
+  (let* ((x (+ pad 14)) (w (- inner 28))
+         (menu (if (and (menu? model) (not (running? model))) (* 34 (length record-modes)) 0))
+         (below (+ y 60 menu))
+         (body (if (running? model)
+                   (cons 34 (record-controls model x below w))
+                   (recording-list model x below w)))
+         (height (+ 60 menu (car body) 14)))
+    (cons
+     height
+     (append
+      (card "record" y height)
+      (list (shape "record-disc" x (+ y 14) 36 36 18 (if (running? model) 'primary 'surface))
+            (symbol-label "record-icon" "screen_record" "●" (+ x 18) (+ y 32) 20
+                          (if (running? model) 'on-primary 'text))
+            (label "record-title" "Screen Recorder" (+ x 46) (+ y 12) (- w 214) 22 15 'text)
+            (label "record-state" (recorder-status model) (+ x 46) (+ y 34) (- w 214) 20 13
+                   'text-muted))
+      (split-button model x (+ y 13) w)
+      (if (> menu 0) (mode-menu model x (+ y 60) w) '())
+      (cdr body)))))
+
+;;; Screenshots
+
+(define shot-height 52)
+
+(define (shot-row model shot y)
+  (let* ((id (field shot "id"))
+         (x (+ pad 14))
+         (text-x (+ x 80))
+         (thumb (field shot "thumb"))
+         (key (lambda (prefix) (string-append prefix id)))
+         (confirm? (equal? (confirm model) (cons 'shot id))))
+    (append
+     (list (if (string? thumb)
+               `((key . ,(key "shot-thumb-")) (parent . ,root) (kind . "image")
+                 (image . ((asset . ,thumb))) (color . #(1.0 1.0 1.0 1.0))
+                 (bounds . ,(vector x y 72 44)))
+               (shape (key "shot-thumb-") x y 72 44 8 'surface))
+           (label (key "shot-name-")
+                  (let ((name (or (field shot "name") "")))
+                    (if confirm? (string-append "Delete " name "?") name))
+                  text-x y (- inner 28 80) 18 13 'text))
+     (if confirm?
+         (append
+          (text-button model "confirm-delete" "Delete" text-x (+ y 20) 70 26 'danger 'on-danger)
+          (text-button model "cancel-delete" "Cancel" (+ text-x 76) (+ y 20) 72 26
+                       'surface 'text))
+         (append
+          (text-button model (key "copy-") "Copy" text-x (+ y 20) 60 26 'surface 'text)
+          (text-button model (key "edit-") "Edit" (+ text-x 66) (+ y 20) 56 26 'surface 'text)
+          (if (eq? #t (field shot "saved"))
+              '()
+              (text-button model (key "save-") "Save" (+ text-x 128) (+ y 20) 60 26
+                           'surface 'text))
+          (text-button model (key "delete-") "Delete" (+ text-x 194) (+ y 20) 70 26
+                       'surface 'text))))))
+
+;; The capture service's last word, or #f while there is nothing to report.
+(define (capture-notice model)
+  (let ((status (capture-ui-status (capture model))))
+    (and (not (equal? status "Screenshot history"))
+         (cons status
+               (if (or (failed? model)
+                       (member status '("Capture service unavailable"
+                                        "Screenshot history changed; choose again"
+                                        "Recording list changed; choose again")))
+                   'danger
+                   'text-muted)))))
+
+(define (shots-card model y)
+  (let* ((shown (take (shots model) (min 3 (length (shots model)))))
+         (notice (capture-notice model))
+         (top (+ y 46 (if notice 22 0)))
+         (height (+ (- top y) 6 (if (null? shown) 30 (* shot-height (length shown)))))
+         (x (+ pad 14)))
+    (cons
+     height
+     (append
+      (card "shots" y height)
+      (list (label "shots-title" "Screenshots" x (+ y 14) 160 22 15 'text))
+      (text-button model "capture-full" "Full" (+ x 232) (+ y 10) 62 28 'surface
+                   (if (busy? model) 'text-muted 'text))
+      (text-button model "capture-region" "Region" (+ x 300) (+ y 10) 70 28 'surface
+                   (if (busy? model) 'text-muted 'text))
+      (if notice
+          (list (label "shots-status" (car notice) x (+ y 44) (- inner 28) 18 12 (cdr notice)))
+          '())
+      (if (null? shown)
+          (list (label "shots-empty" "No screenshots captured" x (+ top 4) 240 20 13
+                       'text-muted))
+          (append-map (lambda (shot index) (shot-row model shot (+ top (* shot-height index))))
+                      shown (iota (length shown))))))))
+
+;;; Quick toggles
+
+(define button-height 44)
+
+(define (stroke-line key x y color thickness)
+  `((key . ,key) (parent . ,root) (kind . "path") (bounds . ,(vector x y 20 20))
+    (color . ,(theme-color color))
+    (path . ((commands . #(#("M" 2 2) #("L" 18 18))) (fill . #f)
+             (stroke . ((width . ,thickness)))))))
+
+(define (toggle-button model id x y w)
+  (let* ((face (or (assoc-ref toggle-faces id) (list id "help" "help")))
+         (value (toggle-value model id))
+         (on? (eq? value #t))
+         (background (if on? 'primary 'surface))
+         (ink (cond (on? 'on-primary) ((eq? value 'null) 'text-muted) (else 'text)))
+         (cx (+ x (quotient w 2))) (cy (+ y (quotient button-height 2)))
+         (key (string-append "toggle-" id)))
+    (append
+     (list
+      ;; A checked button squares off, as the QML one morphs.
+      (shape (string-append key "-face") x y w button-height (if on? 14 22)
+             (cond ((not (equal? key (hovered model))) background)
+                   (on? 'accent)
+                   (else 'primary-soft)))
+      (hit key x y w button-height)
+      (symbol-label (string-append key "-icon") (if on? (cadr face) (caddr face))
+                    (string (string-ref (car face) 0)) cx cy 22 ink))
+     (if (and (eq? value #f) (equal? (cadr face) (caddr face)))
+         (list (stroke-line (string-append key "-cut") (- cx 10) (- cy 10) background 5)
+               (stroke-line (string-append key "-slash") (- cx 10) (- cy 10) ink 2))
+         '()))))
+
+(define (toggle-row model ids y)
+  (let* ((n (length ids)) (space (- inner 28))
+         (w (quotient (- space (* 8 (- n 1))) n)))
+    (append-map (lambda (id index)
+                  (toggle-button model id (+ pad 14 (* index (+ w 8))) y w))
+                ids (iota n))))
+
+;; The configured ids, split in two rows past six.
+(define (toggle-rows model)
+  (let* ((ids (filter (lambda (id) (assoc id toggle-faces))
+                      (items (field (state model) "toggle_order"))))
+         (n (length ids)))
+    (cond ((null? ids) '())
+          ((> n 6) (let ((split (quotient (+ n 1) 2)))
+                     (list (take ids split) (drop ids split))))
+          (else (list ids)))))
+
+(define (toggles-card model y)
+  (let* ((rows (toggle-rows model))
+         (height (+ 46 (* (+ button-height 8) (max 1 (length rows)))))
+         (x (+ pad 14))
+         (over (and (hovered model) (string-prefix? "toggle-" (hovered model))
+                    (substring (hovered model) 7)))
+         (face (and over (assoc-ref toggle-faces over))))
+    (cons
+     height
+     (append
+      (card "toggles" y height)
+      (list
+       (label "toggles-title" "Quick Toggles" x (+ y 14) 140 22 15 'text)
+       (label "toggles-tip"
+              (if face
+                  (string-append (car face)
+                                 (case (toggle-value model over)
+                                   ((#t) " on") ((#f) " off") (else " unavailable")))
+                  "")
+              (+ x 146) (+ y 16) 188 18 12 'text-muted)
+       ;; The celestial seal.
+       `((key . "toggles-seal") (parent . ,root) (kind . "path")
+         (bounds . ,(vector (+ pad (- inner 36)) (+ y 12) 22 22))
+         (color . ,(theme-color 'primary))
+         (path . ((commands . #(#("M" 11 1) #("Q" 12 10 21 11) #("Q" 12 12 11 21)
+                                #("Q" 10 12 1 11) #("Q" 10 10 11 1) #("Z")))
+                  (fill . #t)))))
+      (if (null? rows)
+          (list (label "toggles-empty" "Session service unavailable" x (+ y 52) 300 20 13
+                       'text-muted))
+          (append-map (lambda (ids index)
+                        (toggle-row model ids (+ y 42 (* index (+ button-height 8)))))
+                      rows (iota (length rows))))))))
+
+;; (HEIGHT . NODES) of the stacked cards.
+(define (layout model)
+  (let loop ((cards (list awake-card record-card shots-card toggles-card)) (y pad) (nodes '()))
+    (if (null? cards)
+        (let ((error-text (action-error model)))
+          (if error-text
+              (cons (+ y 24)
+                    (append nodes
+                            (list (label "utilities-error" error-text pad y inner 20 13 'danger))))
+              (cons (+ y (- pad gap)) nodes)))
+        (let ((drawn ((car cards) model y)))
+          (loop (cdr cards) (+ y (car drawn) gap) (append nodes (cdr drawn)))))))
+
+(define (utilities-height model) (car (layout model)))
+
+(define (utilities-nodes model)
+  (let ((drawn (layout model)))
+    (list->vector
+     (cons*
+      `((key . ,root) (kind . "group") (bounds . ,(vector 0 0 width (car drawn)))
+        (layout . ((width . ,width) (height . ,(car drawn)))))
+      `((key . "utilities-focus") (parent . ,root) (kind . "rect") (bounds . #(0 0 1 1))
+        (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
+      (cdr drawn)))))
+
+;;; Panel hooks for (hearth panel-host)
+
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-input!
+        panel-tick! panel-worker-specs)
+
+(define (make-panel _name) (make-utilities-ui))
+(define (panel-nodes model) (utilities-nodes model))
+(define (panel-data _model)
+  '((sensitive . #t) (surface . "utilities") (image_history . #t)))
+
+(define (session-worker-spec)
+  (let* ((source (or (%search-load-path "burl/panels/utilities.scm")
+                     (error "burl/panels/utilities.scm is not on the load path")))
+         (base (dirname (dirname (dirname (dirname source))))))
+    `((name . "session") (program . ,(string-append base "/libexec/session-worker"))
+      (arguments . #("bridge")))))
+
+(define (panel-worker-specs _model)
+  (list (session-worker-spec) (panel-worker "capture" "hearth-capture" #())))
+
+(define (panel-message! model worker message _send!)
+  (utilities-message! model worker
+                      (if (equal? worker "capture")
+                          (panel-service-envelope message "capture")
+                          message)))
+
+(define (panel-activate! model key send!)
+  (utilities-activate! model key
+                       (panel-send-to send! "session") (panel-send-to send! "capture")))
+
+(define (panel-input! model message _channel _epoch _applied _seq _send!)
+  (utilities-hover! model message))
+
+(define (panel-tick! model _now) (utilities-tick! model))

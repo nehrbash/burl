@@ -4,11 +4,39 @@
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
+  #:use-module (burl settings store)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-syncthing-ui syncthing-ui-update! syncthing-ui-activate! syncthing-ui-input!
-            syncthing-ui-nodes syncthing-ui-data syncthing-ui-status syncthing-ui-tab))
+            syncthing-ui-nodes syncthing-ui-data syncthing-ui-status syncthing-ui-tab
+            syncthing-ui-tick! local-web-url))
+
+(define default-url "http://127.0.0.1:8384")
+
+;; URL, when it names this machine; the web interface is never opened elsewhere.
+(define (local-web-url url)
+  (and (string? url)
+       (any (lambda (prefix)
+              (and (string-prefix? prefix url)
+                   (let ((rest (substring url (string-length prefix))))
+                     (or (string-null? rest) (memv (string-ref rest 0) '(#\: #\/))))))
+            '("http://127.0.0.1" "http://localhost" "http://[::1]"
+              "https://127.0.0.1" "https://localhost" "https://[::1]"))
+       url))
+
+(define (configured-url)
+  (let ((env (getenv "HEARTH_SYNCTHING_URL")))
+    (if (and env (not (string-null? env)))
+        env
+        (let ((value (catch #t
+                       (lambda () (store-ref (make-store) '("services" "syncthingUrl") default-url))
+                       (lambda _ default-url))))
+          (if (and (string? value) (not (string-null? value))) value default-url)))))
+
+(define (run-detached argv)
+  (let ((program (start-program (append '("setsid" "-f") argv))))
+    (lambda () (poll-program program))))
 
 (define max-folders 24)
 (define max-devices 24)
@@ -22,7 +50,7 @@
 
 (define-record-type <syncthing-ui>
   (%make-syncthing-ui folders devices available error action-error busy summary updated status
-                      tab pending)
+                      tab pending url launch jobs)
   syncthing-ui?
   (folders folders set-folders!)
   (devices devices set-devices!)
@@ -34,10 +62,24 @@
   (updated updated set-updated!)
   (status syncthing-ui-status set-status!)
   (tab syncthing-ui-tab set-tab!)
-  (pending pending? set-pending!))
+  (pending pending? set-pending!)
+  (url web-url)
+  (launch launcher)
+  (jobs jobs set-jobs!))
 
-(define (make-syncthing-ui)
-  (%make-syncthing-ui '() '() #f #f #f #f "" 0 "Loading Syncthing…" "folders" #f))
+(define* (make-syncthing-ui #:key (url (configured-url)) (launch run-detached))
+  (%make-syncthing-ui '() '() #f #f #f #f "" 0 "Loading Syncthing…" "folders" #f url launch '()))
+
+(define (open-web! model)
+  (let ((url (and (available? model) (local-web-url (web-url model)))))
+    (and url
+         (catch #t
+           (lambda () (set-jobs! model (cons ((launcher model) (list "xdg-open" url)) (jobs model))) #t)
+           (lambda _ (set-status! model "Cannot open the web interface") #t)))))
+
+(define (syncthing-ui-tick! model _now)
+  (set-jobs! model (remove (lambda (job) (job)) (jobs model)))
+  #f)
 
 (define (items value key)
   (let ((result (field value key)))
@@ -95,7 +137,12 @@
     (cond
       ((equal? key "syncthing-tab-folders") (select-tab! model "folders"))
       ((equal? key "syncthing-tab-devices") (select-tab! model "devices"))
+      ((equal? key "syncthing-web") (open-web! model))
       ((blocked? model) #f)
+      ((equal? key "syncthing-refresh")
+       (send '((type . "refresh")))
+       (set-pending! model #t)
+       #t)
       ((and scan (entry (folders model) scan))
        => (lambda (folder)
             (and (not (eq? (field folder "paused") #t))
@@ -166,6 +213,13 @@
   (and (> total shown)
        (layout-text key (format #f "and ~a more" (- total shown)) #:color muted)))
 
+(define (progress-bar key fraction color)
+  (layout-row key '((height . 4))
+    (layout-fill (string-append key "-track") (theme-color 'surface))
+    (list `((key . ,(string-append key "-fill")) (kind . "rect") (color . ,(theme-color color))
+            (layout . ((height . 4)
+                       (width . ,(format #f "~a%" (whole (* 100 (max 0 (min 1 fraction))))))))))))
+
 (define (folder-card model folder index)
   (let* ((suffix (number->string index)) (paused? (eq? (field folder "paused") #t))
          (blocked (blocked? model)) (size (lambda (name) (theme-font-size name)))
@@ -179,7 +233,11 @@
         (layout-text (string-append "syncthing-folder-state-" suffix) (folder-detail folder)
                      #:color muted)
         (layout-text (string-append "syncthing-folder-path-" suffix) (or (text-field folder "path") "")
-                     #:size (size 'small) #:color muted))
+                     #:size (size 'small) #:color muted)
+        (and (not paused?) (member (text-field folder "state") '("Syncing" "Out of sync"))
+             (progress-bar (string-append "syncthing-progress-" suffix)
+                           (num (field folder "progress"))
+                           (if (equal? (text-field folder "state") "Error") 'danger 'primary))))
       (layout-button (string-append "syncthing-scan-" suffix) "Scan" (and (not blocked) (not paused?))
                      'surface)
       (layout-button (string-append "syncthing-pause-folder-" suffix) (if paused? "Resume" "Pause")
@@ -224,6 +282,11 @@
                                 #:text-size (size 'larger)))
                (layout-text "syncthing-status" (header-status model) #:size (size 'larger)
                             #:color muted)
+               (layout-row "syncthing-actions" '((gap . 8))
+                 (layout-button "syncthing-refresh" "Refresh" (not (blocked? model)) 'surface-raised)
+                 (layout-button "syncthing-web" "Open web interface"
+                                (and (available? model) (local-web-url (web-url model)) #t)
+                                'surface-raised))
                (and problem
                     (layout-text "syncthing-error" problem #:overflow "wrap"
                                  #:color (theme-color 'danger)))
@@ -235,8 +298,10 @@
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!)
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
+        panel-tick!)
 (define (make-panel _name) (make-syncthing-ui))
+(define (panel-tick! model now) (syncthing-ui-tick! model now))
 (define (panel-nodes model) (syncthing-ui-nodes model))
 (define (panel-data model) (syncthing-ui-data model))
 (define (panel-worker-specs _model) (list (panel-worker "syncthing" "hearth-syncthing" #())))

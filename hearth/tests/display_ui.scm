@@ -45,6 +45,7 @@
 (check (equal? "desc:Example Display" (display-ui-selected model)) "Default output selection failed")
 (check (string-contains (scm->json-string (display-ui-nodes model)) "Brightness: 40%") "DDC brightness was not shown")
 (click "display-mode")
+(click "display-mode-1")
 (click "display-right")
 (click "display-preview")
 (define preview (car sent))

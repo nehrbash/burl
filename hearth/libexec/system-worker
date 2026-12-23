@@ -3,8 +3,9 @@
 # disks panels.
 root=$(cd "$(dirname "$0")/.." && pwd)
 GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
-# The power and disk programs belong to the system, which a keybind's
-# environment does not name.
-PATH="${PATH:+$PATH:}/run/current-system/profile/bin"
+# The power, disk and session programs belong to the system or home profile,
+# which a keybind's environment does not name; sudo must be the setuid one.
+PATH="/run/privileged/bin:${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
 export GUILE_LOAD_PATH PATH
-exec guile --no-auto-compile -c '((@ (burl system-worker) run-system-worker))'
+case "${1:-}" in --no-session) session='#f' ;; *) session='#t' ;; esac
+exec guile --no-auto-compile -c "((@ (burl system-worker) run-system-worker) $session)"

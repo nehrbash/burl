@@ -13,7 +13,7 @@
   #:export (make-cheatsheet-ui cheatsheet-inventory! cheatsheet-open! cheatsheet-closed?
             cheatsheet-input! cheatsheet-pointer! cheatsheet-viewport! cheatsheet-query
             cheatsheet-selected cheatsheet-status cheatsheet-count cheatsheet-truncated?
-            cheatsheet-scroll cheatsheet-view cheatsheet-nodes cheatsheet-data))
+            cheatsheet-scroll cheatsheet-view cheatsheet-nodes cheatsheet-data panel-viewport!))
 
 (define max-bindings 1024)
 (define max-key-length 128)
@@ -266,6 +266,8 @@
         valid?))))
 
 (define (cheatsheet-viewport! model viewport-width viewport-height)
+  (panel-viewport! model viewport-width viewport-height))
+(define (panel-viewport! model viewport-width viewport-height)
   (unless (and (number? viewport-width) (number? viewport-height)
                (> viewport-width 0) (> viewport-height 0))
     (error "Invalid cheatsheet viewport" viewport-width viewport-height))
@@ -466,7 +468,10 @@
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-closed?)
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-closed?
+        panel-start!)
+(define (panel-start! _model send!)
+  (send! "desktop" '((request_id . "cheatsheet-inventory") (type . "list_keybinds"))))
 (define (make-panel _name)
   (let ((model (make-cheatsheet-ui)))
     (cheatsheet-open! model)

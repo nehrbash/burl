@@ -1,397 +1,1308 @@
 (define-module (burl panels dashboard)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (hearth ui)
-  #:use-module (services)
+  #:use-module ((burl media-worker) #:select (image-type base64-encode))
+  #:use-module ((burl panels weather) #:select (weather-icon-name))
+  #:use-module (burl tokens)
+  #:use-module (burl tree)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
-  #:use-module (system-stats)
-  #:use-module (burl panels weather)
-  #:use-module (json)
+  #:use-module (ice-9 binary-ports)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 match)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
-  #:export (make-dashboard-ui dashboard-message! dashboard-nodes dashboard-data
-            dashboard-activate! dashboard-input! dashboard-tick!))
+  #:export (make-dashboard dashboard-nodes dashboard-activate! dashboard-input!
+            dashboard-tick! dashboard-message! dashboard-viewport! dashboard-start!
+            dashboard-worker-specs dashboard-closed? dashboard-open-section
+            dashboard-focus dashboard-picker-directory session-actions uptime-text))
 
-(define (field object key) (and (list? object) (ui-field object key)))
-(define (nonempty value fallback)
-  (if (and (string? value) (not (string-null? value))) value fallback))
-(define services '("upower" "mpris" "hyprland" "tasks" "weather"))
-(define stale-after-ms 15000)
-(define (wall-ms)
-  (let ((now (gettimeofday))) (+ (* 1000 (car now)) (quotient (cdr now) 1000))))
+;; The living-tree dashboard: a full-output overlay whose orbs open book pages,
+;; each composed from another panel module's hooks.
 
-(define-record-type <dashboard-ui>
-  (%make-dashboard-ui envelopes stale updated tab now view buttons system)
-  dashboard-ui?
-  (envelopes envelopes set-envelopes!)
-  (stale stale set-stale!)
-  (updated updated set-updated!)
-  (tab tab set-tab!)
+;;; Pages from other panel modules
+
+(define page-names '(("dashboard" . "calendar") ("media" . "media")
+                     ("performance" . "performance") ("weather" . "weather")
+                     ("tasks" . "tasks")))
+
+;; A loader returns a procedure from hook name to hook, or #f.
+(define (module-loader name)
+  (catch #t
+    (lambda ()
+      (let ((module (resolve-module (list 'burl 'panels (string->symbol name)) #:ensure #f)))
+        (and module
+             (lambda (hook)
+               (let ((variable (module-variable module hook)))
+                 (and variable (variable-bound? variable) (variable-ref variable)))))))
+    (lambda (key . arguments)
+      (format (current-error-port) "dashboard page ~a failed to load: ~a ~s\n"
+              name key arguments)
+      #f)))
+
+(define-record-type <page>
+  (make-page name hooks model)
+  page?
+  (name page-name)
+  (hooks page-hooks)
+  (model page-model))
+
+(define (load-page loader name)
+  (catch #t
+    (lambda ()
+      (let* ((hooks (loader name))
+             (make (and hooks (hooks 'make-panel))))
+        (and make (hooks 'panel-nodes) (make-page name hooks (make name)))))
+    (lambda (key . arguments)
+      (format (current-error-port) "dashboard page ~a failed: ~a ~s\n" name key arguments)
+      #f)))
+
+;; One page's failure must not take the tree down.
+(define (page-call page hook default . arguments)
+  (let ((procedure (and page ((page-hooks page) hook))))
+    (if procedure
+        (catch #t
+          (lambda () (apply procedure (page-model page) arguments))
+          (lambda (key . rest)
+            (format (current-error-port) "dashboard page ~a ~a failed: ~a ~s\n"
+                    (page-name page) hook key rest)
+            default))
+        default)))
+
+(define (page-prefix name) (string-append "pg." name "/"))
+
+;; (PAGE-NAME . KEY) for a key inside a composed page, else #f.
+(define (split-page-key key)
+  (and (string? key) (string-prefix? "pg." key)
+       (let ((slash (string-index key #\/)))
+         (and slash (cons (substring key 3 slash) (substring key (+ slash 1)))))))
+
+(define (field object key) (panel-field object (symbol->string key)))
+
+;; NODES with their keys namespaced, the root stretched to its container and no
+;; initial focus, which belongs to the tree.
+(define (adopt-page name nodes)
+  (let ((prefix (page-prefix name)))
+    (define (scoped key) (string-append prefix key))
+    (map (lambda (node)
+           (let ((root? (and (assq 'layout node) (not (assq 'parent node)))))
+             (filter-map
+              (match-lambda
+                (('key . key) (cons 'key (scoped key)))
+                (('parent . key) (cons 'parent (scoped key)))
+                (('children . keys)
+                 (cons 'children (list->vector (map scoped (vector->list keys)))))
+                (('autofocus . _) #f)
+                (('layout . style)
+                 (cons 'layout
+                       (if root?
+                           (cons '(width . "100%")
+                                 (remove (lambda (e) (memq (car e) '(width height max_height)))
+                                         style))
+                           style)))
+                (entry entry))
+              node)))
+         (vector->list nodes))))
+
+;;; The dashboard
+
+(define-record-type <dashboard>
+  (%make-dashboard config routes pages size now born open shown flight-start closing?
+                   focus hover hold ember minute phase weather avatar picker jobs
+                   send serial closed? children pending-reboot environment)
+  dashboard?
+  (config config)
+  (routes routes)
+  (pages pages)
+  (size size set-size!)
   (now now set-now!)
-  (view view set-view!)
-  (buttons buttons set-buttons!)
-  (system system set-system!))
+  (born born set-born!)
+  (open dashboard-open-section set-open!)
+  (shown shown set-shown!)
+  (flight-start flight-start set-flight-start!)
+  (closing? closing? set-closing!)
+  (focus dashboard-focus set-focus!)
+  (hover hover set-hover!)
+  (hold hold set-hold!)
+  (ember ember set-ember!)
+  (minute minute set-minute!)
+  (phase phase set-phase!)
+  (weather weather set-weather!)
+  (avatar avatar set-avatar!)
+  (picker picker set-picker!)
+  (jobs jobs set-jobs!)
+  (send sender set-sender!)
+  (serial serial set-serial!)
+  (closed? dashboard-closed? set-closed!)
+  (children children set-children!)
+  (pending-reboot pending-reboot set-pending-reboot!)
+  (environment environment))
 
-(define (make-dashboard-ui)
-  (%make-dashboard-ui (map (lambda (name) (cons name #f)) services)
-                      (map (lambda (name) (cons name #f)) services)
-                      (map (lambda (name) (cons name #f)) services)
-                      "workspaces" (wall-ms) 0 '() '(#f #f #f)))
-(define system-period-ms 2000)
-(define (system-sample! model now sample)
-  (let* ((state (system model)) (latest (cadr state)) (at (caddr state)))
-    (and (equal? (tab model) "system")
-         (or (not at) (>= (- now at) system-period-ms))
-         (let* ((next (sample))
-                (changed? (or (not latest)
-                              (not (equal? (system-lines latest next)
-                                           (system-lines (car state) latest))))))
-           (set-system! model (list latest next now))
-           changed?))))
-(define (envelope model name) (assoc-ref (envelopes model) name))
-(define (stale? model name) (assoc-ref (stale model) name))
-(define (updated-at model name) (assoc-ref (updated model) name))
-(define (set-entry! accessor setter model name value)
-  (setter model (acons name value (alist-delete name (accessor model)))))
-(define (visual envelope)
-  (if (or (not envelope) (equal? (field envelope "status") "unavailable"))
-      (list (and envelope (field envelope "status")) (and envelope (field envelope "error")))
-      (let ((service (field envelope "service")) (state (field envelope "state")))
-        (cond
-          ((equal? service "upower") state)
-          ((equal? service "hyprland") state)
-          ((equal? service "tasks") (alist-delete "generated_at" state))
-          ((equal? service "mpris")
-           (let* ((players (field state "players"))
-                  (items (if (vector? players) (vector->list players) '()))
-                  (player (and (pair? items)
-                               (or (find (lambda (item) (equal? (field item "playback_status") "playing")) items)
-                                   (find (lambda (item) (equal? (field item "playback_status") "paused")) items)))))
-             (and player
-                  (let ((metadata (field player "metadata")))
-                    (list (field player "identity") (field player "playback_status")
-                          (field metadata "title") (field metadata "artist")
-                          (field metadata "album") (field metadata "length_us"))))))
-          (else state)))))
+(define (env model key) (assq-ref (environment model) key))
 
-(define (dashboard-data model)
-  `((sensitive . #t) (service . "dashboard")
-    (statuses . ,(list->vector
-                  (map (lambda (name)
-                         `((service . ,name)
-                           (status . ,(cond ((not (envelope model name)) "unavailable")
-                                            ((stale? model name) "stale")
-                                            (else (field (envelope model name) "status"))))))
-                       services)))))
+;;; Effects, replaceable for tests
 
-(define (dashboard-message! model service message)
-  (unless (member service services) (error "Unknown dashboard worker" service))
-  (let ((decoded (if (equal? service "weather")
-                     (weather-validate (json-string->scm (scm->json-string message)))
-                     (hearth-service-decode (scm->json-string message)))))
-    (unless (equal? service (field decoded "service"))
-      (error "Dashboard worker sent the wrong service" service (field decoded "service")))
-    (let* ((old (envelope model service))
-           (timestamp (field decoded "observed_at_ms"))
-           (previous (updated-at model service)))
-      (if (and previous (< timestamp previous))
-          #f
-          (let ((changed? (or (stale? model service)
-                              (not (equal? (visual old) (visual decoded))))))
-            (set-entry! envelopes set-envelopes! model service decoded)
-            (set-entry! stale set-stale! model service #f)
-            (set-entry! updated set-updated! model service timestamp)
-            (when changed? (set-view! model (+ 1 (view model))))
-            changed?)))))
+(define (spawn-program argv)
+  (catch #t
+    (lambda () (spawn (car argv) argv #:search-path? #t))
+    (lambda (key . arguments)
+      (format (current-error-port) "dashboard cannot run ~a\n" (car argv))
+      #f)))
 
-(define* (dashboard-tick! model now #:optional (sample read-system-sample))
-  (let ((changed? #f) (countdown-before (pomodoro-remaining model))
-        ;; Live readings keep their keys; only structural changes renumber the view.
-        (readings? (system-sample! model now sample)))
-    (set-now! model now)
-    (for-each
-      (lambda (service)
-        (let ((timestamp (updated-at model service)))
-          (when (and timestamp (not (stale? model service))
-                     (> (- now timestamp) stale-after-ms))
-            (set-entry! stale set-stale! model service #t)
-            (set! changed? #t))))
-      services)
-    (let ((countdown-after (pomodoro-remaining model)))
-      (when (and countdown-after (not (equal? countdown-before countdown-after)))
-        (set! changed? #t)))
-    (when changed? (set-view! model (+ 1 (view model))))
-    (or changed? readings?)))
+;; #f while PID runs, else its exit code.
+(define (reap pid)
+  (let ((result (false-if-exception (waitpid pid WNOHANG))))
+    (cond ((not result) 1)
+          ((zero? (car result)) #f)
+          (else (or (status:exit-val (cdr result)) 1)))))
 
-(define (status-text model service)
-  (let ((item (envelope model service)))
-    (cond ((not item) "Waiting for observation")
-          ((stale? model service) "Observation stale")
-          ((equal? (field item "status") "unavailable")
-           (string-append "Unavailable · " (or (field item "error") "")))
-          (else "Live observation"))))
-(define (available? model service)
-  (let ((item (envelope model service)))
-    (and item (not (stale? model service)) (equal? (field item "status") "available"))))
-(define (tasks-snapshot model)
-  (and (available? model "tasks") (field (envelope model "tasks") "state")))
-(define (pomodoro-active? snapshot)
-  (let ((pomodoro (field snapshot "pomodoro")))
-    (and (field pomodoro "enabled")
-         (or (field pomodoro "clocked-in") (field pomodoro "on-break")))))
-(define (pomodoro-remaining model)
-  (let ((snapshot (tasks-snapshot model)))
-    (if (not snapshot)
-        #f
-        (let ((pomodoro (field snapshot "pomodoro")))
-          (if (not (pomodoro-active? snapshot))
-              #f
-              (let* ((elapsed
-                      (max 0
-                           (inexact->exact
-                            (floor (- (/ (now model) 1000.0)
-                                      (field snapshot "generated_at"))))))
-                     (remaining (field pomodoro "remaining-seconds")))
-                (max 0 (- remaining elapsed))))))))
-(define (charge-text charge)
-  (cond ((equal? (field charge "kind") "percentage")
-         (format #f "~a%" (inexact->exact (round (field charge "value")))))
-        ((equal? (field charge "kind") "coarse") (string-titlecase (field charge "level")))
-        (else "Charge unknown")))
-(define (duration-text seconds)
-  (if (and (integer? seconds) (> seconds 0))
-      (let ((minutes (quotient seconds 60)))
-        (if (>= minutes 60)
-            (format #f "~ah ~am" (quotient minutes 60) (modulo minutes 60))
-            (format #f "~am" minutes)))
-      "time unknown"))
-(define (battery-lines model)
-  (if (not (available? model "upower"))
-      (list (status-text model "upower") "Battery details unavailable")
-      (let* ((state (field (envelope model "upower") "state"))
-             (device (field state "display")))
-        (if (equal? (field device "presence") "absent")
-            (list (if (field state "on_battery") "On battery" "On external power")
-                  "No display battery or UPS detected")
-            (let* ((charge (field device "charge"))
-                   (time (cond ((and (equal? (field device "state") "discharging")
-                                     (integer? (field device "time_to_empty_seconds")))
-                                (string-append "About " (duration-text (field device "time_to_empty_seconds")) " remaining"))
-                               ((and (equal? (field device "state") "charging")
-                                     (integer? (field device "time_to_full_seconds")))
-                                (string-append "About " (duration-text (field device "time_to_full_seconds")) " to full"))
-                               (else (string-titlecase (field device "state"))))))
-              (list (format #f "~a · ~a" (string-titlecase (field device "kind"))
-                            (charge-text charge))
-                    (format #f "~a · ~a" (if (field state "on_battery") "On battery" "External power") time)))))))
+(define (replace-face source home)
+  (let* ((face (string-append home "/.face"))
+         (temporary (string-append face ".new")))
+    ;; ~/.face may be a link into the store; renaming replaces the link.
+    (copy-file source temporary)
+    (chmod temporary #o644)
+    (rename-file temporary face)))
 
-(define (current-player model)
-  (and (available? model "mpris")
-       (let* ((players (field (field (envelope model "mpris") "state") "players"))
-              (items (if (vector? players) (vector->list players) '())))
-         (and (pair? items)
-              (or (find (lambda (item) (equal? (field item "playback_status") "playing")) items)
-                  (find (lambda (item) (equal? (field item "playback_status") "paused")) items))))))
-(define (media-lines model)
-  (let ((player (current-player model)))
-    (if (not player)
-        (list (status-text model "mpris") "No current media player")
-        (let* ((metadata (field player "metadata"))
-               (artists (field metadata "artist"))
-               (artist (if (and (vector? artists) (> (vector-length artists) 0))
-                           (string-join (vector->list artists) ", ") "Unknown artist"))
-               (title (nonempty (field metadata "title") (field player "identity")))
-               (album (nonempty (field metadata "album") "Album unknown")))
-          (list title (format #f "~a · ~a · ~a" artist album
-                              (string-titlecase (field player "playback_status"))))))))
+(define (shape-for round?)
+  (if round? "circle 48,48 48,1" "roundrectangle 0,0 95,95 10,10"))
 
-(define (workspaces model)
-  (if (available? model "hyprland")
-      (let ((items (field (field (envelope model "hyprland") "state") "workspaces")))
-        (if (vector? items) (vector->list items) '()))
-      '()))
-(define (pomodoro-time seconds)
-  (format #f "~a:~2,'0d" (quotient seconds 60) (modulo seconds 60)))
-;; Whole rows (18px text plus the 6px gap) so no row is cut at the viewport edge.
-(define workspace-list-height 162)
-(define task-list-height 138)
-(define (size name) (theme-font-size name))
-(define (muted) (theme-color 'text-muted))
-(define (status-row model key title service)
-  (layout-row (string-append key "-header") '((align . "center") (gap . 12))
-    (layout-text (string-append key "-title") title #:size (size 'large)
-                 #:style '((grow . 1) (shrink . 0)))
-    (layout-text (string-append key "-status")
-                 (if service (status-text model service) "Sampled locally")
-                 #:color (muted) #:style '((shrink . 1)))))
-(define (card key . children)
-  (apply layout-column (string-append key "-card") '((gap . 6) (padding . #(12 16 12 16)))
-    (layout-fill (string-append key "-card-bg") (theme-color 'surface-raised))
-    children))
-(define (detail-lines key lines)
-  (map (lambda (line index)
-         (layout-text (format #f "~a-~a" key index) line
-                      #:size (size (if (= index 0) 'large 'larger))
-                      #:color (if (= index 0) (theme-color 'text) (muted))
-                      #:overflow "wrap"))
-       lines (iota (length lines))))
-(define (message key text)
-  (layout-text key text #:size (size 'larger) #:color (muted) #:overflow "wrap"))
+;; ImageMagick picks a coder from the content, so only known formats reach it.
+(define (picture-type path)
+  (false-if-exception
+   (and (eq? (stat:type (stat path)) 'regular)
+        (let ((header (call-with-input-file path
+                        (lambda (port) (get-bytevector-n port 12))
+                        #:binary #t)))
+          (and (bytevector? header)
+               (or (image-type header)
+                   (and (>= (bytevector-length header) 2)
+                        (= (bytevector-u8-ref header 0) #x42)
+                        (= (bytevector-u8-ref header 1) #x4d)
+                        "bmp")))))))
 
-(define (scroll-list key height rows)
-  (apply layout-scroll key `((gap . 6) (max_height . ,height)) rows))
+;; The time limit covers a job left behind when the panel process ends.
+(define (thumbnail-command path type output round?)
+  (list "convert" "-limit" "memory" "256MiB" "-limit" "map" "512MiB" "-limit" "time" "5"
+        (string-append type ":" path "[0]")
+        "-auto-orient" "-thumbnail" "96x96^" "-gravity" "center" "-extent" "96x96"
+        "(" "-size" "96x96" "xc:black" "-fill" "white" "-draw" (shape-for round?) ")"
+        "-alpha" "off" "-compose" "CopyOpacity" "-composite" "-strip"
+        (string-append "png32:" output)))
 
-(define (task-panel model)
-  (if (not (tasks-snapshot model))
-      (list (message "tasks-unavailable" (status-text model "tasks")))
-      (let* ((snapshot (tasks-snapshot model))
-             (pomodoro (field snapshot "pomodoro"))
-             (task (field pomodoro "task"))
-             (remaining (pomodoro-remaining model))
-             (total (field pomodoro "total-seconds"))
-             (percent (if (and remaining (> total 0))
-                          (inexact->exact (round (* 100 (/ remaining total))))
-                          0))
-             (items (vector->list (field snapshot "tasks")))
-             (counts (field snapshot "counts")))
-        (list
-          (layout-text "tasks-current"
-                       (format #f "Current · ~a" (nonempty task "No Active Task"))
-                       #:size (size 'larger))
-          (layout-text "tasks-pomodoro"
-                       (if remaining
-                           (format #f "~a · ~a remaining · ~a%"
-                                   (if (field pomodoro "on-break") "Break" "Pomodoro")
-                                   (pomodoro-time remaining) percent)
-                           (if (field pomodoro "enabled") "Pomodoro idle" "Pomodoro disabled"))
-                       #:color (muted))
-          (layout-text "tasks-summary"
-                       (format #f "~a tasks · ~a visible · filter ~a"
-                               (field counts "total") (field counts "visible")
-                               (field snapshot "filter"))
-                       #:color (muted))
-          (if (null? items)
-              (message "tasks-empty" "No tasks in this snapshot")
-              (scroll-list "tasks-list" task-list-height
-                (map (lambda (item index)
-                       (layout-text (format #f "task-~a" index)
-                                    (if (field item "projectHeading")
-                                        (format #f "Project · ~a" (field item "title"))
-                                        (format #f "~a  ·  ~a · ~a" (field item "state")
-                                                (field item "title") (field item "project")))))
-                     items (iota (length items)))))))))
+(define (spawn-quiet argv)
+  (let* ((null (open-file "/dev/null" "r+"))
+         (pid (false-if-exception
+               (spawn (car argv) argv #:search-path? #t
+                      #:input null #:output null #:error null))))
+    (close-port null)
+    pid))
 
-(define (workspace-panel model)
-  (if (available? model "hyprland")
-      (let* ((state (field (envelope model "hyprland") "state"))
-             (monitors (field state "monitors"))
-             (all (workspaces model))
-             (windows (fold (lambda (item sum) (+ sum (field item "windows"))) 0 all)))
-        (list
-          (layout-text "workspace-summary"
-                       (format #f "~a monitors · ~a workspaces · ~a windows"
-                               (if (vector? monitors) (vector-length monitors) 0)
-                               (length all) windows)
-                       #:size (size 'larger) #:color (muted))
-          (scroll-list "workspace-list" workspace-list-height
-            (map (lambda (item index)
-                   (layout-text (format #f "workspace-~a" index)
-                                (format #f "~a  ·  ~a windows  ·  ~a"
-                                        (nonempty (field item "name")
-                                                  (number->string (field item "id")))
-                                        (field item "windows") (field item "monitor"))))
-                 all (iota (length all))))))
-      (list (message "workspace-unavailable" (status-text model "hyprland")))))
+(define (temporary-file)
+  (let* ((port (mkstemp (string-append (or (getenv "XDG_RUNTIME_DIR") "/tmp")
+                                       "/burl-thumbnail-XXXXXX")))
+         (name (port-filename port)))
+    (close-port port)
+    name))
 
-(define (detail-panel model)
+;; A thunk that is #f while the thumbnail renders, then the image or 'none.
+;; Called with an argument, it abandons the render.
+(define (spawn-thumbnail path round?)
+  (let* ((type (picture-type path))
+         (output (and type (false-if-exception (temporary-file))))
+         (pid (and output (spawn-quiet (thumbnail-command path type output round?))))
+         (deadline (+ (panel-monotonic-ms) 5000)))
+    (define (finish ok?)
+      (let ((bytes (and ok? (false-if-exception
+                             (call-with-input-file output get-bytevector-all #:binary #t)))))
+        (when output (false-if-exception (delete-file output)))
+        (if (bytevector? bytes)
+            `((width . 96) (height . 96) (png . ,(base64-encode bytes)))
+            'none)))
+    (define (abandon)
+      (false-if-exception (kill pid SIGKILL))
+      (false-if-exception (waitpid pid))
+      (finish #f))
+    (if (not pid)
+        (let ((none (finish #f))) (lambda _ none))
+        (lambda* (#:optional cancel?)
+          (if cancel?
+              (abandon)
+              (let ((result (waitpid pid WNOHANG)))
+                (cond ((positive? (car result))
+                       (finish (eqv? 0 (status:exit-val (cdr result)))))
+                      ((> (panel-monotonic-ms) deadline) (abandon))
+                      (else #f))))))))
+
+(define (list-directory directory)
+  (let ((names (or (scandir directory (lambda (name) (not (string-prefix? "." name)))) '())))
+    (filter-map
+     (lambda (name)
+       (let* ((path (string-append (if (string-suffix? "/" directory)
+                                       directory
+                                       (string-append directory "/"))
+                                   name))
+              (info (false-if-exception (stat path))))
+         (cond ((not info) #f)
+               ((eq? (stat:type info) 'directory) (list 'directory name path))
+               ((any (lambda (suffix) (string-suffix-ci? suffix name))
+                     '(".png" ".jpg" ".jpeg" ".webp" ".bmp" ".gif" ".svg"))
+                (list 'image name path))
+               (else #f))))
+     names)))
+
+(define (read-uptime)
+  (let ((text (false-if-exception (call-with-input-file "/proc/uptime" get-string-all))))
+    (and text (string->number (car (string-tokenize text))))))
+
+(define (uptime-text seconds)
+  (if (not seconds)
+      "up"
+      (let* ((s (inexact->exact (floor seconds)))
+             (part (lambda (n unit)
+                     (and (> n 0) (format #f "~a ~a~a" n unit (if (= n 1) "" "s")))))
+             (parts (filter identity
+                            (list (part (quotient s 604800) "week")
+                                  (part (quotient (remainder s 604800) 86400) "day")
+                                  (part (quotient (remainder s 86400) 3600) "hour")
+                                  (part (quotient (remainder s 3600) 60) "minute")))))
+        (if (null? parts)
+            "up less than a minute"
+            (string-append "up " (string-join (take parts (min 2 (length parts))) ", "))))))
+
+(define (default-environment)
+  `((run . ,spawn-program)
+    (reap . ,reap)
+    (thumbnail . ,spawn-thumbnail)
+    (list-directory . ,list-directory)
+    (set-face . ,replace-face)
+    (wall . ,current-time)
+    (uptime . ,read-uptime)
+    (home . ,(or (getenv "HOME") "/"))
+    (desktop . ,(or (getenv "XDG_CURRENT_DESKTOP") "Hyprland"))))
+
+(define (default-routes)
+  (load-routes (string-append (burl-root) "/assets/woodland/tree/routes.json")))
+
+(define* (make-dashboard #:key (config (shell-config)) (routes (default-routes))
+                         (loader module-loader) (environment '()))
+  (%make-dashboard
+   config routes
+   (filter-map (lambda (entry) (load-page loader (cdr entry))) page-names)
+   '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f 0 #f #f #f '() #f 0 #f '() #f
+   (append environment (default-environment))))
+
+(define (page-for model section)
+  (let ((name (assoc-ref page-names section)))
+    (and name (find (lambda (page) (equal? (page-name page) name)) (pages model)))))
+
+(define (page-named model name)
+  (find (lambda (page) (equal? (page-name page) name)) (pages model)))
+
+(define (page-send model page)
+  (lambda (worker request)
+    (let ((send! (sender model)))
+      (if send!
+          (catch #t
+            (lambda () (send! (string-append (page-name page) ":" worker) request))
+            (lambda (key . arguments)
+              (format (current-error-port) "dashboard page ~a send failed: ~a ~s\n"
+                      (page-name page) key arguments)
+              #f))
+          #f))))
+
+(define (dashboard-worker-specs model)
+  (append-map
+   (lambda (page)
+     (map (lambda (spec)
+            (map (lambda (entry)
+                   (if (member (car entry) '(name "name"))
+                       (cons (car entry) (string-append (page-name page) ":" (cdr entry)))
+                       entry))
+                 spec))
+          (page-call page 'panel-worker-specs '())))
+   (pages model)))
+
+(define (dashboard-start! model send!)
+  (set-sender! model send!)
+  (for-each (lambda (page)
+              ;; Every page starts hidden, so none captures or samples unseen.
+              (page-call page 'panel-visible! #f #f (page-send model page))
+              (page-call page 'panel-start! #f (page-send model page)))
+            (pages model))
+  (start-avatar! model))
+
+(define (dashboard-viewport! model width height)
+  (set-size! model (cons width height))
+  (for-each (lambda (page) (page-call page 'panel-viewport! #f width height))
+            (pages model)))
+
+(define (dashboard-message! model worker message)
+  (let* ((colon (string-index worker #\:))
+         (page (and colon (page-named model (substring worker 0 colon)))))
+    (and page
+         (let ((service (field message 'service))
+               (before (current-player model))
+               (tapped? #f))
+           (when (equal? service "weather")
+             (let ((state (field message 'state)))
+               (set! tapped? (not (equal? state (weather model))))
+               (set-weather! model state)))
+           (let ((changed? (page-call page 'panel-message! #f (substring worker (+ colon 1))
+                                      message (page-send model page))))
+             (unless (equal? before (current-player model))
+               (set! tapped? #t))
+             (close-if-page-closed! model page)
+             (or (and changed? (eq? page (page-for model (shown model))))
+                 (and tapped? (equal? (shown model) "dashboard"))))))))
+
+(define (close! model)
+  (for-each (lambda (job) ((cdr job) 'cancel)) (jobs model))
+  (set-jobs! model '())
+  (set-picker! model #f)
+  (set-closed! model #t))
+
+(define (close-if-page-closed! model page)
+  (when (page-call page 'panel-closed? #f)
+    (close! model)))
+
+;;; Sections
+
+(define (dashboard-settings model) (or (config-ref (config model) "dashboard") '()))
+
+(define (orbs model) (enabled-sections (dashboard-settings model)))
+
+(define (visibility! model section visible?)
+  (let ((page (and section (page-for model section))))
+    (when page
+      (page-call page 'panel-visible! #f visible? (page-send model page)))))
+
+(define (open-section! model id)
   (cond
-    ((equal? (tab model) "weather")
-     (detail-lines "weather"
-                   (if (available? model "weather")
-                       (weather-lines (field (envelope model "weather") "state"))
-                       (list (status-text model "weather")))))
-    ((equal? (tab model) "system")
-     (let ((state (system model)))
-       (detail-lines "system"
-                     (if (cadr state) (system-lines (car state) (cadr state)) '("Measuring…")))))
-    ((equal? (tab model) "workspaces") (workspace-panel model))
-    (else (task-panel model))))
+    ((equal? id "settings")
+     ;; Delayed, since `hearth panel` dismisses a panel that is still open.
+     ((env model 'run) '("sh" "-c" "sleep 0.3; exec hearth panel settings"))
+     (close! model))
+    ((assoc id (orbs model))
+     (unless (equal? id (dashboard-open-section model))
+       (visibility! model (dashboard-open-section model) #f)
+       (set-picker! model #f)
+       (set-open! model id)
+       (set-shown! model id)
+       (set-closing! model #f)
+       (set-flight-start! model #f)
+       (visibility! model id #t))
+     (set-ember! model #f)
+     (set-focus! model id))
+    (else #f))
+  #t)
+
+(define (fold-section! model)
+  (when (dashboard-open-section model)
+    (visibility! model (dashboard-open-section model) #f)
+    (set-picker! model #f)
+    (set-open! model #f)
+    (set-closing! model #t)
+    (set-flight-start! model #f))
+  #t)
+
+(define (toggle-section! model id)
+  (if (equal? id (dashboard-open-section model))
+      (fold-section! model)
+      (open-section! model id)))
+
+(define (flight model)
+  (cond ((not (shown model)) 0)
+        ((not (flight-start model)) (if (closing? model) 1 0))
+        (else (let ((p (clamp (/ (- (now model) (flight-start model)) flight-ms) 0 1)))
+                (exact->inexact (if (closing? model) (- 1 p) p))))))
+
+(define (growth model)
+  (if (born model)
+      (exact->inexact (ease-out-cubic (/ (- (now model) (born model)) grow-ms)))
+      0.0))
+
+;;; Session roots
+
+(define session-defaults
+  '(("lock" "Lock" "lock" ("loginctl" "lock-session"))
+    ("logout" "Log out" "logout" ("logout"))
+    ("reboot" "Restart" "cached" ("reboot"))
+    ("windows" "Windows" "desktop_windows" ())
+    ("hibernate" "Hibernate" "downloading" ("hibernate"))
+    ("shutdown" "Shut down" "power_settings_new" ("poweroff"))))
+
+;; (ID LABEL ICON ARGV) for each session command shell.json leaves non-empty.
+(define (session-actions config)
+  (filter-map
+   (match-lambda
+     ((id label icon command)
+      (let* ((configured (config-ref config "session" "commands" id))
+             (argv (if (vector? configured) (vector->list configured) command))
+             (glyph (config-ref config "session" "icons" id)))
+        (and (pair? argv) (every string? argv)
+             (list id label (if (string? glyph) glyph icon) argv)))))
+   session-defaults))
+
+(define (action-named model id) (assoc id (session-actions (config model))))
+(define (needs-hold? id) (not (equal? id "lock")))
+(define (grown? model) (>= (growth model) 0.99))
+
+(define (run-action! model id)
+  (let ((action (action-named model id)))
+    (and action (grown? model)
+         (let ((pid ((env model 'run) (fourth action))))
+           ;; The Windows helper only arms the next boot; restart once it has.
+           (if (equal? id "windows")
+               (set-pending-reboot! model pid)
+               (close! model))
+           #t))))
+
+(define (start-hold! model id keyboard?)
+  (and (needs-hold? id) (grown? model) (action-named model id)
+       (begin (set-hold! model (vector id (now model) (now model) keyboard?)) #t)))
+
+(define (cancel-hold! model)
+  (and (hold model) (begin (set-hold! model #f) #t)))
+
+(define (hold-progress model)
+  (if (hold model)
+      (clamp (/ (- (now model) (vector-ref (hold model) 1)) hold-ms) 0 1)
+      0))
+
+;; A held key shows only as repeats, so their absence means it was released.
+(define repeat-gap-ms 700)
+
+(define (hold-tick! model)
+  (match (hold model)
+    (#f #f)
+    (#(id start seen keyboard?)
+     (cond ((and keyboard? (> (- (now model) seen) repeat-gap-ms)) (cancel-hold! model))
+           ((>= (- (now model) start) hold-ms)
+            (set-hold! model #f)
+            (run-action! model id)
+            #t)
+           (else #t)))))
+
+;;; Avatar and face picker
+
+(define (face-path model) (string-append (env model 'home) "/.face"))
+
+(define (add-job! model key path round?)
+  (set-jobs! model (cons (cons key ((env model 'thumbnail) path round?)) (jobs model))))
+
+(define (start-avatar! model)
+  (when (file-exists? (face-path model))
+    (add-job! model 'avatar (face-path model) #t)))
+
+(define picker-page-size 12)
+
+;; #(DIRECTORY ENTRIES PAGE THUMBNAILS)
+(define (dashboard-picker-directory model)
+  (and (picker model) (vector-ref (picker model) 0)))
+
+(define (picker-visible model)
+  (match (picker model)
+    (#(_ entries page _)
+     (let ((from (drop entries (* page picker-page-size))))
+       (take from (min picker-page-size (length from)))))))
+
+(define (show-directory! model directory page)
+  (let* ((entries (sort ((env model 'list-directory) directory)
+                        (lambda (a b)
+                          (if (eq? (first a) (first b))
+                              (string-ci<? (second a) (second b))
+                              (eq? (first a) 'directory)))))
+         (entries (take entries (min 600 (length entries)))))
+    (set-picker! model (vector directory entries page '()))
+    #t))
+
+(define (picker-jobs! model)
+  (when (picker model)
+    (let ((thumbnails (vector-ref (picker model) 3)))
+      (for-each
+       (lambda (entry)
+         (let ((key (third entry)))
+           (when (and (eq? (first entry) 'image)
+                      (< (length (jobs model)) 3)
+                      (not (assoc key thumbnails))
+                      (not (assoc key (jobs model))))
+             (add-job! model key key #f))))
+       (picker-visible model)))))
+
+(define (parent-directory directory)
+  (let ((parent (dirname directory)))
+    (if (equal? parent ".") "/" parent)))
+
+(define (choose-face! model source)
+  (let ((notify (lambda (urgency title body)
+                  ((env model 'run)
+                   (list "notify-send" "-a" "burl-shell" "-u" urgency title body)))))
+    (catch #t
+      (lambda ()
+        ((env model 'set-face) source (env model 'home))
+        (notify "low" "Profile picture changed"
+                (string-append "Profile picture changed to " source))
+        (set-avatar! model #f)
+        (for-each (lambda (job) (when (eq? (car job) 'avatar) ((cdr job) 'cancel)))
+                  (jobs model))
+        (set-jobs! model (remove (lambda (job) (eq? (car job) 'avatar)) (jobs model)))
+        (add-job! model 'avatar source #t))
+      (lambda _
+        (notify "critical" "Unable to change profile picture"
+                (string-append "Failed to change profile picture to " source))))
+    (set-picker! model #f)
+    #t))
+
+(define (picker-activate! model key)
+  (match (picker model)
+    (#f #f)
+    (#(directory entries page _)
+     (let ((index (and (string-prefix? "face-item-" key)
+                       (string->number (substring key 10)))))
+       (cond
+         (index
+          (let ((visible (picker-visible model)))
+            (and (< index (length visible))
+                 (match (list-ref visible index)
+                   (('directory _ path) (show-directory! model path 0))
+                   (('image _ path) (choose-face! model path))))))
+         ((equal? key "face-up") (show-directory! model (parent-directory directory) 0))
+         ((equal? key "face-cancel") (set-picker! model #f) #t)
+         ((and (equal? key "face-prev") (> page 0))
+          (show-directory! model directory (- page 1)))
+         ((and (equal? key "face-next") (< (* (+ page 1) picker-page-size) (length entries)))
+          (show-directory! model directory (+ page 1)))
+         (else #f))))))
+
+;;; Media strip
+
+;; The strip follows whichever player the Media page shows.
+(define (current-player model)
+  (page-call (page-named model "media") 'panel-active-player #f))
+
+(define (transport! model action capability)
+  (let ((player (current-player model))
+        (page (page-named model "media")))
+    (and player page
+         (eq? #t (field (field player 'capabilities) capability))
+         (begin
+           (set-serial! model (+ 1 (serial model)))
+           ((page-send model page)
+            "media-action"
+            `((request_id . ,(format #f "dash-~a" (serial model)))
+              (name . ,(field player 'name)) (owner . ,(field player 'owner))
+              (action . ((action . ,action)))))
+           #t))))
+
+;;; Drawing the tree
+
+(define (color name) (theme-color name))
+(define (font name) (theme-font-size name))
+(define (parchment alpha) (rgba '(243 231 201) alpha))
+
+(define (targets model)
+  (let ((size (size model)))
+    (match (art-rect (car size) (cdr size))
+      ((ax ay aw ah)
+       (define (place route progress)
+         (let ((point (route-point (cdr route) progress)))
+           (cons (+ ax (* (car point) aw)) (+ ay (* (cdr point) ah)))))
+       (append
+        (map (lambda (section index)
+               (let* ((route (orb-route (routes model) index))
+                      (point (place route (/ (growth model) (car route)))))
+                 (list (section-id section) (car point) (cdr point))))
+             (orbs model) (iota (length (orbs model))))
+        (map (lambda (action index)
+               (let* ((route (root-route (routes model) index))
+                      (point (place route (/ (growth model) (car route)))))
+                 (list (string-append "root:" (car action)) (car point) (cdr point))))
+             (session-actions (config model))
+             (iota (length (session-actions (config model))))))))))
+
+(define (backdrop-nodes model width height)
+  (let ((appear (if (born model) 1.0 0.0)))
+    (append
+     (image-node "tree-room" 0 0 width height "woodland/tree/room.png" #:alpha appear
+                 #:extra '((transitions . ((color . 650)))))
+     (rect-node "tree-dismiss" 0 0 width height #(0 0 0 0) #:extra '((input . #t)))
+     (rect-node "tree-focus" 0 0 1 1 #(0 0 0 0) #:extra '((input . #t) (autofocus . #t))))))
+
+(define (tree-nodes model ax ay aw ah)
+  (append-map
+   (match-lambda
+     ((asset . alpha)
+      (image-node (string-append "tree-" (basename asset ".png")) ax ay aw ah asset
+                  #:alpha alpha #:extra '((transitions . ((color . 60)))))))
+   (growth-images (growth model))))
+
+(define (mote-nodes model width height)
+  (let ((grown (growth model))
+        (top (* 0.7 height)))
+    (append-map
+     (lambda (i)
+       (let* ((h1 (hash-mote i 11))
+              (h2 (hash-mote i 23))
+              (size (+ (if (= 0 (modulo h1 9)) 5 2) (modulo h1 4)))
+              (dim? (odd? (+ i (phase model))))
+              (alpha (* grown (if dim? 0.12 (+ 0.15 (/ (modulo h2 20) 100.0))))))
+         (image-node (format #f "mote-~a" i)
+                     (* width (/ (modulo h1 1009) 1009.0))
+                     (* top (expt (/ (modulo h2 1000) 1000.0) 1.45))
+                     size size "woodland/tree/mote.png" #:alpha (exact->inexact alpha)
+                     #:extra '((transitions . ((color . 4500)))))))
+     (iota 16))))
+
+(define (lit? model id)
+  (or (equal? (hover model) id) (equal? (dashboard-focus model) id)))
+
+(define (orb-nodes model section index ax ay aw ah)
+  (let* ((id (section-id section))
+         (route (orb-route (routes model) index))
+         (progress (/ (growth model) (car route)))
+         (reveal (orb-reveal (growth model) (car route))))
+    (if (<= reveal 0.01)
+        '()
+        (let* ((point (route-point (cdr route) progress))
+               (cx (+ ax (* (car point) aw)))
+               (cy (+ ay (* (cdr point) ah)))
+               (open? (equal? id (dashboard-open-section model)))
+               (lit (or (lit? model id) open?))
+               (disc (* 2 (orb-radius index) aw))
+               (d (* disc (+ 0.18 (* 0.82 reveal)) (if lit 1.18 1)))
+               (glow (* d 2.6))
+               (left? (< (car point) 0.5))
+               (key (string-append "orb-" id))
+               (medallion (lambda (suffix visible?)
+                            (image-node (string-append key suffix) (- cx (/ glow 2))
+                                        (- cy (/ glow 2)) glow glow
+                                        (format #f "woodland/tree/orb-~a~a.png" index
+                                                (if (string=? suffix "-on") "-on" ""))
+                                        #:alpha (if visible? (exact->inexact reveal) 0.0)
+                                        #:extra '((transitions . ((color . 180))))))))
+          (append
+           (image-node (string-append key "-cradle") (- cx (* d 0.675)) (- cy (* d 0.7))
+                       (* d 1.35) (* d 1.4)
+                       (if lit "woodland/BranchCradle-selected.png"
+                           "woodland/BranchCradle-idle.png")
+                       #:alpha (exact->inexact reveal))
+           (medallion "-off" (not lit))
+           (medallion "-on" lit)
+           (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
+                       (section-icon section) (* d 0.285) (parchment reveal))
+           (centered-text (string-append key "-label")
+                          (if left? (+ cx (/ d 2) 6) (- cx (/ d 2) 146)) (- cy 10) 140 20
+                          (section-label section) (font 'normal)
+                          (parchment (cond ((dashboard-open-section model) 0)
+                                           ((equal? (hover model) id) 1)
+                                           (else (* 0.82 reveal))))
+                          #:justify (if left? "start" "end"))
+           (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
+                     #:extra '((input . #t))))))))
+
+(define (hold-caption action)
+  (match action
+    (("lock" label . _) label)
+    (("windows" . _) "Hold to boot Windows")
+    ((_ label . _) (string-append "Hold to " (string-downcase label)))))
+
+(define (root-nodes model action index ax ay aw ah)
+  (let* ((id (car action))
+         (target (string-append "root:" id))
+         (route (root-route (routes model) index))
+         (progress (root-route-progress (growth model) (car route)))
+         (reveal (root-reveal progress)))
+    (if (<= reveal 0.01)
+        '()
+        (let* ((point (route-point (cdr route) (/ (growth model) (car route))))
+               (cx (+ ax (* (car point) aw)))
+               (cy (+ ay (* (cdr point) ah)))
+               (lit (lit? model target))
+               (disc (* 2 root-radius aw))
+               (d (* disc (+ 0.25 (* 0.75 reveal)) (if lit 1.18 1)))
+               (glow (* d 2.6))
+               (held? (and (hold model) (equal? (vector-ref (hold model) 0) id)))
+               (name (if (equal? id "shutdown") "root-danger" (format #f "root-~a" index)))
+               (key (string-append "root-" id))
+               (medallion (lambda (suffix file visible?)
+                            (image-node (string-append key suffix) (- cx (/ glow 2))
+                                        (- cy (/ glow 2)) glow glow
+                                        (string-append "woodland/tree/" file)
+                                        #:alpha (if visible? (exact->inexact reveal) 0.0)
+                                        #:extra '((transitions . ((color . 180))))))))
+          (append
+           (medallion "-off" (string-append name ".png") (not lit))
+           (medallion "-on" (string-append name "-on.png") lit)
+           (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
+                       (third action) (* d 0.26) (parchment reveal))
+           (if (and held? (> (hold-progress model) 0.01))
+               (let ((ring (+ disc 14)))
+                 (path-node (string-append key "-hold") (- cx (/ ring 2) 2) (- cy (/ ring 2) 2)
+                            (+ ring 4) (+ ring 4)
+                            (arc-path (+ (/ ring 2) 2) (+ (/ ring 2) 2) (/ ring 2) -90
+                                      (* 360 (hold-progress model)))
+                            (color (if (equal? id "shutdown") 'danger 'primary)) #:width 3))
+               '())
+           (centered-text (string-append key "-label") (- cx 110) (- cy (/ d 2) 24) 220 20
+                          (hold-caption action) (font 'normal)
+                          (parchment (if (or lit held?) 1 0)))
+           (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
+                     #:extra '((input . #t))))))))
+
+(define ember-ms 2300)
+
+(define (ember-route model target)
+  (let* ((root? (string-prefix? "root:" target))
+         (names (if root? (map car (session-actions (config model)))
+                    (map section-id (orbs model))))
+         (index (list-index (lambda (name)
+                              (equal? name (if root? (substring target 5) target)))
+                            names)))
+    (and index ((if root? root-route orb-route) (routes model) index))))
+
+(define (start-ember! model target)
+  (unless (shown model)
+    (set-ember! model (cons target (now model)))))
+
+(define (ember-nodes model ax ay aw ah)
+  (let ((route (and (ember model) (ember-route model (car (ember model))))))
+    (if (not route)
+        '()
+        (let* ((p (clamp (/ (- (now model) (cdr (ember model))) ember-ms) 0 1))
+               (travel (* 1.3 (- 0.5 (* 0.5 (cos (* p (acos -1)))))))
+               (size (* 5 (max 5 (min 8 (* aw 0.006))))))
+          (append-map
+           (lambda (i)
+             (let ((t (- travel (* i 0.025))))
+               (if (or (<= t 0) (>= t 1))
+                   '()
+                   (let ((point (route-point (cdr route) t)))
+                     (image-node
+                      (format #f "ember-~a" i)
+                      (+ ax (* (car point) aw) (/ size -2) (* 9 (sin (+ (* t 19) (* i 2.4)))))
+                      (+ ay (* (cdr point) ah) (/ size -2) (* 4.5 (cos (+ (* t 13) (* i 1.7)))))
+                      size size "woodland/tree/ember.png"
+                      #:alpha (exact->inexact
+                               (* (clamp (min (* t 10) (* (- 1 t) 10)) 0 1)
+                                  (- 1 (* i 0.035)))))))))
+           (iota 11))))))
+
+;;; Book pages
+
+(define (with-bounds nodes x y w h)
+  (cons (append (car nodes) `((bounds . ,(vector x y w h)))) (cdr nodes)))
+
+(define (small-button key label enabled?)
+  (layout-button key label enabled? 'surface-raised))
+
+(define (divider key)
+  (list `((key . ,key) (kind . "rect") (color . ,(faded (color 'primary) 0.35))
+          (layout . ((height . 1) (shrink . 0))))))
+
+(define (user-card model)
+  (let ((face (avatar model)))
+    (layout-column "user-card" '((width . 360) (height . 132) (shrink . 0))
+      (if (pair? face)
+          (list `((key . "user-avatar") (kind . "image") (bounds . #(0 2 128 128))
+                  (image . ,face)))
+          (glyph-node "user-avatar" 0 2 128 128 "person_add" 56 (color 'text-muted)))
+      (box-node "user-face" 0 2 128 128 #:extra '((input . #t) (input_role . "button")))
+      (rect-node "user-face-tint" 0 0 128 128 #(0 0 0 0) #:parent "user-face"
+                 #:extra `((states . ((hover . ((color . ,(faded (color 'primary) 0.18))))))))
+      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.2))
+      (glyph-node "user-wm-icon" 146 11 24 24 "select_window" 18 (color 'accent))
+      (text-node "user-wm" 176 14 156 20 (string-append (env model 'desktop) "...")
+                 (font 'normal) (color 'text))
+      (glyph-node "user-uptime-icon" 142 92 28 28 "clock_arrow_up" 22 (color 'primary))
+      (text-node "user-uptime" 176 97 180 20 (uptime-text ((env model 'uptime)))
+                 (font 'larger) (color 'text)))))
+
+(define (weather-summary model)
+  (let* ((current (field (weather model) 'current))
+         (temperature (field current 'temperature))
+         (description (field current 'description))
+         (unit (field (weather model) 'unit)))
+    (if (and (real? temperature) (string? description))
+        (format #f "~a°~a · ~a" (inexact->exact (round temperature))
+                (if (string? unit) unit "") description)
+        "Weather unavailable")))
+
+(define (weather-symbol model)
+  (let ((code (field (field (weather model) 'current) 'code)))
+    (and (integer? code)
+         (layout-column "dash-weather-icon" '((width . 24) (height . 24) (shrink . 0))
+           (glyph-node "dash-weather-glyph" 0 0 24 24 (weather-icon-name code) 20
+                       (color 'accent))))))
+
+(define (header model)
+  (let* ((time (localtime ((env model 'wall))))
+         (twelve? (eq? #t (config-ref (config model) "services" "useTwelveHourClock")))
+         (clock (string-trim (strftime (if twelve? "%l:%M %p" "%H:%M") time))))
+    (layout-row "dash-header" '((gap . 20) (align . "center") (shrink . 0))
+      (user-card model)
+      (layout-column "dash-date" '((gap . 4) (grow . 1))
+        (layout-text "dash-weekday" (strftime "%A" time)
+                     #:size (font 'extra-large) #:color (color 'primary))
+        (layout-text "dash-day" (string-trim (strftime "%e %B %Y" time))
+                     #:size (font 'larger) #:color (color 'text-muted)))
+      (layout-column "dash-time" '((gap . 4) (align . "end"))
+        (layout-text "dash-clock" clock #:size (font 'extra-large) #:color (color 'primary))
+        (layout-row "dash-weather-row" '((gap . 8) (align . "center"))
+          (weather-symbol model)
+          (layout-text "dash-weather" (weather-summary model) #:size (font 'larger)))))))
+
+(define (media-strip model)
+  (let* ((player (current-player model))
+         (metadata (field player 'metadata))
+         (title (field metadata 'title))
+         (artists (field metadata 'artist))
+         (can (lambda (name) (and (eq? #t (field (field player 'capabilities) name)) #t)))
+         (playing? (equal? (field player 'playback_status) "playing")))
+    (layout-row "dash-media" '((gap . 16) (align . "center") (shrink . 0))
+      (small-button "dash-open-media" "Media" #t)
+      (layout-column "dash-track" '((gap . 4) (grow . 1) (shrink . 1))
+        (layout-text "dash-title"
+                     (if (and (string? title) (not (string-null? title))) title "Nothing playing")
+                     #:size (font 'large) #:color (color 'primary))
+        (layout-text "dash-artist"
+                     (if (and (vector? artists) (> (vector-length artists) 0))
+                         (string-join (vector->list artists) ", ")
+                         "Open Media to choose a player")
+                     #:size (font 'small)))
+      (small-button "dash-previous" "Previous" (can 'previous))
+      (small-button "dash-play" (if playing? "Pause" "Play") (can (if playing? 'pause 'play)))
+      (small-button "dash-next" "Next" (can 'next)))))
+
+(define (page-nodes model section)
+  (let ((page (page-for model section)))
+    (if page
+        (let ((nodes (page-call page 'panel-nodes #f)))
+          (if nodes
+              (adopt-page (page-name page) nodes)
+              (layout-text "page-error" "This page failed to draw" #:color (color 'danger))))
+        (layout-text "page-missing" "This page is not available"
+                     #:color (color 'text-muted)))))
+
+(define (dashboard-page model)
+  (list (header model)
+        (divider "dash-rule-top")
+        (page-nodes model "dashboard")
+        (layout-row "dash-links" '((gap . 12) (shrink . 0))
+          (small-button "dash-open-tasks" "Tasks" #t)
+          (small-button "dash-open-performance" "Performance" #t)
+          (small-button "dash-open-weather" "Weather" #t))
+        (divider "dash-rule-bottom")
+        (media-strip model)))
+
+(define (picker-tile model entry index)
+  (let* ((key (format #f "face-item-~a" index))
+         (image (and (eq? (first entry) 'image)
+                     (assoc-ref (vector-ref (picker model) 3) (third entry)))))
+    (layout-column key '((width . 150) (height . 134) (shrink . 0))
+      (rect-node (string-append key "-bg") 0 0 150 134 (color 'surface-raised)
+                 #:extra `((input . #t) (input_role . "button")
+                           (states . ((hover . ((color . ,(color 'primary-soft))))))))
+      (if (pair? image)
+          (list `((key . ,(string-append key "-image")) (kind . "image")
+                  (bounds . #(27 6 96 96)) (image . ,image)))
+          (glyph-node (string-append key "-glyph") 27 6 96 96
+                      (if (eq? (first entry) 'directory) "folder" "image")
+                      48 (color 'text-muted)))
+      (centered-text (string-append key "-name") 4 108 142 20 (second entry)
+                     (font 'small) (color 'text)))))
+
+;; The tile background is the button, so its key is the one activated.
+(define (tile-index key)
+  (and (string-prefix? "face-item-" key)
+       (string-suffix? "-bg" key)
+       (substring key 0 (- (string-length key) 3))))
+
+(define (picker-page model)
+  (match (picker model)
+    (#(directory entries page _)
+     (let ((visible (picker-visible model)))
+       (list
+        (layout-text "face-title" "Select a profile picture" #:size (font 'large))
+        (layout-text "face-directory" directory #:color (color 'text-muted))
+        (layout-row "face-actions" '((gap . 8) (shrink . 0))
+          (small-button "face-up" "Up" (not (equal? directory "/")))
+          (small-button "face-prev" "Previous" (> page 0))
+          (small-button "face-next" "Next"
+                        (< (* (+ page 1) picker-page-size) (length entries)))
+          (small-button "face-cancel" "Cancel" #t))
+        (if (null? visible)
+            (layout-text "face-empty" "No folders or images here" #:color (color 'text-muted))
+            (apply layout-row "face-grid" '((wrap . #t) (gap . 10))
+                   (map (lambda (entry index) (picker-tile model entry index))
+                        visible (iota (length visible))))))))))
+
+(define (tabs model x y width)
+  (with-bounds
+   (apply layout-row "book-tabs" '((justify . "center") (gap . 8))
+          (map (lambda (section)
+                 (layout-button (string-append "tab-" (section-id section))
+                                (section-label section) #t
+                                (if (equal? (section-id section) (shown model))
+                                    'primary 'surface-raised)))
+               (orbs model)))
+   x y width 40))
+
+(define (section-accent model section)
+  (let ((index (list-index (lambda (s) (equal? (section-id s) section)) (orbs model))))
+    (rgba (section-hue (or index 0)))))
+
+(define (orb-position model section width height)
+  (or (and=> (assoc section (targets model)) (lambda (t) (cons (second t) (third t))))
+      (cons (/ width 2) (/ height 2))))
+
+(define (book-nodes model width height)
+  (let ((section (shown model)))
+    (if (not section)
+        '()
+        (let* ((progress (flight model))
+               (geometry (book-geometry width height))
+               (rect (book-flight-rect (book-ref geometry 'book)
+                                       (orb-position model section width height) progress))
+               (frames (sheet-frame section progress))
+               (settled? (and (>= progress 1) (not (closing? model)))))
+          (define (image key asset alpha extra)
+            (apply (lambda (x y w h)
+                     (image-node key x y w h asset #:alpha alpha #:extra extra))
+                   rect))
+          (map raise-over-tree
+               (append
+                ;; The book takes every click on its stage, in flight too.
+                (apply (lambda (x y w h)
+                         (rect-node "book-stage" x y w h #(0 0 0 0)
+                                    #:extra '((input . #t) (order . -5))))
+                       (book-ref geometry 'stage))
+                (image "book-page" (format #f "woodland/tree/book-~a.png" section)
+                       (if settled? 1.0 0.0) '())
+                (if settled?
+                    '()
+                    (image "book-sheet" (format #f "woodland/tree/sheet-~a.png" section)
+                           (exact->inexact (clamp (* progress 5) 0 1))
+                           `((source . ,(sheet-source section frames)))))
+                (if settled? (book-content model section geometry) '())))))))
+
+;; The tree's glyphs and labels are ordered above its images, and must not show
+;; through the book.
+(define (raise-over-tree node)
+  (let ((order (or (assq-ref node 'order) 0)))
+    (cons (cons 'order (+ order 10))
+          (remove (lambda (entry) (eq? (car entry) 'order)) node))))
+
+(define (book-content model section geometry)
+  (match (book-ref geometry 'page)
+    ((x y w h)
+     (let ((accent (section-accent model section))
+           (title (or (and=> (assoc section sections) section-label) "")))
+       (append
+        (tabs model x (- (book-ref geometry 'stage-top) 48) w)
+        (text-node "book-title" (+ x 34) (+ y 22) (- w 120) 20 (string-upcase title)
+                   (font 'larger) accent #:extra '((letter_spacing . 3)))
+        (rect-node "book-rule" (+ x 34) (+ y 48) (- w 68) 1 (faded accent 0.3))
+        (append-map (lambda (glyph i)
+                      (text-node (format #f "book-rune-~a" i) (+ x 8) (+ y 78 (* i 20)) 14 18
+                                 glyph (font 'small) (faded accent 0.38)))
+                    '("⋔" "◇" "⋈" "ϟ" "⊹" "⋔" "◇" "⋈") (iota 8))
+        (centered-text "book-folio" x (- (+ y h) 26) w 16 "·  I  ·" (font 'small)
+                       (faded accent 0.48))
+        (box-node "book-close" (- (+ x w) 52) (- y 5) 26 39
+                  #:extra '((input . #t) (input_role . "button")))
+        (rect-node "book-close-ribbon" (- (+ x w) 52) (- y 5) 26 39 (faded accent 0.45)
+                   #:parent "book-close"
+                   #:extra `((states . ((hover . ((color . ,accent)))))))
+        (centered-text "book-close-mark" (- (+ x w) 52) (- y 5) 26 39 "×" (font 'large)
+                       (parchment 1) #:parent "book-close")
+        (with-bounds
+         (apply layout-scroll "book-content" '((gap . 12))
+                (cond ((picker model) (picker-page model))
+                      ((equal? section "dashboard") (dashboard-page model))
+                      (else (list (page-nodes model section)))))
+         (+ x 30) (+ y 66) (- w 64) (- h 94)))))))
 
 (define (dashboard-nodes model)
-  (let* ((actions '())
-         (tab-button
-          (lambda (name caption action)
-            (let ((key (format #f "view-~a-tab-~a" (view model) name)))
-              (set! actions (acons key action actions))
-              (layout-button key caption #t
-                             (if (equal? (tab model) (symbol->string name)) 'primary 'primary-soft)
-                             #:text-size (size 'normal)))))
-         (nodes
-          (layout-column "dashboard-panel" '((width . 720) (padding . 24) (gap . 12))
-            (layout-text "dashboard-title" "Dashboard" #:size (size 'extra-large))
-            (let ((lines (battery-lines model)))
-              (card "battery"
-                (status-row model "battery" "Power" "upower")
-                (layout-text "battery-primary" (car lines) #:size (size 'large) #:overflow "wrap")
-                (layout-text "battery-detail" (cadr lines) #:size (size 'larger) #:color (muted))))
-            (let ((lines (media-lines model)))
-              (card "media"
-                (status-row model "media" "Now playing" "mpris")
-                (layout-text "media-primary" (car lines) #:size (size 'large) #:overflow "wrap")
-                (layout-text "media-detail" (cadr lines) #:size (size 'larger) #:color (muted))))
-            (apply card "details"
-              (status-row model "details" "Details"
-                          (cond ((equal? (tab model) "tasks") "tasks")
-                                ((equal? (tab model) "system") #f)
-                                ((equal? (tab model) "weather") "weather")
-                                (else "hyprland")))
-              (layout-row "dashboard-tabs" '((gap . 10))
-                (tab-button 'workspaces "Workspaces" 'workspace-tab)
-                (tab-button 'tasks "Tasks" 'tasks-tab)
-                (tab-button 'system "System" 'system-tab)
-                (tab-button 'weather "Weather" 'weather-tab))
-              (detail-panel model)))))
-    (set-buttons! model actions)
-    (list->vector nodes)))
+  (match (size model)
+    ((width . height)
+     (match (art-rect width height)
+       ((ax ay aw ah)
+        (let ((actions (session-actions (config model))))
+          (list->vector
+           (append
+            (backdrop-nodes model width height)
+            (tree-nodes model ax ay aw ah)
+            (mote-nodes model width height)
+            (rect-node "tree-trunk" (- (/ width 2) (* height 0.04)) (* height 0.7)
+                       (* height 0.08) (* height 0.3) #(0 0 0 0) #:extra '((input . #t)))
+            (append-map (lambda (section index)
+                          (orb-nodes model section index ax ay aw ah))
+                        (orbs model) (iota (length (orbs model))))
+            (append-map (lambda (action index)
+                          (root-nodes model action index ax ay aw ah))
+                        actions (iota (length actions)))
+            (ember-nodes model ax ay aw ah)
+            (book-nodes model width height)))))))))
+
+;;; Input
+
+(define (activate-own! model key)
+  (cond
+    ((member key '("tree-dismiss" "tree-trunk")) (close! model) #t)
+    ((string-prefix? "orb-" key) (toggle-section! model (substring key 4)))
+    ((string-prefix? "tab-" key) (open-section! model (substring key 4)))
+    ((equal? key "dash-open-tasks") (open-tasks! model "tasks"))
+    ((string-prefix? "dash-open-" key) (open-section! model (substring key 10)))
+    ((string-prefix? "root-" key)
+     (let ((id (substring key 5)))
+       (and (not (needs-hold? id)) (run-action! model id))))
+    ((equal? key "book-close") (fold-section! model))
+    ((equal? key "user-face") (show-directory! model (env model 'home) 0))
+    ((tile-index key) => (lambda (tile) (picker-activate! model tile)))
+    ((string-prefix? "face-" key) (picker-activate! model key))
+    ((equal? key "dash-previous") (transport! model "previous" 'previous))
+    ((equal? key "dash-next") (transport! model "next" 'next))
+    ((equal? key "dash-play")
+     (let ((player (current-player model)))
+       (transport! model "play_pause"
+                   (if (equal? (field player 'playback_status) "playing") 'pause 'play))))
+    (else #f)))
+
+(define (open-tasks! model tab)
+  (open-section! model "tasks")
+  (let ((page (page-named model "tasks")))
+    (page-call page 'panel-show-tab! #f tab (page-send model page))
+    #t))
 
 (define (dashboard-activate! model key)
-  (case (assoc-ref (buttons model) key)
-    ((workspace-tab) (set-tab! model "workspaces") (set-view! model (+ 1 (view model))) #t)
-    ((tasks-tab) (set-tab! model "tasks") (set-view! model (+ 1 (view model))) #t)
-    ((weather-tab) (set-tab! model "weather") (set-view! model (+ 1 (view model))) #t)
-    ((system-tab) (set-tab! model "system") (set-system! model '(#f #f #f))
-     (set-view! model (+ 1 (view model))) #t)
-    (else #f)))
+  (match (split-page-key key)
+    ((name . inner)
+     (let ((page (page-named model name)))
+       (cond
+         ((not page) #f)
+         ((and (equal? name "calendar") (equal? inner "calendar-open")
+               (page-named model "tasks") (assoc "tasks" (orbs model)))
+          (open-tasks! model "calendar"))
+         (else
+          (page-call page 'panel-activate! #f inner (page-send model page))
+          (close-if-page-closed! model page)
+          #t))))
+    (#f (activate-own! model key))))
+
+(define (move-focus! model dx dy)
+  (cancel-hold! model)
+  (let* ((open (dashboard-open-section model))
+         (nodes (if open
+                    ;; With a book open the arrows walk the sections in a row.
+                    (map (lambda (section index) (list (section-id section) (* index 100) 0))
+                         (orbs model) (iota (length (orbs model))))
+                    (targets model)))
+         (next (spatial-next nodes (dashboard-focus model) dx dy)))
+    (set-focus! model next)
+    (when next (start-ember! model next))
+    #t))
+
+(define (activate-focus! model repeat?)
+  (let ((focus (dashboard-focus model)))
+    (cond
+      ((not focus) #f)
+      ((string-prefix? "root:" focus)
+       (let ((id (substring focus 5)))
+         (cond ((not (needs-hold? id)) (and (not repeat?) (run-action! model id)))
+               ((and repeat? (hold model))
+                (vector-set! (hold model) 2 (now model))
+                #f)
+               ((not repeat?) (start-hold! model id #t))
+               (else #f))))
+      (repeat? #f)
+      (else (open-section! model focus)))))
+
+(define (edge-section! model last?)
+  (let ((all (remove (lambda (s) (equal? (section-id s) "settings")) (orbs model))))
+    (open-section! model (section-id (if last? (car (last-pair all)) (car all))))))
+
+;; The open task list takes Up, Down and Return until the arrows leave its tab.
+(define (task-list-key? model name)
+  (and (member name '("Up" "Down" "Return"))
+       (equal? (dashboard-open-section model) "tasks")
+       (equal? (dashboard-focus model) "tasks")
+       (page-named model "tasks")
+       #t))
+
+(define (task-list-input! model name)
+  (let ((page (page-named model "tasks")))
+    (page-call page 'panel-input! #f
+               `(("key" . "tasks-focus") ("event" . "keypress") ("name" . ,name))
+               #f 0 0 0 (page-send model page))))
+
+(define (key-input! model name repeat?)
+  (match name
+    ((? (lambda (name) (task-list-key? model name)))
+     (and (not (and repeat? (equal? name "Return")))
+          (task-list-input! model name)))
+    ("Left" (move-focus! model -1 0))
+    ("Right" (move-focus! model 1 0))
+    ("Up" (move-focus! model 0 -1))
+    ("Down" (move-focus! model 0 1))
+    ("Home" (edge-section! model #f))
+    ("End" (edge-section! model #t))
+    ((or "Return" "space") (activate-focus! model repeat?))
+    (_ #f)))
+
+(define (text-input! model text)
+  (let ((digit (and (= (string-length text) 1) (string->number text))))
+    (cond ((equal? text " ") (activate-focus! model #f))
+          ((and digit (<= 1 digit (length (orbs model))))
+           (open-section! model (section-id (list-ref (orbs model) (- digit 1)))))
+          (else #f))))
+
+(define (node-target key)
+  (cond ((not (string? key)) #f)
+        ((string-prefix? "orb-" key) (substring key 4))
+        ((string-prefix? "root-" key) (string-append "root:" (substring key 5)))
+        (else #f)))
+
+(define (pointer-input! model event key)
+  (let ((target (node-target key)))
+    (and target
+         (match event
+           ("hover_enter" (set-hover! model target) (start-ember! model target) #t)
+           ("hover_leave"
+            (when (equal? (hover model) target) (set-hover! model #f))
+            (cancel-hold! model)
+            #t)
+           ("press"
+            (and (string-prefix? "root:" target)
+                 (start-hold! model (substring target 5) #f)))
+           ((or "release" "cancel") (cancel-hold! model))
+           (_ #f)))))
+
+;; MESSAGE is a renderer input; the rest are the host's panel-input! arguments.
 (define (dashboard-input! model message channel epoch applied sequence)
-  (and (equal? (field message "type") "input") (equal? channel "desktop")
-       (equal? (field message "channel") channel)
-       (or (equal? (field message "event") "activate") (control-key-activate? message))
-       (equal? (field message "epoch") epoch) (equal? (field message "seq") applied)
-       (= applied sequence)
-       (dashboard-activate! model (field message "key"))))
+  (let ((event (field message 'event))
+        (key (field message 'key)))
+    (match (split-page-key key)
+      ((name . inner)
+       (let ((page (page-named model name)))
+         (and page
+              (let ((changed?
+                     (page-call page 'panel-input! #f
+                                (acons "key" inner (alist-delete "key" message))
+                                channel epoch applied sequence (page-send model page))))
+                (close-if-page-closed! model page)
+                changed?))))
+      (#f
+       (match event
+         ("keypress"
+          (let ((modifiers (field message 'modifiers)))
+            (and (member modifiers '(#f () #()))
+                 (key-input! model (field message 'name)
+                             (eq? #t (field message 'repeat))))))
+         ("text" (text-input! model (or (field message 'text) "")))
+         (_ (pointer-input! model event key)))))))
+
+;;; Time
+
+(define (collect-jobs! model)
+  (let ((finished (filter-map (match-lambda
+                                ((key . poll)
+                                 (let ((image (poll))) (and image (cons key image)))))
+                              (jobs model))))
+    (set-jobs! model (remove (lambda (job) (assoc (car job) finished)) (jobs model)))
+    (for-each
+     (match-lambda
+       (('avatar . image) (set-avatar! model image))
+       ((path . image)
+        (when (picker model)
+          (vector-set! (picker model) 3 (acons path image (vector-ref (picker model) 3))))))
+     finished)
+    (pair? finished)))
+
+(define (reboot-tick! model)
+  (and (pending-reboot model)
+       (let ((status ((env model 'reap) (pending-reboot model))))
+         (and status
+              (begin
+                (set-pending-reboot! model #f)
+                (when (eqv? status 0)
+                  (let ((reboot (action-named model "reboot")))
+                    (when reboot ((env model 'run) (fourth reboot)))))
+                (close! model)
+                #t)))))
+
+(define (dashboard-tick! model time)
+  (let ((growing? (or (not (born model)) (< (- (now model) (born model)) grow-ms)))
+        (before (now model))
+        (changed? #f))
+    (define (mark! value) (when value (set! changed? #t)))
+    (set-now! model time)
+    (unless (born model) (set-born! model time))
+    (mark! growing?)
+    (when (shown model)
+      (unless (flight-start model)
+        (set-flight-start! model time)
+        (mark! #t))
+      (let ((elapsed (- time (flight-start model))))
+        (when (< elapsed (+ flight-ms 60)) (mark! #t))
+        (when (and (closing? model) (>= elapsed flight-ms))
+          (set-shown! model #f)
+          (set-closing! model #f)
+          (mark! #t))))
+    (mark! (hold-tick! model))
+    (when (ember model)
+      (match (ember model)
+        ((target . start)
+         ;; Only while sparks move, and once more to clear them.
+         (mark! (<= (- before start) ember-ms))
+         (when (> (- time start) ember-ms)
+           (cond ((not (equal? target (dashboard-focus model))) (set-ember! model #f))
+                 ((> (- time start) (+ ember-ms 2100)) (start-ember! model target)))))))
+    (let ((minute (quotient ((env model 'wall)) 60))
+          (phase (quotient time 5000)))
+      (mark! (not (eqv? minute (minute-of model))))
+      (mark! (not (eqv? phase (current-phase model))))
+      (set-minute! model minute)
+      (set-phase! model phase))
+    (picker-jobs! model)
+    (mark! (collect-jobs! model))
+    (mark! (reboot-tick! model))
+    (for-each (lambda (page)
+                (when (page-call page 'panel-tick! #f time)
+                  (mark! (eq? page (page-for model (shown model)))))
+                (close-if-page-closed! model page))
+              (pages model))
+    (set-children! model (remove (lambda (pid) ((env model 'reap) pid)) (children model)))
+    changed?))
+
+(define (minute-of model) (minute model))
+(define (current-phase model) (phase model))
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick!)
-(define dashboard-services
-  '(("upower" . "upower") ("media" . "mpris") ("hyprland" . "hyprland")
-    ("tasks" . "tasks") ("weather" . "weather")))
-(define (make-panel _name) (make-dashboard-ui))
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
+        panel-input! panel-input-stale? panel-tick! panel-closed? panel-start! panel-viewport!)
+
+(define (make-panel _name) (make-dashboard))
 (define (panel-nodes model) (dashboard-nodes model))
-(define (panel-data model) (dashboard-data model))
-(define (panel-worker-specs _model)
-  (list (panel-worker "upower" "hearth-service" #("upower"))
-        (panel-worker "media" "hearth-service" #("mpris"))
-        (panel-worker "hyprland" "hearth-service" #("hyprland"))
-        (panel-worker "tasks" "hearth-tasks" #("--observe"))
-        (panel-worker "weather" "hearth-weather" #())))
-(define (panel-message! model worker message _send!)
-  (let ((service (assoc-ref dashboard-services worker)))
-    (unless service (error "Unknown dashboard worker" worker))
-    (dashboard-message! model service (panel-service-envelope message service))))
+(define (panel-data model) '((sensitive . #t) (service . "dashboard")))
+(define (panel-worker-specs model) (dashboard-worker-specs model))
+(define (panel-start! model send!) (dashboard-start! model send!))
+(define (panel-viewport! model width height) (dashboard-viewport! model width height))
+(define (panel-message! model worker message _send!) (dashboard-message! model worker message))
 (define (panel-activate! model key _send!) (dashboard-activate! model key))
 (define (panel-input! model message channel epoch applied sequence _send!)
   (dashboard-input! model message channel epoch applied sequence))
-(define (panel-tick! model _now) (dashboard-tick! model (panel-wall-ms)))
+;; Keys are stable across the animation frames that make pointer input stale.
+(define (panel-input-stale? model message)
+  (match (split-page-key (field message 'key))
+    ((name . inner)
+     (and (page-call (page-named model name) 'panel-input-stale? #f
+                     (acons "key" inner (alist-delete "key" message)))
+          #t))
+    (#f #t)))
+(define (panel-tick! model time) (dashboard-tick! model time))
+(define (panel-closed? model) (dashboard-closed? model))

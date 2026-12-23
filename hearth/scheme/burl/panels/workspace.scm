@@ -224,7 +224,8 @@
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-activate! panel-input! panel-tick! panel-closed?)
+(export make-panel panel-nodes panel-data panel-activate! panel-input! panel-input-stale? panel-tick!
+        panel-closed?)
 (define (make-panel _name)
   (make-workspace-ui (or (getenv "HEARTH_WORKSPACE") "") (hypr-json "clients")))
 (define (panel-nodes model) (workspace-nodes model))
@@ -233,4 +234,8 @@
 (define (panel-input! model message _channel _epoch _applied _sequence _send!)
   (workspace-input! model message))
 (define (panel-tick! model _now) (workspace-tick! model))
+;; The window list never changes while open, so a click made during a redraw
+;; still names the right window.
+(define (panel-input-stale? _model message)
+  (equal? (field message "event") "activate"))
 (define (panel-closed? model) (workspace-closed? model))

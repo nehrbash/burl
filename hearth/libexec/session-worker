@@ -1,0 +1,15 @@
+#!/bin/sh
+# Hub worker for the burl-session service; `bridge`, `ctl` and `unless-awake`
+# are its client commands.
+root=$(cd "$(dirname "$0")/.." && pwd)
+# The hub client lives in Hearth, which the hub's environment may not name.
+hearth_scheme=$HEARTH_SCHEME_PATH
+if [ -z "$hearth_scheme" ]; then
+  hearth=${HEARTH_BIN:+$HEARTH_BIN/hearth}
+  [ -n "$hearth" ] || hearth=$(command -v hearth)
+  hearth_scheme=${hearth%/bin/hearth}/share/hearth/scheme
+fi
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}:$hearth_scheme"
+PATH="${PATH:+$PATH:}/run/current-system/profile/bin"
+export GUILE_LOAD_PATH PATH
+exec guile --no-auto-compile -c '((@ (burl session-worker) session-main) (cdr (command-line)))' "$@"

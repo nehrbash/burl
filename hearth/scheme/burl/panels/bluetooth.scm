@@ -6,6 +6,7 @@
   #:use-module (worker-io)
   #:use-module (hearth theme)
   #:use-module (services)
+  #:use-module (burl settings store)
   #:use-module (json)
   #:use-module (ice-9 match)
   #:use-module (ice-9 popen)
@@ -16,18 +17,84 @@
   #:use-module (srfi srfi-13)
   #:export (make-bluetooth-ui bluetooth-nodes bluetooth-data bluetooth-message!
             bluetooth-activate! bluetooth-input! bluetooth-disconnected! bluetooth-expire!
-            bluetooth-challenge bluetooth-entry run-bluetooth-ui))
+            bluetooth-challenge bluetooth-entry run-bluetooth-ui
+            bluetooth-inventory bluetooth-action! bluetooth-pending bluetooth-status
+            bluetooth-discoverable bluetooth-set-adapter! bluetooth-refresh-adapter!
+            bluetooth-auto-enable? bluetooth-toggle-auto-enable! bluetooth-poll!
+            parse-discoverable))
 
 (define-record-type <bluetooth-ui>
-  (%make-ui envelope challenge entry keyboard adapter-page pending serial status buttons watermark)
+  (%make-ui envelope challenge entry keyboard adapter-page pending serial status buttons watermark
+            start poll store jobs discoverable refreshed)
   bluetooth-ui?
   (envelope envelope set-envelope!) (challenge bluetooth-challenge set-challenge!)
   (entry bluetooth-entry set-entry!) (keyboard keyboard set-keyboard!)
   (adapter-page adapter-page set-adapter-page!)
   (pending pending set-pending!) (serial serial set-serial!) (status status set-status!)
-  (buttons buttons set-buttons!) (watermark watermark set-watermark!))
-(define (make-bluetooth-ui)
-  (%make-ui #f #f "" 0 0 #f 0 "Waiting for Bluetooth worker" '() -1))
+  (buttons buttons set-buttons!) (watermark watermark set-watermark!)
+  (start starter) (poll poller) (store store-promise)
+  (jobs jobs set-jobs!)
+  ;; #t, #f or `unknown; BlueZ's snapshot does not carry it.
+  (discoverable bluetooth-discoverable set-discoverable!)
+  (refreshed refreshed set-refreshed!))
+(define* (make-bluetooth-ui #:key (start start-program) (poll poll-program)
+                            (store (delay (make-store))))
+  (%make-ui #f #f "" 0 0 #f 0 "Waiting for Bluetooth worker" '() -1
+            start poll store '() 'unknown #f))
+
+;;; Adapter settings the worker does not expose
+
+(define (launch! model name argv handler)
+  (catch #t
+    (lambda ()
+      (let ((handle ((starter model) argv #:timeout-ms 5000)))
+        (set-jobs! model (cons (cons* name handle handler)
+                               (remove (lambda (job) (equal? (car job) name)) (jobs model))))
+        #t))
+    (lambda _ (set-status! model "Cannot start bluetoothctl") #t)))
+
+(define (bluetooth-poll! model)
+  (let loop ((rest (jobs model)) (changed #f))
+    (if (null? rest)
+        changed
+        (let* ((job (car rest)) (result ((poller model) (cadr job))))
+          (if result
+              (begin (set-jobs! model (delq job (jobs model)))
+                     (loop (cdr rest) (or ((cddr job) (car result) (cadr result)) changed)))
+              (loop (cdr rest) changed))))))
+
+(define (parse-discoverable text)
+  (cond ((string-contains text "Discoverable: yes") #t)
+        ((string-contains text "Discoverable: no") #f)
+        (else 'unknown)))
+
+(define (bluetooth-refresh-adapter! model)
+  (launch! model "show" '("bluetoothctl" "show")
+           (lambda (ok output)
+             (let ((next (if ok (parse-discoverable output) 'unknown)))
+               (and (not (eq? next (bluetooth-discoverable model)))
+                    (begin (set-discoverable! model next) #t))))))
+
+;; SETTING is "discoverable" or "pairable", of the default adapter.
+(define (bluetooth-set-adapter! model setting on?)
+  (and (member setting '("discoverable" "pairable"))
+       (not (assoc "set" (jobs model)))
+       (launch! model "set" (list "bluetoothctl" setting (if on? "on" "off"))
+                (lambda (ok output)
+                  (unless ok (set-status! model (string-append "Could not change " setting)))
+                  (bluetooth-refresh-adapter! model)
+                  #t))))
+
+(define (bluetooth-auto-enable? model)
+  (let ((store (force (store-promise model))))
+    (store-refresh! store)
+    (eq? #t (store-ref store '("services" "bluetoothAutoEnable") #t))))
+
+(define (bluetooth-toggle-auto-enable! model)
+  (let ((on (bluetooth-auto-enable? model)))
+    (unless (store-set! (force (store-promise model)) '("services" "bluetoothAutoEnable") (not on))
+      (set-status! model "Could not save the startup setting"))
+    #t))
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (now-ms) (let ((now (gettimeofday))) (+ (* 1000 (car now)) (quotient (cdr now) 1000))))
 (define (inventory model key)
@@ -173,7 +240,22 @@
                                          'primary-soft)
                                  (and (> (length adapters) 1)
                                       (button "adapter-next" "Next adapter" '(adapter-next)
-                                              'primary-soft))))))))))
+                                              'primary-soft)))))
+                (apply layout-row "adapter-policy" '((gap . 8) (wrap . #t))
+                       (list (button "discoverable"
+                                     (if (eq? (bluetooth-discoverable model) #t)
+                                         "Discoverable: on" "Discoverable: off")
+                                     (list 'adapter "discoverable"
+                                           (not (eq? (bluetooth-discoverable model) #t)))
+                                     'surface)
+                             (button "pairable"
+                                     (if (field adapter "pairable") "Pairable: on" "Pairable: off")
+                                     (list 'adapter "pairable" (not (field adapter "pairable")))
+                                     'surface)
+                             (button "autoenable"
+                                     (if (bluetooth-auto-enable? model)
+                                         "Enable at startup: on" "Enable at startup: off")
+                                     '(autoenable) 'surface))))))))
     (define (device-section)
       (let ((devices (inventory model "devices")))
         (layout-column "device-section" '((gap . 8))
@@ -256,17 +338,27 @@
       (set-buttons! model actions)
       (list->vector nodes))))
 
-(define (bluetooth-activate! model key send)
-  (let ((action (assoc-ref (buttons model) key)))
-    (match action
-      (('action path payload)
-       (unless (or (pending model) (bluetooth-challenge model))
+(define (bluetooth-inventory model key) (inventory model key))
+(define (bluetooth-pending model) (pending model))
+(define (bluetooth-status model) (clean (status model)))
+
+(define (bluetooth-action! model path payload send)
+  (and (not (or (pending model) (bluetooth-challenge model)))
+       (begin
          (set-serial! model (+ 1 (serial model)))
          (let ((id (number->string (serial model))))
            (set-pending! model `((id . ,id) (path . ,path) (kind . ,(field payload "action"))))
            (send `((type . "action") (request_id . ,id)
                    (request . ((owner . ,(owner model)) (path . ,path) (action . ,payload)))))
-           (set-status! model "Action pending"))))
+           (set-status! model "Action pending")
+           #t))))
+
+(define (bluetooth-activate! model key send)
+  (let ((action (assoc-ref (buttons model) key)))
+    (match action
+      (('action path payload) (bluetooth-action! model path payload send))
+      (('adapter setting on?) (bluetooth-set-adapter! model setting on?))
+      (('autoenable) (bluetooth-toggle-auto-enable! model))
       (('char char)
        (when (bluetooth-challenge model)
          (let ((limit (if (equal? (field (bluetooth-challenge model) "kind") "passkey") 6 16)))
@@ -375,7 +467,9 @@
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick!)
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
+        panel-start! panel-tick!)
+(define (panel-start! model _send!) (bluetooth-refresh-adapter! model))
 ;; The tick has no send! of its own, so it reuses the one the last event brought.
 (define bluetooth-senders (make-weak-key-hash-table))
 (define (remember-sender! model send!)
@@ -400,8 +494,16 @@
          (begin (bluetooth-input! model message "desktop" epoch applied sequence send-worker) #t))))
 (define (panel-tick! model _now)
   (let ((challenge-before (bluetooth-challenge model))
-        (status-before (status model)))
+        (status-before (status model))
+        (now (panel-monotonic-ms))
+        (programs (bluetooth-poll! model)))
     (bluetooth-expire! model (hashq-ref bluetooth-senders model (lambda (_request) #f))
                        (panel-wall-ms))
-    (or (not (equal? challenge-before (bluetooth-challenge model)))
+    ;; The discoverable window closes on its own.
+    (when (and (refreshed model) (>= (- now (refreshed model)) 5000))
+      (bluetooth-refresh-adapter! model))
+    (when (or (not (refreshed model)) (>= (- now (refreshed model)) 5000))
+      (set-refreshed! model now))
+    (or programs
+        (not (equal? challenge-before (bluetooth-challenge model)))
         (not (equal? status-before (status model))))))

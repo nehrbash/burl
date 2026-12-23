@@ -1,0 +1,13 @@
+#!/bin/sh
+# The launcher panel's private worker: every node source and activation.
+root=$(cd "$(dirname "$0")/.." && pwd)
+# A keybind's environment names neither guile-json, these programs nor the
+# runtime directory.
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
+GUILE_LOAD_PATH="$GUILE_LOAD_PATH:${HOME:-}/.guix-home/profile/share/guile/site/3.0"
+PATH="${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+LC_CTYPE=C.UTF-8
+export GUILE_LOAD_PATH PATH XDG_RUNTIME_DIR LC_CTYPE
+exec guile --no-auto-compile -c \
+    '((@ (burl launcher worker) run-launcher-worker) (cadr (command-line)))' "$root"

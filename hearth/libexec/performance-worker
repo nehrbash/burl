@@ -1,0 +1,8 @@
+#!/bin/sh
+# Private worker of the dashboard's performance page.
+root=$(cd "$(dirname "$0")/.." && pwd)
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
+# A keybind's environment may not name the system's nvidia-smi and df.
+PATH="${PATH:+$PATH:}/run/current-system/profile/bin"
+export GUILE_LOAD_PATH PATH
+exec guile --no-auto-compile -c '((@ (burl performance-worker) run-performance-worker))'

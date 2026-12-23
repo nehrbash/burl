@@ -1,0 +1,16 @@
+{
+  "clock": {"twelve_hour": true, "font_family": "DejaVu Serif", "letter_spacing": 6},
+  "left": ["weather", "media"],
+  "right": ["resources", "notifications"],
+  "avatar": {"path": "~/.face"},
+  "media": {"player": "Spotify", "art": true},
+  "notifications": {"show": "bodies"},
+  "style": {"panel": "surface", "border": "primary-soft", "radius": 12},
+  "session": [
+    {"label": "Reboot", "command": ["loginctl", "reboot"]},
+    {"label": "Windows", "command": ["sh", "-c", "sudo -n /run/current-system/profile/bin/boot-to-windows && loginctl reboot"]},
+    {"label": "Shut down", "command": ["loginctl", "poweroff"], "danger": true}
+  ],
+  "on_lock": ["timeout", "5", "emacsclient", "-e", "(when (fboundp 'sn-worklog/idle-start) (sn-worklog/idle-start))"],
+  "on_unlock": ["timeout", "5", "emacsclient", "-e", "(when (fboundp 'sn-worklog/idle-end) (sn-worklog/idle-end))"]
+}

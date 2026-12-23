@@ -4,4 +4,5 @@
 root=$(cd "$(dirname "$0")/.." && pwd)
 GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
 export GUILE_LOAD_PATH
+export GUILE_INSTALL_LOCALE=1
 exec guile --no-auto-compile "$root/scheme/burl/tasks-worker.scm" "$@"

@@ -1,121 +1,129 @@
 (define-module (burl brightness)
-  #:use-module (burl job)
+  #:use-module (burl hypr-ipc)
   #:use-module (burl panel-kit)
+  #:use-module (hearth hub-client)
   #:use-module (ice-9 match)
-  #:use-module (ice-9 regex)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:use-module (srfi srfi-13)
-  #:export (parse-ddc-bus parse-ddc-level parse-backlight-level
-            make-brightness brightness-step! brightness-tick!))
+  #:export (make-brightness brightness-step! brightness-tick! make-brightness-link
+            brightness-level brightness-cli))
 
-;; Steps one output's brightness: over DDC when ddcutil finds the monitor, else
-;; the laptop backlight. One program runs at a time and steps made meanwhile add
-;; up, because a DDC write takes a noticeable part of a second.
+;; Client of the `burl-brightness` hub worker, the only process that runs ddcutil.
 
-;; Other programs change the level too, so an old reading is taken again.
-(define level-lifetime-ms 5000)
+(define service "burl-brightness")
+;; Steps older than this never reached the hub and would surprise if applied late.
+(define stale-ms 5000)
+(define result-limit-ms 30000)
+(define answer-ms 15000)
 
-;; The I2C bus of the monitor on CONNECTOR in `ddcutil detect --brief`, or #f.
-(define (parse-ddc-bus text connector)
-  (let loop ((lines (map string-trim-both (string-split text #\newline))) (bus #f))
-    (match lines
-      (() #f)
-      ((line . rest)
-       (cond ((string-prefix? "Display " line) (loop rest #f))
-             ;; ddcutil lists a monitor it cannot control under this heading.
-             ((string-prefix? "Invalid display" line) (loop rest 'invalid))
-             ((and (not bus) (string-match "^I2C bus: */dev/i2c-([0-9]+)$" line))
-              => (lambda (m) (loop rest (match:substring m 1))))
-             ((string-match "^DRM[ _]connector: *card[0-9]+-(.+)$" line)
-              => (lambda (m) (if (and (string? bus) (string=? connector (match:substring m 1)))
-                                 bus
-                                 (loop rest bus))))
-             (else (loop rest bus)))))))
+(define (field object key)
+  (and (pair? object) (let ((entry (assoc key object))) (and entry (cdr entry)))))
 
-(define (percent current maximum)
-  (and current maximum (positive? maximum)
-       (max 0 (min 100 (inexact->exact (round (* 100 (/ current maximum))))))))
+;; The percentage for CONNECTOR in the worker's state, else the laptop backlight's.
+(define (brightness-level state connector)
+  (let* ((outputs (field state "outputs"))
+         (outputs (if (vector? outputs) (vector->list outputs) '()))
+         (named (find (lambda (o) (equal? connector (field o "connector"))) outputs))
+         (entry (or named (find (lambda (o) (equal? "backlight" (field o "method"))) outputs))))
+    (field entry "level")))
 
-;; "VCP 10 C 50 100" from `ddcutil getvcp 10 --brief`.
-(define (parse-ddc-level text)
-  (match (string-tokenize text)
-    (("VCP" "10" "C" current maximum . _) (percent (string->number current) (string->number maximum)))
-    (_ #f)))
+;; POLL returns hub events, CONNECTED? whether an action can be sent, and SEND
+;; an action body's request id.
+(define-record-type <link>
+  (make-brightness-link poll connected? send)
+  link?
+  (poll link-poll) (connected? link-connected?) (send link-send))
 
-;; "intel_backlight,backlight,400,42%,960" from `brightnessctl --machine-readable`.
-(define (parse-backlight-level text)
-  (match (string-split (string-trim-both text) #\,)
-    ((_ _ current _ maximum) (percent (string->number current) (string->number maximum)))
-    (_ #f)))
+(define (hub-link)
+  (let ((hub (make-hub-client #:label "brightness")))
+    (hub-client-subscribe! hub service)
+    (make-brightness-link (lambda () (hub-client-poll! hub))
+                          (lambda () (hub-client-connected? hub))
+                          (lambda (body) (hub-client-action! hub service body)))))
 
-;; BUS is 'unknown, #f without DDC, or a bus number; WANTED the steps not yet
-;; applied, in percent; JOB (KIND . process).
 (define-record-type <brightness>
-  (%make-brightness connector start poll bus level read-at wanted job)
+  (%make-brightness connector open link wanted since pending outcome)
   brightness?
-  (connector connector) (start start) (poll poll)
-  (bus bus set-bus!)
-  (level level set-level!)
-  (read-at read-at set-read-at!)
+  (connector connector) (open opener)
+  (link link set-link!)
   (wanted wanted set-wanted!)
-  (job job set-job!))
+  (since since set-since!)
+  ;; (REQUEST-ID . SENT-AT) or #f
+  (pending pending set-pending!)
+  ;; (STATUS . REASON) of the last answered request, or #f
+  (outcome outcome set-outcome!))
 
-(define (run program . args)
-  (start-job program (cons program args) #:timeout-ms 15000 #:search-path? #t))
+(define* (make-brightness connector #:key (open hub-link))
+  (%make-brightness connector open #f 0 #f #f #f))
 
-(define* (make-brightness connector #:key (start run) (poll poll-job))
-  (%make-brightness connector start poll 'unknown #f 0 0 #f))
-
+;; Steps made while a request is out add up.
 (define (brightness-step! state percent)
-  (set-wanted! state (+ (wanted state) percent)))
+  (set-wanted! state (max -100 (min 100 (+ (wanted state) percent)))))
 
-(define (start! state kind . command)
-  (set-job! state (cons kind (apply (start state) command))))
-
-(define (finish! state kind text now)
-  (case kind
-    ((detect) (set-bus! state (and text (parse-ddc-bus text (connector state)))))
-    ((read)
-     (let ((value (and text ((if (bus state) parse-ddc-level parse-backlight-level) text))))
-       (set-level! state value)
-       (set-read-at! state now)
-       ;; Nothing here can be dimmed; do not retry for steps already made.
-       (unless value (set-wanted! state 0))))
-    ((write) (unless text (set-level! state #f)))))
-
-(define (next! state now)
-  (let ((bus (bus state)))
-    (cond
-     ((zero? (wanted state)) #f)
-     ((eq? bus 'unknown) (start! state 'detect "ddcutil" "detect" "--brief"))
-     ((or (not (level state)) (> (- now (read-at state)) level-lifetime-ms))
-      (if bus
-          (start! state 'read "ddcutil" "-b" bus "getvcp" "10" "--brief")
-          (start! state 'read "brightnessctl" "--class=backlight" "--machine-readable")))
-     (else
-      (let ((target (max 0 (min 100 (+ (level state) (wanted state))))))
-        (set-wanted! state 0)
-        (unless (= target (level state))
-          (set-level! state target)
-          (set-read-at! state now)
-          (if bus
-              (start! state 'write "ddcutil" "-b" bus "setvcp" "10" (number->string target))
-              (start! state 'write "brightnessctl" "--class=backlight" "--quiet" "set"
-                      (string-append (number->string target) "%")))))))))
-
-;; Collects a finished program and starts the next one.
 (define* (brightness-tick! state #:optional (now (panel-monotonic-ms)))
-  (match (job state)
-    ((kind . process)
-     (let ((result ((poll state) process)))
-       (when result
-         (set-job! state #f)
-         (finish! state kind (and (pair? result) (car result)) now))))
-    (#f #f))
-  (unless (job state)
-    (catch 'system-error
-      (lambda () (next! state now))
-      (lambda _
-        ;; The program is missing: without ddcutil the backlight may still work.
-        (if (eq? (bus state) 'unknown) (set-bus! state #f) (set-wanted! state 0))))))
+  (when (and (not (link state)) (not (zero? (wanted state))))
+    ;; No hub socket, for example without XDG_RUNTIME_DIR, drops the steps.
+    (catch #t
+      (lambda () (set-link! state ((opener state))))
+      (lambda _ (set-wanted! state 0))))
+  (when (link state)
+    (for-each (lambda (event)
+                (when (and (equal? (field event "type") "result")
+                           (pending state)
+                           (equal? (field event "request_id") (car (pending state))))
+                  (let ((body (or (field event "body") event)))
+                    (set-outcome! state (cons (field body "status") (field body "error"))))
+                  (set-pending! state #f)))
+              ((link-poll (link state))))
+    (when (and (pending state) (> (- now (cdr (pending state))) result-limit-ms))
+      (set-pending! state #f))
+    (cond
+     ((zero? (wanted state)) (set-since! state #f))
+     ((pending state) #f)
+     (((link-connected? (link state)))
+      (let ((id ((link-send (link state))
+                 `((action . "step") (connector . ,(connector state))
+                   (percent . ,(wanted state))))))
+        (set-wanted! state 0)
+        (set-since! state #f)
+        (set-pending! state (cons id now))))
+     ((not (since state)) (set-since! state now))
+     ((> (- now (since state)) stale-ms)
+      (set-wanted! state 0)
+      (set-since! state #f)))))
+
+(define (focused-connector)
+  (let ((monitor (find (lambda (m) (eq? #t (field m "focused"))) (or (hypr-monitors) '()))))
+    (field monitor "name")))
+
+;; `step CONNECTOR|focused DELTA`, for the compositor's brightness keys. Returns
+;; an exit status: 0 only when the worker applied the step.
+(define* (brightness-cli args #:optional (open hub-link))
+  (define (fail reason)
+    (format (current-error-port) "brightness: ~a\n" reason)
+    1)
+  (match args
+    (("step" target (= string->number (? exact-integer? delta)))
+     (let ((connector (if (equal? target "focused") (focused-connector) target)))
+       (cond
+        ((not connector) (fail "no focused output"))
+        ((zero? delta) 0)
+        (else
+         (let ((state (make-brightness connector #:open open))
+               (deadline (+ (panel-monotonic-ms) answer-ms)))
+           (brightness-step! state delta)
+           (let loop ((sent? #f))
+             (brightness-tick! state)
+             (cond
+              ((outcome state)
+               => (match-lambda
+                    (("applied" . _) 0)
+                    ((status . reason)
+                     (fail (if (string? reason) reason (format #f "request ~a" status))))))
+              ((> (panel-monotonic-ms) deadline)
+               (fail (if sent? "the worker did not answer" "the hub is unreachable")))
+              (else
+               (usleep 20000)
+               (loop (or sent? (and (pending state) #t)))))))))))
+    (_ (display "Usage: brightness-worker [step CONNECTOR|focused PERCENT]\n" (current-error-port))
+       2)))

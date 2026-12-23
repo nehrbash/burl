@@ -19,7 +19,9 @@ default.
 | `config.scm` | `configure!`: loads `tokens.json`, installs the woodland frame, registers the panels with `define-panel` |
 | `panels.json` | surface (`popout`, `window`, `overlay`) and maximum size per panel; the single source Rust reads |
 | `tokens.json` | woodland colours, spacing and font sizes, including Burl's own `bark` |
-| `workers.json` | extra hub workers: `burl-tasks`, run through `libexec/tasks-worker` (`scheme/burl/tasks-worker.scm`), and `burl-system` for power profiles and removable drives (`scheme/burl/system-worker.scm`) |
+| `workers.json` | extra hub workers, each `libexec/NAME-worker` over `scheme/burl/NAME-worker.scm`: `burl-tasks`, `burl-brightness`, `burl-session` (keep awake, focus and game mode, toasts state) and `burl-system` (power profiles, removable drives; it refuses session actions, which only the session panel's own copy runs) |
+| `lock.json` | what `hearth-lock` shows and runs |
+| `scheme/auth-view.scm` | password prompt for `hearth-polkit` and `hearth-askpass` |
 | `scheme/bar.scm` | the controller `hearth bar` starts; `(burl bar)` draws the woodland bar and drives popouts |
 | `settings.json`, `task-actions.json` | Burl's keybinds, screenshot cache and wallpaper fallback paths, and the four Emacs task expressions the reminders panel may run |
 | `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bar)`, `(burl hypr-ipc)`, `(burl tasks-worker)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
@@ -33,7 +35,10 @@ default.
 The launcher is registered as `apps`, `windows`, `clipboard` and `emoji`, all
 served by `(burl panels launcher)` as overlay panels; the bar's owl opens `apps`.
 `pam` is copied but not registered: it is a lock-screen helper.
-`cheatsheet` is registered but its keybind request still belongs to the host.
+
+These controllers are not panels and run as services: `(burl osd)`,
+`(burl notification-popups)`, `(burl toasts)`, `(burl drawers)`,
+`(burl desktop-clock)`, `(burl visualiser)` and `(burl task-nudge)`.
 
 ## Tests
 

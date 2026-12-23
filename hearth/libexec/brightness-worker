@@ -1,0 +1,15 @@
+#!/bin/sh
+# Hub worker for the burl-brightness service. With arguments it is instead a
+# client of that service: brightness-worker step CONNECTOR|focused PERCENT
+root=$(cd "$(dirname "$0")/.." && pwd)
+hearth=$(command -v hearth) && hearth=$(dirname "$(dirname "$(readlink -f "$hearth")")")
+GUILE_LOAD_PATH="$root/scheme${hearth:+:$hearth/share/hearth/scheme}${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
+# ddcutil and brightnessctl belong to the system, which a keybind's environment
+# does not name.
+PATH="${PATH:+$PATH:}$HOME/.guix-home/profile/bin:/run/current-system/profile/bin"
+export GUILE_LOAD_PATH PATH
+if [ "$#" -gt 0 ]; then
+    exec guile --no-auto-compile -c \
+        '(exit ((@ (burl brightness) brightness-cli) (cdr (command-line))))' "$@"
+fi
+exec guile --no-auto-compile -c '((@ (burl brightness-worker) run-brightness-worker))'

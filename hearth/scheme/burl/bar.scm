@@ -894,7 +894,7 @@
         (when (>= (- (now) windows-polled-at) windows-interval-ms)
           (set! windows-polled-at (now))
           (update-windows!)
-          ;; The layer renderer sends no viewport, so the output's height is the bar's.
+          ;; Until the renderer reports a viewport the output's height is the bar's.
           (let* ((record (and (not viewport?) (monitor-record monitor)))
                  (size (and record (monitor-logical-size record))))
             (when (and size (not (= (cdr size) height)))

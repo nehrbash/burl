@@ -1,15 +1,18 @@
 (use-modules (hearth theme) (hearth panel) (burl frame))
 
-;; Declared workers mirror each panel's panel-worker-specs.
+;; Declared workers serve only panels whose module has no panel-worker-specs.
 (define panels
-  '((audio audio bluetooth) (bluetooth bluetooth) (capture capture) (cheatsheet desktop)
-    (dashboard upower media hyprland tasks weather) (disks system) (display display) (guix guix)
-    (media media media-action) (network network) (notifications notifications)
-    (power system upower) (reminders tasks desktop) (session desktop) (share)
-    (syncthing syncthing) (tailscale tailscale) (tray tray) (wallpaper wallpaper) (workspace)))
+  '((audio audio bluetooth) (bluetooth bluetooth) (calendar) (capture capture)
+    (cheatsheet desktop) (clockin) (dashboard) (disks system) (display display) (guix guix)
+    (kblayout) (media) (network network) (notifications notifications) (power system upower)
+    (reminders) (session system) (settings) (share previews) (sidebar) (switcher previews)
+    (syncthing syncthing) (tailscale tailscale) (tasks) (tray tray) (utilities session capture)
+    (wallpaper wallpaper) (weather) (windowinfo previews) (workspace)))
 
 ;; One module serves every launcher mode; make-panel reads the mode from the name.
 (define launcher-panels '(apps windows clipboard emoji))
+(define picker-panels
+  '(areapicker areapicker-freeze areapicker-clip areapicker-freeze-clip))
 
 (define (configure! root)
   (theme-load-json! (string-append root "/tokens.json"))
@@ -22,5 +25,9 @@
   (for-each (lambda (name)
               (define-panel name
                 #:module '(burl panels launcher)
-                #:workers '(desktop utilities)))
-            launcher-panels))
+                #:workers '(launcher)))
+            launcher-panels)
+  (for-each (lambda (name)
+              (define-panel name #:module '(burl region) #:workers '(capture)))
+            picker-panels)
+  (define-panel 'focustimer #:module '(burl panels reminders)))

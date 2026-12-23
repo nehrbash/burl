@@ -15,7 +15,7 @@
     (let ((panel (panel-ref name)))
       (check panel (string-append "launcher panel missing: " name))
       (check (equal? (panel-module panel) '(burl panels launcher)) (string-append name " module"))
-      (check (equal? (panel-workers-declared panel) '("desktop" "utilities")) (string-append name " workers"))
+      (check (equal? (panel-workers-declared panel) '("launcher")) (string-append name " workers"))
       (check (equal? (panel-manifest-surface name) "overlay") (string-append name " surface"))))
   '("apps" "windows" "clipboard" "emoji"))
 

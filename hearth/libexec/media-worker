@@ -1,0 +1,16 @@
+#!/bin/sh
+# The media panel's private worker; `media-worker control COMMAND` drives the
+# chosen player (play-pause, play, pause, next, previous, stop, list).
+root=$(cd "$(dirname "$0")/.." && pwd)
+# A keybind's environment names neither guile-json, these programs nor the
+# runtime directory.
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
+GUILE_LOAD_PATH="$GUILE_LOAD_PATH:${HOME:-}/.guix-home/profile/share/guile/site/3.0"
+PATH="${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export GUILE_LOAD_PATH PATH XDG_RUNTIME_DIR
+if [ "${1:-}" = control ]; then
+    exec guile --no-auto-compile -c \
+        '((@ (burl media-worker) run-media-control) (cadr (command-line)))' "${2:-}"
+fi
+exec guile --no-auto-compile -c '((@ (burl media-worker) run-media-worker))'

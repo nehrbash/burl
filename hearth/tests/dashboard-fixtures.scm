@@ -1,57 +1,102 @@
 (define-module (dashboard-fixtures)
+  #:use-module (burl panels dashboard)
+  #:use-module (burl panels performance)
+  #:use-module (burl tree)
+  #:use-module (hearth controls)
   #:use-module (json)
-  #:use-module (srfi srfi-1)
-  #:export (wire upower mpris hyprland tasks))
+  #:export (make-fixture fixture-log fixture-exit! wire mpris weather performance-sample))
+
+;; A dashboard whose pages and effects are all fakes, recording into a log.
 
 (define (wire value) (json-string->scm (scm->json-string value)))
-
-(define (upower timestamp)
-  `((version . 1) (service . "upower") (status . "available") (observed_at_ms . ,timestamp)
-    (state . ((on_battery . #t)
-              (display . ((presence . "present") (kind . "battery") (raw_kind . 2)
-                          (state . "discharging") (raw_state . 2)
-                          (charge . ((kind . "percentage") (value . 63.4)))
-                          (time_to_empty_seconds . 5022) (time_to_full_seconds . null)))))
-    (error . null)))
 
 (define player
   '((name . "org.mpris.MediaPlayer2.fixture") (owner . ":1.42") (identity . "Woodland Player")
     (playback_status . "playing") (position_us . 72000000) (volume . 0.4) (rate . 1.0)
-    (shuffle . null) (loop_status . null)
+    (shuffle . #f) (loop_status . "none")
     (metadata . ((track_id . "/org/mpris/MediaPlayer2/track/7") (title . "Moonlit branches")
                  (artist . #("The Canopy")) (album . "Night grove") (length_us . 270000000)
                  (art_url . null) (url . null)))
-    (capabilities . ((control . #t) (play . #t) (pause . #t) (next . #t) (previous . #t) (seek . #t)))))
+    (capabilities . ((control . #t) (play . #t) (pause . #t) (next . #t) (previous . #f)
+                     (seek . #t)))))
 
-(define (mpris timestamp)
-  `((version . 1) (service . "mpris") (status . "available") (observed_at_ms . ,timestamp)
+(define mpris
+  `((version . 1) (service . "mpris") (status . "available") (observed_at_ms . 1)
     (state . ((players . ,(vector player)))) (error . null)))
 
-(define workspaces
-  (list->vector
-   (map (lambda (index)
-          `((id . ,index) (name . ,(number->string index)) (monitor . "DP-1") (windows . ,(modulo index 3))))
-        (iota 8 1))))
-
-(define (hyprland timestamp)
-  `((version . 1) (service . "hyprland") (status . "available") (observed_at_ms . ,timestamp)
-    (state . ((instance . "fixture")
-              (monitors . #(((name . "DP-1") (focused . #t) (active_workspace . 1) (special_workspace . null))))
-              (workspaces . ,workspaces))) (error . null)))
-
-(define (tasks timestamp generated)
-  `((version . 1) (service . "tasks") (status . "available") (observed_at_ms . ,timestamp)
-    (state . ((generated_at . ,generated) (filter . "@work")
-              (pomodoro . ((enabled . #t) (on-break . #f) (clocked-in . #t) (percent . 50.0)
-                           (time . "25:00") (remaining-seconds . 1500) (total-seconds . 3000)
-                           (task . "Prepare report") (summary . "Prepare report 25:00")
-                           (keystrokes . 12) (keystrokes-target . 100)))
-              (prefs . ((pomodoro-on-clock-in . #t) (clock-in-reminders . #t)))
-              (counts . ((total . 11) (visible . 11)))
-              (tasks . ,(list->vector
-                         (map (lambda (index)
-                                `((title . ,(format #f "Task ~a" index)) (state . "TODO")
-                                  (project . "Project") (projectKey . "project-id")
-                                  (projectHeading . #f) (tags . #("review"))))
-                              (iota 11))))))
+(define weather
+  '((version . 1) (service . "weather") (status . "available") (observed_at_ms . 1)
+    (state . ((unit . "F") (current . ((temperature . 54.6) (description . "Light rain")))))
     (error . null)))
+
+(define performance-sample
+  '((service . "burl-performance")
+    (state . ((cpu . ((name . "Fixture CPU") (usage . 0.5) (temperature . 50)))
+              (gpu . null) (memory . ((used . 1048576) (total . 4194304)))
+              (disks . #()) (battery . null)
+              (network . ((down . 0) (up . 0) (down_total . 0) (up_total . 0)
+                          (history_down . #(1 2 3)) (history_up . #(3 2 1))))))))
+
+(define exit-code #f)
+(define (fixture-exit! code) (set! exit-code code))
+(define log '())
+(define (fixture-log) (reverse log))
+(define (record! entry) (set! log (cons entry log)))
+
+;; A minimal page: a laid-out root with a focus rect and one button.
+(define (fake-page name)
+  (lambda (hook)
+    (case hook
+      ((make-panel) (lambda (_) name))
+      ((panel-nodes)
+       (lambda (_)
+         (list->vector
+          (cons `((key . "focus") (parent . "root") (kind . "rect") (bounds . #(0 0 1 1))
+                  (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
+                (layout-column "root" '((width . 680) (gap . 8))
+                  (layout-text "title" (string-append "Fixture page " name))
+                  (layout-button "go" "Go" #t 'surface))))))
+      ((panel-worker-specs)
+       (lambda (_) `(((name . "worker") (program . "/bin/false") (arguments . #())))))
+      ((panel-activate!)
+       (lambda (_ key send!)
+         (record! (list 'activate name key))
+         (send! "worker" '((type . "action")))))
+      ((panel-message!)
+       (lambda (_ worker message send!) (record! (list 'message name worker)) #t))
+      (else #f))))
+
+(define (real-page name)
+  (lambda (hook)
+    (and=> (module-variable (resolve-module (list 'burl 'panels name)) hook) variable-ref)))
+
+(define (loader name)
+  (cond ((member name '("performance" "media")) (real-page (string->symbol name)))
+        ((equal? name "tasks") #f)
+        (else (fake-page name))))
+
+(define* (make-fixture #:key (config '()))
+  (set! log '())
+  (set! exit-code #f)
+  (make-dashboard
+   #:config config
+   #:loader loader
+   #:environment
+   `((run . ,(lambda (argv) (record! (cons 'run argv)) 100))
+     (reap . ,(lambda (pid) exit-code))
+     (thumbnail . ,(lambda (path round?)
+                     (record! (list 'thumbnail path))
+                     (lambda _ 'none)))
+     (list-directory . ,(lambda (directory)
+                          (if (equal? directory "/home/fixture")
+                              (cons '(directory "Pictures" "/home/fixture/Pictures")
+                                    (map (lambda (i)
+                                           (list 'image (format #f "~2,'0d.png" i)
+                                                 (format #f "/home/fixture/~2,'0d.png" i)))
+                                         (iota 14)))
+                              '())))
+     (set-face . ,(lambda (source home) (record! (list 'set-face source home))))
+     (wall . ,(lambda () 1800000000))
+     (uptime . ,(lambda () 93784.0))
+     (home . "/home/fixture")
+     (desktop . "Hyprland"))))
