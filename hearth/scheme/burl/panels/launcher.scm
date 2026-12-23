@@ -1,4 +1,8 @@
 (define-module (burl panels launcher)
+  #:declarative? #f
+  #:use-module (burl panel-kit)
+  #:use-module ((text-layout) #:select (layout-async-set! layout-set! layout-native-provider
+                                        layout-results! layout-carets lay-out laid-out?))
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -20,7 +24,7 @@
 
 (define-record-type <launcher-ui>
 (%make-launcher mode editor results windows utility-items truncated request-id request-kind request-query serial item-generation
-                  icon-cache icon-pending selected status error deadline width height closed layout-provider pointer-layout dragging confirmation)
+                  icon-cache icon-pending selected status error deadline width height closed layout-provider pointer-layout dragging confirmation sender)
   launcher-ui?
   (mode launcher-mode set-mode!) (editor editor)
   (results launcher-results set-results!) (windows launcher-windows set-windows!)
@@ -34,11 +38,12 @@
   (width width set-width!) (height height set-height!) (closed closed? set-closed!)
   (layout-provider layout-provider set-layout-provider!)
   (pointer-layout pointer-layout set-pointer-layout!) (dragging dragging? set-dragging!)
-  (confirmation confirmation set-confirmation!))
+  (confirmation confirmation set-confirmation!)
+  (sender sender set-sender!))
 
 (define* (make-launcher-ui #:optional (mode "apps"))
   (%make-launcher mode (make-text-editor) '() '() '() #f #f #f #f 0 0 '() '()
-                  0 "Loading applications…" #f #f 720 760 #f #f #f #f #f))
+                  0 "Loading applications…" #f #f 720 760 #f #f #f #f #f #f))
 (define (launcher-query model) (editor-text (editor model)))
 (define (launcher-closed? model) (closed? model))
 (define (launcher-backend-unavailable! model backend)
@@ -50,7 +55,9 @@
     (when (equal? request-backend backend)
       (set-request-id! model #f)
       (set-request-kind! model #f)
-      (set-request-query! model #f))
+      (set-request-query! model #f)
+      ;; The visible mode held its own request back for the reply that is now lost.
+      (unless (equal? visible-backend backend) (set-deadline! model (now-ms))))
     (if utilities?
         (begin
           (set-utility-items! model '())
@@ -812,3 +819,69 @@
                  ((equal? mode "clipboard") "↑ ↓ select · Enter copy · Delete remove · Esc close")
                  (else "↑ ↓ select · Enter copy · Esc close")) 12 muted)
     (list->vector (reverse nodes))))
+
+;;; Panel hooks for (hearth panel-host)
+
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
+        panel-start! panel-tick! panel-closed? panel-viewport! panel-input-stale?)
+
+(define (panel-sender model send!)
+  (lambda (request)
+    (let ((worker (if (field request "action") "utilities" "desktop")))
+      (catch #t
+        (lambda () (send! worker request))
+        (lambda _ (launcher-backend-unavailable! model worker))))))
+
+(define (make-panel name)
+  (let ((model (make-launcher-ui name)))
+    (layout-async-set! #t)
+    (layout-set! (layout-native-provider (string-append (panel-bin-directory) "/hearth")))
+    (launcher-layout-provider! model
+      (lambda (text width mode)
+        (if (eq? mode 'carets)
+            (layout-carets text width 16)
+            (let ((result (lay-out text width 16)))
+              (and (laid-out? result)
+                   (field result (if (eq? mode 'widths) "widths" "lines")))))))
+    model))
+(define (panel-start! model send!)
+  (set-sender! model (panel-sender model send!))
+  (launcher-request! model (sender model)))
+(define (panel-nodes model) (launcher-nodes model))
+(define (panel-data model) (launcher-data model))
+(define (panel-worker-specs _model)
+  (list (panel-worker "desktop" "hearth-desktop" #())
+        (panel-worker "utilities" "hearth-utilities" #("--serve"))))
+;; Deadlines run on this module's clock, so the host's timestamp is not used.
+(define (panel-tick! model _now)
+  (let* ((laid-out (layout-results!))
+         (ticked (launcher-tick! model (sender model))))
+    (or laid-out ticked)))
+(define (panel-message! model worker message send!)
+  (if (equal? (field message "type") "unavailable")
+      (launcher-backend-unavailable! model worker)
+      (launcher-message! model message (panel-sender model send!)))
+  #t)
+(define (panel-activate! model key send!)
+  (launcher-input! model `((event . "activate") (key . ,key)) (panel-sender model send!))
+  #t)
+(define (panel-input! model message channel _epoch _applied _sequence send!)
+  (and (panel-desktop-input? message channel)
+       (begin
+         (if (and (equal? (field message "key") "search-box")
+                  (member (field message "event") '("press" "drag" "release" "cancel")))
+             (launcher-pointer! model message)
+             (launcher-input! model message (panel-sender model send!)))
+         #t)))
+;; Typing must survive a scene in flight; anything that picks a row must not,
+;; because the row on screen may no longer be the selected one.
+(define (panel-input-stale? _model message)
+  (and (equal? (field message "key") "search-box")
+       (or (equal? (field message "event") "text")
+           (and (equal? (field message "event") "keypress")
+                (not (member (field message "name")
+                             '("Return" "Up" "ArrowUp" "Down" "ArrowDown")))))
+       #t))
+(define (panel-closed? model) (launcher-closed? model))
+(define (panel-viewport! model width height)
+  (launcher-viewport! model `((width . ,width) (height . ,height))))

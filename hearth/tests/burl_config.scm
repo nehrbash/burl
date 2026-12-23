@@ -10,6 +10,15 @@
 (check (null? (panel-manifest-unregistered)) "a manifest panel has no define-panel")
 (check (equal? (panel-manifest-names) (registered-panels)) "registry and panels.json differ")
 
+(for-each
+  (lambda (name)
+    (let ((panel (panel-ref name)))
+      (check panel (string-append "launcher panel missing: " name))
+      (check (equal? (panel-module panel) '(burl panels launcher)) (string-append name " module"))
+      (check (equal? (panel-workers-declared panel) '("desktop" "utilities")) (string-append name " workers"))
+      (check (equal? (panel-manifest-surface name) "overlay") (string-append name " surface"))))
+  '("apps" "windows" "clipboard" "emoji"))
+
 (for-each (lambda (token) (theme-color token)) core-color-tokens)
 (check (vector? (theme-color 'bark)) "tokens.json lacks bark")
 (check (assoc-ref (assoc-ref (call-with-input-file (string-append root "/workers.json") json->scm)
