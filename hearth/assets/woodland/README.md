@@ -29,6 +29,7 @@ Other-monitor marker: right inset 1, width 3, height 24, vertically centered, da
 - Original deck: `assets/images/tarot/deck.png`, 1619×971, SHA256 `1c7cfa6139575c5075a3f5bd69124a7d929ed1a71bd5239f9e92b8d9ac33f062`. Ten cards in five columns/two rows. QML displays the whole atlas at cardWidth*5 by cardHeight*2, offsets by column*cardWidth and row*cardHeight, and clips to the card. Preserve the atlas unchanged.
 - Original bark: `assets/images/tree/rendered/sidebar-grown.png`, 724×2172, SHA256 `4f1a53aa5a8b302ce9a5bc671b8e8337ad2daee11af1feb86c3c2dbe8de05643`. Preserve it unchanged. SidebarTrunk stretches source (0,0,724,1800) into the top 91% and (0,1800,724,372) into the bottom 9%; brightness -0.16, saturation -0.35.
 - `trunk-60x1440.png`: reusable texture-only foreground strip, including BarWrapper's horizontal darkening gradient. Probe geometry follows the requested trunkWidth=358.4 and trunkX=30-358.4*.265; four-pixel bark overhang. The composed wrapper's own content offset can add 2px to the trunk origin.
+- `roots.png`: the whole 359×1440 trunk at 2×, with alpha and the same effect and gradient, for the boughs and roots outside the strip. `settings.json` `wallpaper_overlays` has `hearth-wallpaper` composite it at offset -63. `trunk.py` writes it and the strip.
 - `BranchCradle-{idle,selected}.png`: 56×72, directly rendered Canvas ornaments.
 - `BranchMount-{idle,selected}.png`: 50×70, directly rendered Canvas ornaments.
 - `focused-eye.png`: 30×19, verbatim Workspace Canvas drawing isolated into `probe-root/Eye.qml`.

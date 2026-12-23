@@ -4,7 +4,7 @@
   #:use-module (ice-9 ftw)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
-  #:export (hypr-socket-path hypr-request hypr-json hypr-active-window
+  #:export (hypr-socket-path hypr-request hypr-json hypr-active-window hypr-indicators
             hypr-monitors hypr-dispatch! hypr-workspace-commands
             monitor-logical-size))
 
@@ -47,8 +47,9 @@
        (memv (system-error-errno (cons key args)) (list EAGAIN EWOULDBLOCK EINTR))))
 
 ;; Sends COMMAND and returns the reply text, or #f when the compositor is
-;; absent, slow or answers more than 1 MiB.
-(define* (hypr-request command #:key (timeout-ms 300) (path (hypr-socket-path)))
+;; absent, slow or answers more than 1 MiB. LINE? takes the reply to end at its
+;; first newline, for a server that keeps the connection open.
+(define* (hypr-request command #:key (timeout-ms 300) (path (hypr-socket-path)) line?)
   (and path
        (let ((sock (socket AF_UNIX SOCK_STREAM 0))
              (deadline (+ (now-ms) timeout-ms)))
@@ -84,7 +85,9 @@
                                ((> (+ total count) max-reply) #f)
                                (else (let ((piece (make-bytevector count)))
                                        (bytevector-copy! buffer 0 piece 0 count)
-                                       (loop (cons piece acc) (+ total count)))))))))
+                                       (if (and line? (= 10 (bytevector-u8-ref piece (- count 1))))
+                                           (utf8->string (apply bytevector-append (reverse (cons piece acc))))
+                                           (loop (cons piece acc) (+ total count))))))))))
                (lambda _ #f)))
            (lambda () (false-if-exception (close-port sock)))))))
 
@@ -114,6 +117,20 @@
            (if (and (string-null? title) (string-null? class) (null? window))
                (cons "Desktop" "")
                (cons (if (string-null? title) class title) class))))))
+
+;; ((submap . NAME-or-#f) (caps . BOOLEAN) (num . BOOLEAN)), or #f when the
+;; compositor does not answer.
+(define (hypr-indicators)
+  (let* ((submap (hypr-request "submap"))
+         (devices (and submap (hypr-json "devices")))
+         (keyboards (and (pair? devices) (assoc-ref devices "keyboards")))
+         (main (and (vector? keyboards)
+                    (find (lambda (k) (eq? #t (assoc-ref k "main"))) (vector->list keyboards))))
+         (name (and submap (string-trim-both submap))))
+    (and name
+         `((submap . ,(and (not (member name '("" "default" "unknown request"))) name))
+           (caps . ,(and main (eq? #t (assoc-ref main "capsLock"))))
+           (num . ,(and main (eq? #t (assoc-ref main "numLock"))))))))
 
 (define (hypr-monitors)
   (let ((monitors (hypr-json "monitors")))

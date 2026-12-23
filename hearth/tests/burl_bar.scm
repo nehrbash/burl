@@ -134,6 +134,29 @@
             ("battery_charging_full" . ,(battery "fully_charged" 100.0 #f))
             ("balance" . ("upower" . ,(envelope "upower" '(("on_battery" . #f) ("display" . (("presence" . "absent")))))))))
 (check (list-ref (car (status-icons (list (battery "discharging" 15.0 #t)) now)) 4) "a low battery alerts")
+(define (system profile . disks)
+  (cons "burl-system" (envelope "burl-system" `(("power" . (("profile" . ,profile)))
+                                                ("disks" . ,(list->vector disks))))))
+(define mains (cons "upower" (envelope "upower" '(("on_battery" . #f) ("display" . (("presence" . "absent")))))))
+(for-each (lambda (row) (check (equal? (cdr row) (icon-of "status:power" mains (system (car row)))) (cdr row)))
+          '(("power-saver" . "energy_savings_leaf") ("performance" . "rocket_launch") ("balanced" . "balance")
+            (null . "balance")))
+(check (equal? "usb" (icon-of "status:disks" (system "balanced" '(("device" . "/dev/sdb1")))))
+       "a mounted drive shows")
+(check (not (icon-of "status:disks" (system "balanced"))) "without a drive nothing shows")
+
+;; Keyboard state
+(define (indicated indicators)
+  (map (lambda (e) (cons (car e) (caddr e))) (status-icons '() now indicators)))
+(check (null? (indicated '((submap . #f) (caps . #f) (num . #f)))) "an ordinary keyboard draws nothing")
+(check (equal? '(("status:submap" "R") ("status:caps" . "keyboard_capslock_badge") ("status:num" . "looks_one"))
+               (indicated '((submap . "resize") (caps . #t) (num . #t))))
+       "the submap's letter and the locks lead the stack")
+(for-each (lambda (name) (check (string? (icon-text name)) name)) '("keyboard_capslock_badge" "looks_one" "usb"))
+(let ((s (bar-nodes #:monitor "DP-1" #:width 60 #:height 1440 #:services (services) #:clock clock #:now-ms now
+                    #:indicators '((submap . "resize") (caps . #t) (num . #f)))))
+  (check (equal? "R" (get (node* s "status:submap:icon") 'text)) "the submap is lettered")
+  (check (not (node* s "status:caps")) "an indicator takes no input"))
 ;; Every level resolves to a glyph the font has.
 (for-each (lambda (percent)
             (for-each (lambda (charging?) (check (string? (icon-text (battery-icon (/ percent 100) charging?))) "glyph"))
@@ -166,6 +189,24 @@
             (status-icons full now)))
 (check (equal? "dashboard" (key-panel "focus")) "the focus pill opens the dashboard")
 (check (not (key-panel "ws:1:hit")) "a workspace opens no panel")
+
+;; Hover
+(define (target key . services) (hover-target key (cons (cons "hyprland" hypr) services) now))
+(check (equal? "wheel" (get (node* scene "bar-bg") 'input)) "the whole bar takes the wheel")
+(check (equal? '("workspace" "HEARTH_WORKSPACE=writing") (target "ws:12:hit")) "a workspace lists its other windows")
+(check (not (target "ws:4:hit")) "a single window needs no list")
+(check (equal? '("workspace" "HEARTH_WORKSPACE=special:mini") (target "ws:-98:hit")) "a special workspace lists one")
+(check (not (target "ws:-97:hit")) "an empty special workspace has no list")
+(check (not (target "ws:2:hit")) "nor has a workspace that does not exist")
+(define menus
+  (cons "tray" (envelope "tray" '(("items" . #((("service" . "s") ("path" . "/m") ("menu" . (("path" . "/menu"))))
+                                               (("service" . "t") ("path" . "/n") ("menu" . null))))))))
+(check (equal? '("tray" "HEARTH_TRAY_MENU=s\n/m") (target "tray:0" menus)) "a tray menu opens")
+(check (not (target "tray:1" menus)) "an item without a menu does not")
+(check (not (target "tray:7" menus)) "a vanished item does not")
+(check (equal? '("reminders") (target "focus")) "the focus pill shows the timer")
+(check (equal? '("audio") (target "status:sink")) "a status glyph shows its panel")
+(check (not (target "bar-owl")) "the owl waits for a click")
 
 ;; Focus timer
 (define (tasks-state enabled clocked remaining generated)

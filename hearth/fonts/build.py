@@ -19,7 +19,7 @@ cable wifi_off wifi_find network_wifi network_wifi_1_bar network_wifi_2_bar netw
 signal_wifi_0_bar
 no_sound volume_up volume_down volume_mute mic mic_off
 calendar_month schedule sync sync_problem sync_disabled usb
-star forum music_cast checklist monitor_heart
+keyboard_capslock_badge looks_one star forum music_cast checklist monitor_heart
 """.split()
 
 

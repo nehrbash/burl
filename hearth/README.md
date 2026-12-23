@@ -19,7 +19,7 @@ default.
 | `config.scm` | `configure!`: loads `tokens.json`, installs the woodland frame, registers the panels with `define-panel` |
 | `panels.json` | surface (`popout`, `window`, `overlay`) and maximum size per panel; the single source Rust reads |
 | `tokens.json` | woodland colours, spacing and font sizes, including Burl's own `bark` |
-| `workers.json` | extra hub workers: `burl-tasks`, run through `libexec/tasks-worker` (`scheme/burl/tasks-worker.scm`) |
+| `workers.json` | extra hub workers: `burl-tasks`, run through `libexec/tasks-worker` (`scheme/burl/tasks-worker.scm`), and `burl-system` for power profiles and removable drives (`scheme/burl/system-worker.scm`) |
 | `scheme/bar.scm` | the controller `hearth bar` starts; `(burl bar)` draws the woodland bar and drives popouts |
 | `settings.json`, `task-actions.json` | Burl's keybinds, screenshot cache and wallpaper fallback paths, and the four Emacs task expressions the reminders panel may run |
 | `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bar)`, `(burl hypr-ipc)`, `(burl tasks-worker)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |

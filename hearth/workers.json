@@ -1,2 +1,3 @@
 {"version":1,
- "workers":{"burl-tasks":{"argv":["libexec/tasks-worker"],"class":"shared","policy":"resident"}}}
+ "workers":{"burl-tasks":{"argv":["libexec/tasks-worker"],"class":"shared","policy":"resident"},
+            "burl-system":{"argv":["libexec/system-worker"],"class":"shared-actions","policy":"resident"}}}

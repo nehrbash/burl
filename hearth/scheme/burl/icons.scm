@@ -31,6 +31,8 @@
     ("forum" . #xe8af)
     ("headphones" . #xf01f)
     ("keyboard" . #xe312)
+    ("keyboard_capslock_badge" . #xf7de)
+    ("looks_one" . #xe400)
     ("mic" . #xe31d)
     ("mic_off" . #xe02b)
     ("monitor_heart" . #xeaa2)

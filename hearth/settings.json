@@ -3,5 +3,8 @@
   "task_actions": "task-actions.json",
   "screenshot_cache": "~/.cache/burl/screenshots",
   "wallpaper_fallback": "~/.local/state/burl/wallpaper/path.txt",
-  "guix_defaults": "~/.config/burl/defaults.json"
+  "guix_defaults": "~/.config/burl/defaults.json",
+  "wallpaper_overlays": [
+    {"image": "assets/woodland/roots.png", "edge": "left", "offset": -63, "width": 359}
+  ]
 }

@@ -2,8 +2,11 @@
   #:use-module (hearth ui)
   #:use-module (hearth hub-client)
   #:use-module (hearth config)
+  #:use-module (burl brightness)
+  #:use-module (burl hover)
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
+  #:use-module (burl job)
   #:use-module (burl panel-kit)
   #:use-module (json)
   #:use-module (ice-9 format)
@@ -11,7 +14,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:export (bar-nodes bar-envelope-state status-icons key-panel clock-text
-            tasks-remaining-seconds workspace-ids workspace-classes
+            hover-target tasks-remaining-seconds workspace-ids workspace-classes
             bar-add-tick-hook! bar-main run-bar))
 
 ;; The woodland bar: a hub client drawing one output's workspaces, focus timer,
@@ -22,9 +25,10 @@
 (define max-envelope-age-ms 15000)
 (define ping-interval-ms 250)
 (define windows-interval-ms 1000)
+(define indicators-interval-ms 500)
 (define max-panel-children 8)
 (define max-class-icons 64)
-(define class-icon-timeout-ms 3000)
+(define level-step 10)
 (define channel "bar")
 (define default-thickness 60)
 (define default-edge "left")
@@ -67,7 +71,7 @@
     (font_size . ,(f size)) (color . ,color) (overflow . ,overflow)))
 
 ;; Text centred on (CX, CY); the renderer measures it.
-(define* (centred-text key text cx cy size color #:key (family "Burl Sans") (weight 400))
+(define* (centred-text key text cx cy size color #:key (family "Burl Sans") (weight 400) (spacing 0))
   (let ((w 80) (h (* 2 size)))
     (list `((key . ,(string-append key ":at")) (kind . "group")
             (bounds . ,(box (- cx (/ w 2)) (- cy (/ h 2)) w h))
@@ -77,6 +81,7 @@
                        (direction . "row") (justify . "center") (align . "center"))))
           `((key . ,key) (kind . "text") (parent . ,(string-append key ":at")) (text . ,text)
             (font_size . ,(f size)) (font_family . ,family) (font_weight . ,weight)
+            ,@(if (zero? spacing) '() `((letter_spacing . ,(f spacing))))
             (color . ,color) (layout . ((shrink . 0)))))))
 
 (define* (icon-nodes key name cx cy size color #:key filled?)
@@ -170,26 +175,40 @@
            (wifi-icon (or (field point "strength") 100))))
         (else "wifi_find")))
 
-(define (battery-glyph state)
+(define (profile-icon system)
+  (let ((profile (field (field system "power") "profile")))
+    (cond ((equal? profile "power-saver") "energy_savings_leaf")
+          ((equal? profile "performance") "rocket_launch")
+          (else "balance"))))
+
+(define (battery-glyph state system)
   (let* ((display (field state "display")) (charge (field display "charge"))
          (charging? (member (field display "state") '("charging" "fully_charged" "pending_charge"))))
-    (cond ((not (equal? "present" (field display "presence"))) (list "balance" #t #f))
+    (cond ((not (equal? "present" (field display "presence"))) (list (profile-icon system) #t #f))
           ((equal? "percentage" (field charge "kind"))
            (let ((fraction (/ (field charge "value") 100)))
              (list (battery-icon fraction (and charging? #t)) #t
                    (and (eq? #t (field state "on_battery")) (<= fraction 0.2)))))
           (else (list "battery_full" #t #f)))))
 
-;; (KEY PANEL ICON FILLED? ALERT?) per status glyph, top to bottom. A service
-;; without state contributes nothing rather than a guess.
-(define (status-icons services now-ms)
+;; (KEY PANEL ICON FILLED? ALERT?) per status glyph, top to bottom; ICON is a
+;; glyph name or a list holding a letter. A service without state contributes
+;; nothing rather than a guess. INDICATORS is what `hypr-indicators` returned.
+(define* (status-icons services now-ms #:optional (indicators '()))
   (define (state name) (bar-envelope-state (assoc-ref services name) now-ms))
   (let ((audio (state "audio")) (network (state "network")) (bluetooth (state "bluetooth"))
-        (power (state "upower")) (syncthing (assoc-ref services "syncthing")))
+        (power (state "upower")) (syncthing (assoc-ref services "syncthing"))
+        (system (state "burl-system")) (submap (assq-ref indicators 'submap)))
     (define (level kind icon)
       (let ((level (and audio (default-level audio kind))))
         (if level (list (list (string-append "status:" kind) "audio" (icon (car level) (cdr level)) #f #f)) '())))
     (append
+     (if submap
+         (list (list "status:submap" #f (list (string-upcase (substring submap 0 1))) #f #f))
+         '())
+     (if (assq-ref indicators 'caps)
+         (list (list "status:caps" #f "keyboard_capslock_badge" #f #f)) '())
+     (if (assq-ref indicators 'num) (list (list "status:num" #f "looks_one" #f #f)) '())
      (level "sink" volume-icon)
      (level "source" microphone-icon)
      (if network (list (list "status:network" "network" (network-icon network) #f #f)) '())
@@ -218,8 +237,10 @@
                              (else "sync"))
                        #f failed?)))
          '())
-     (if power (match (battery-glyph power)
-                 ((icon filled? alert?) (list (list "status:power" "dashboard" icon filled? alert?))))
+     (if (pair? (vector->items (field system "disks")))
+         (list (list "status:disks" "disks" "usb" #f #f)) '())
+     (if power (match (battery-glyph power system)
+                 ((icon filled? alert?) (list (list "status:power" "power" icon filled? alert?))))
          '()))))
 
 ;; The panel a click on KEY opens, or #f.
@@ -228,8 +249,28 @@
                ("status:sink" . "audio") ("status:source" . "audio") ("status:network" . "network")
                ("status:bluetooth" . "bluetooth") ("status:device-0" . "bluetooth")
                ("status:device-1" . "bluetooth") ("status:device-2" . "bluetooth")
-               ("status:syncthing" . "syncthing") ("status:power" . "dashboard"))
+               ("status:syncthing" . "syncthing") ("status:disks" . "disks")
+               ("status:power" . "power"))
              key))
+
+;; The popout resting on KEY opens, as (PANEL . ENVIRONMENT), or #f.
+(define (hover-target key services now-ms)
+  (define (state name) (bar-envelope-state (assoc-ref services name) now-ms))
+  (match (string-split key #\:)
+    (("focus") '("reminders"))
+    (("tray" index)
+     (let* ((items (vector->items (field (state "tray") "items"))) (index (string->number index))
+            (item (and (< index (length items)) (list-ref items index))))
+       (and (pair? (field item "menu"))
+            (list "tray" (format #f "HEARTH_TRAY_MENU=~a\n~a" (field item "service") (field item "path"))))))
+    ;; The panel leaves out the window an ordinary workspace already shows.
+    (("ws" id "hit")
+     (let* ((id (string->number id)) (workspace (find-workspace (state "hyprland") id)))
+       (and workspace
+            (>= (or (field workspace "windows") 0) (if (< id 0) 1 2))
+            (list "workspace" (string-append "HEARTH_WORKSPACE=" (field workspace "name"))))))
+    (("status" _) (let ((panel (key-panel key))) (and panel (list panel))))
+    (_ #f)))
 
 ;;; Workspaces
 
@@ -409,11 +450,16 @@
   (append-map
    (lambda (index entry)
      (match entry
-       ((key _ icon filled? alert?)
+       ((key panel icon filled? alert?)
         (let ((y (+ first-y (* index status-step))))
-          (cons (hit-node key (- cx 20) (- y 15) 40 status-step)
-                (icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
-                            #:filled? filled?))))))
+          (append
+           (if panel (list (hit-node key (- cx 20) (- y 15) 40 status-step)) '())
+           (match icon
+             ((letter)
+              (centred-text (string-append key ":icon") letter cx y 16 brass
+                            #:family "DejaVu Sans Mono" #:weight 700))
+             (_ (icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
+                            #:filled? filled?))))))))
    (iota (length icons)) icons))
 
 (define (clock-nodes clock cx top)
@@ -425,8 +471,8 @@
       (centred-text "clock:weekday" weekday cx (+ top 41.5) 16 clock-ink)
       (centred-text "clock:day" day cx (+ top 67) 20 clock-ink)
       (list (rect-node "clock:rule" (- cx 18) (+ top 87) 36 1 outline))
-      (centred-text "clock:hour" hour cx (+ top 106.5) 19 clock-ink)
-      (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink)
+      (centred-text "clock:hour" hour cx (+ top 106.5) 19 clock-ink #:spacing 1)
+      (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink #:spacing 1)
       (centred-text "clock:meridiem" meridiem cx (+ top 163) 16 clock-ink)))))
 
 (define (tray-nodes entries cx first-y)
@@ -451,7 +497,8 @@
     (append
      (list (sprite-node "focus:pill" 0 row 40 focus-height (- cx 20) top)
            (sprite-node "focus" 44 row 40 focus-height (- cx 20) top #:extra hover-reveal))
-     (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 12) 8.5 ink #:family "DejaVu Sans")
+     (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 12) 8.5 ink
+                   #:family "DejaVu Sans" #:spacing 0.6)
      (list (sprite-node "focus:ring" (* 32 frame) (if break? 224 190) 28 28 (- cx 14) (+ top 21)))
      (icon-nodes "focus:icon" "schedule" cx (+ top 35) 20 ivory)
      (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
@@ -467,11 +514,12 @@
 ;; The node vector for one output. SERVICES maps a hub service name to its
 ;; latest body, CLASSES a workspace name to a window class, ICONS a window class
 ;; to its image; CLOCK is a `clock-text` list.
-(define* (bar-nodes #:key monitor width height services (classes '()) (icons '()) clock now-ms (edge "left"))
+(define* (bar-nodes #:key monitor width height services (classes '()) (icons '()) (indicators '())
+                    clock now-ms (edge "left"))
   (let* ((state (lambda (name) (bar-envelope-state (assoc-ref services name) now-ms)))
          (hypr (state "hyprland"))
          (cx (+ (/ width 2) (if (equal? edge "right") -2 2)))
-         (status (status-icons services now-ms))
+         (status (status-icons services now-ms indicators))
          (status-y (- height status-bottom (* status-step (max 0 (- (length status) 1)))))
          (clock-top (- status-y 53.5 clock-height))
          (tray (tray-entries (state "tray")))
@@ -486,7 +534,7 @@
                 (else #f))))
     (list->vector
      (append
-      (list (rect-node "bar-bg" 0 0 width height backdrop)
+      (list (rect-node "bar-bg" 0 0 width height backdrop '(input . "wheel"))
             (asset-node "bar-trunk" "trunk-60x1440.png" 0 0 width height)
             (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
                         #:source (vector 0 140 313 480)
@@ -507,7 +555,8 @@
 (define (log-line fmt . args)
   (apply format (current-error-port) (string-append "bar: " fmt "\n") args))
 
-(define subscribed-services '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "syncthing" "burl-tasks"))
+(define subscribed-services
+  '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "syncthing" "burl-tasks" "burl-system"))
 
 (define (registered-panels root)
   (let ((path (string-append root "/panels.json")))
@@ -522,9 +571,10 @@
               (lambda _ #f)))
           children))
 
-(define (spawn-panel! bin root name anchor extra-environment)
+(define (spawn-panel! bin root name anchor extra-environment hover?)
   (spawn (string-append bin "/hearth")
-         `("hearth" "panel" ,name ,@(if anchor (cons "--anchor" anchor) '()) "--config" ,root)
+         `("hearth" "panel" ,name ,@(if anchor (cons "--anchor" anchor) '())
+           ,@(if hover? '("--hover") '()) "--config" ,root)
          #:environment (append extra-environment
                                (filter (lambda (entry) (not (string-prefix? "HEARTH_PANEL_ANCHOR=" entry)))
                                        (environ)))
@@ -535,33 +585,22 @@
 (define (make-class-icons bin)
   (let ((queue '()) (job #f))
     (define (start! class)
-      (match (pipe)
-        ((input . output)
-         (set! job (list class input
-                         (spawn (string-append bin "/hearth-desktop")
-                                (list "hearth-desktop" "--class-icon" class)
-                                #:input (open-input-file "/dev/null") #:output output)
-                         (+ (panel-monotonic-ms) class-icon-timeout-ms)))
-         (close-port output))))
-    (define (finish! read?)
-      (match job
-        ((class input _ _)
-         (set! job #f)
-         (let ((image (and read? (field (false-if-exception (json->scm input)) "icon"))))
-           (close-port input)
-           (cons class (if (pair? image) (image-value image) 'none))))))
+      (set! job (cons class (start-job (string-append bin "/hearth-desktop")
+                                       (list "hearth-desktop" "--class-icon" class)))))
+    (define (image-in text)
+      (let ((image (field (false-if-exception (json-string->scm text)) "icon")))
+        (if (pair? image) (image-value image) 'none)))
     (values
      (lambda (class) (set! queue (append queue (list class))))
      (lambda ()
        (cond
         (job (match job
-               ((_ _ pid deadline)
-                ;; The reply fits the pipe's buffer, so an exited child never
-                ;; leaves a read to block on.
-                (cond ((not (zero? (car (waitpid pid WNOHANG)))) (finish! #t))
-                      ((> (panel-monotonic-ms) deadline)
-                       (kill pid SIGKILL) (waitpid pid) (finish! #f))
-                      (else #f)))))
+               ((class . process)
+                (let ((result (poll-job process)))
+                  (and result
+                       (begin
+                         (set! job #f)
+                         (cons class (if (pair? result) (image-in (car result)) 'none))))))))
         ((pair? queue)
          (let ((class (car queue)))
            (set! queue (cdr queue))
@@ -574,6 +613,13 @@
 (define (monitor-record name)
   (let ((monitors (hypr-monitors)))
     (and monitors (find (lambda (m) (equal? name (assoc-ref m "name"))) monitors))))
+
+;; Whether the pointer is over the open popout. A popout that does not answer
+;; does not hold itself open.
+(define (pointer-in-popout?)
+  (let* ((path (string-append (or (getenv "XDG_RUNTIME_DIR") "") "/hearth/panel/control.sock"))
+         (reply (hypr-request "{\"command\":\"status\"}\n" #:path path #:timeout-ms 100 #:line? #t)))
+    (eq? #t (field (and reply (false-if-exception (json-string->scm reply))) "pointer"))))
 
 ;; The popout anchor beside the bar on EDGE for a control at Y with HEIGHT.
 (define (control-anchor monitor edge width y height)
@@ -606,6 +652,9 @@
          (children '())
          (classes '()) (icons '()) (windows-polled-at 0) (clock (clock-text (current-time))) (second #f)
          (drawn #())
+         (indicators '()) (indicators-polled-at 0)
+         (hover (make-hover)) (hover-y 0) (popout #f) (after-popout #f) (clicked #f)
+         (brightness (make-brightness monitor))
          (width thickness) (height 1080) (connection #f) (dirty? #t) (pinged-at 0)
          (retry-at 0) (viewport? #f))
     (define-values (request-icon! poll-icons!) (make-class-icons bin))
@@ -613,14 +662,22 @@
     (define (scene)
       (set! drawn (bar-nodes #:monitor monitor #:width width #:height height #:services services
                              #:classes classes #:icons icons #:clock clock #:edge edge
-                             #:now-ms (panel-wall-ms)))
+                             #:indicators indicators #:now-ms (panel-wall-ms)))
       drawn)
     (define (drawn-bounds key)
       (let ((node (find (lambda (n) (equal? key (assq-ref n 'key))) (vector->list drawn))))
         (and node (assq-ref node 'bounds))))
     (define (anchor-for key)
       (let ((bounds (drawn-bounds key)))
-        (and bounds (control-anchor monitor edge width (vector-ref bounds 1) (vector-ref bounds 3)))))
+        (and bounds
+             (let ((h (vector-ref bounds 3)))
+               ;; A workspace card moves with its column's scrolling, which only
+               ;; the renderer knows, so its popout goes beside the pointer.
+               (control-anchor monitor edge width
+                               (if (string-prefix? "ws:" key)
+                                   (max 0 (- hover-y (/ h 2)))
+                                   (vector-ref bounds 1))
+                               h)))))
     (define (update-windows!)
       (let ((clients (hypr-json "clients")))
         (when (vector? clients)
@@ -642,13 +699,49 @@
                (set-service! name (field event "body")))
               ((and (equal? type "unavailable") (assoc name services))
                (set-service! name #f)))))
-    (define (launch! name anchor env)
+    ;; The process id of the opened panel, or #f.
+    (define* (launch! name anchor env #:key hover?)
       (set! children (reap-children! children))
-      (cond ((not (member name known)) (log-line "panel ~a is not registered in panels.json" name))
-            ((>= (length children) max-panel-children) (log-line "panel launch limit reached"))
+      (cond ((not (member name known)) (log-line "panel ~a is not registered in panels.json" name) #f)
+            ((>= (length children) max-panel-children) (log-line "panel launch limit reached") #f)
             (else (catch #t
-                    (lambda () (set! children (cons (spawn-panel! bin root name anchor env) children)))
-                    (lambda (key . args) (log-line "cannot launch ~a: ~a ~s" name key args))))))
+                    (lambda ()
+                      (let ((pid (spawn-panel! bin root name anchor env hover?)))
+                        (set! children (cons pid children))
+                        pid))
+                    (lambda (key . args) (log-line "cannot launch ~a: ~a ~s" name key args) #f)))))
+    ;; POPOUT is (PID . TARGET) of the open hover popout, TARGET as `hover-target`
+    ;; returns it; CLICKED the process of the last panel a click opened.
+    (define (close-popout!)
+      (when popout
+        (hover-closing! hover)
+        (kill (car popout) SIGTERM)))
+    ;; A click keeps the hover popout it asks for, and closes it when clicked again.
+    (define (open-panel! key target)
+      (let ((anchor (anchor-for key)))
+        (define (open!) (set! clicked (launch! (car target) anchor (cdr target))))
+        (hover-quiet! hover (now))
+        (cond ((not popout) (open!))
+              ((not (and (equal? key (hover-open hover)) (equal? target (cdr popout))))
+               (set! after-popout open!) (close-popout!))
+              ((hover-pinned? hover) (close-popout!))
+              (else (hover-pin! hover)))))
+    (define (step-hover!)
+      (when (and popout (not (memv (car popout) children)))
+        (set! popout #f)
+        (hover-closed! hover (now))
+        (when after-popout
+          (let ((open! after-popout)) (set! after-popout #f) (open!))))
+      (when (and clicked (not (memv clicked children)))
+        (set! clicked #f)
+        (hover-quiet! hover (now) 500))
+      (let ((target (lambda (key) (hover-target key services (panel-wall-ms)))))
+        (case (hover-step! hover (now) target pointer-in-popout?)
+          ((open)
+           (let* ((key (hover-open hover)) (target (target key)) (anchor (anchor-for key))
+                  (pid (and anchor (launch! (car target) anchor (cdr target) #:hover? #t))))
+             (if pid (set! popout (cons pid target)) (hover-closed! hover (now)))))
+          ((close) (close-popout!)))))
     (define (activate-workspace! id)
       (let* ((hypr (bar-envelope-state (assoc-ref services "hyprland") (panel-wall-ms)))
              (workspace (and hypr (find-workspace hypr id)))
@@ -662,31 +755,32 @@
       (let* ((hypr (bar-envelope-state (assoc-ref services "hyprland") (panel-wall-ms)))
              (me (find (lambda (m) (equal? monitor (field m "name")))
                        (vector->items (field hypr "monitors"))))
-             (active (field me "active_workspace"))
+             (active (field me "active_workspace")) (special (field me "special_workspace"))
              (next (and (integer? active) (max 1 (min shown-workspaces (+ active direction))))))
-        (when (and next (not (= next active))) (activate-workspace! next))))
+        ;; Scrolling first puts an open special workspace away.
+        (cond ((and (integer? special) (negative? special)) (activate-workspace! special))
+              ((and next (not (= next active))) (activate-workspace! next)))))
     (define (step-volume! target direction)
       (set! children (reap-children! children))
       (when (< (length children) max-panel-children)
         (set! children
               (cons (spawn "wpctl" (list "wpctl" "set-volume" "-l" "1.0" target
-                                         (if (positive? direction) "5%-" "5%+"))
+                                         (format #f "~a%~a" level-step (if (positive? direction) "-" "+")))
                            #:search-path? #t)
                     children))))
     (define (tray-item index)
       (let* ((tray (bar-envelope-state (assoc-ref services "tray") (panel-wall-ms)))
              (items (vector->items (field tray "items"))))
         (values tray (and index (< index (length items)) (list-ref items index)))))
-    (define (open-tray-menu! key item)
-      (when (field item "menu")
-        (launch! "tray" (anchor-for key)
-                 (list (format #f "HEARTH_TRAY_MENU=~a\n~a" (field item "service") (field item "path"))))))
+    (define (open-tray-menu! key)
+      (let ((target (hover-target key services (panel-wall-ms))))
+        (when target (open-panel! key target))))
     (define (activate-tray! key index)
       (call-with-values (lambda () (tray-item index))
         (lambda (tray item)
           (cond
            ((not item) #f)
-           ((and (eq? #t (field item "item_is_menu")) (field item "menu")) (open-tray-menu! key item))
+           ((and (eq? #t (field item "item_is_menu")) (field item "menu")) (open-tray-menu! key))
            (else
             (let* ((record (monitor-record monitor))
                    (size (and record (monitor-logical-size record)))
@@ -705,25 +799,31 @@
                               (y . ,(at "y" (vector-ref bounds 1) (vector-ref bounds 3))))))))))))))
     (define (activate! key)
       (match (string-split key #\:)
-        (("ws" id "hit") (activate-workspace! (string->number id)))
+        (("ws" id "hit")
+         (hover-quiet! hover (now))
+         (close-popout!)
+         (activate-workspace! (string->number id)))
         (("tray" index) (activate-tray! key (string->number index)))
-        (_ (let ((panel (key-panel key))) (when panel (launch! panel (anchor-for key) '()))))))
+        (_ (let ((panel (key-panel key))) (when panel (open-panel! key (list panel)))))))
     (define (open-context! key)
       (match (string-split key #\:)
-        (("tray" index)
-         (call-with-values (lambda () (tray-item (string->number index)))
-           (lambda (_ item) (when item (open-tray-menu! key item)))))
+        (("tray" _) (open-tray-menu! key))
         (_ #f)))
     ;; Touchpads report fractions of a wheel step; whole steps act.
     (define scrolled 0)
-    (define (scroll! key steps)
+    (define (scroll! key steps y)
+      (define (in-workspaces?)
+        (let ((view (drawn-bounds "workspace-view")))
+          (and view (<= (vector-ref view 1) y (+ (vector-ref view 1) (vector-ref view 3))))))
       (set! scrolled (+ scrolled steps))
       (when (>= (abs scrolled) 1)
         (let ((direction (if (positive? scrolled) 1 -1)))
           (set! scrolled 0)
-          (cond ((string-prefix? "ws:" key) (step-workspace! direction))
+          (cond ((in-workspaces?) (step-workspace! direction))
                 ((equal? key "status:sink") (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
-                ((equal? key "status:source") (step-volume! "@DEFAULT_AUDIO_SOURCE@" direction))))))
+                ((equal? key "status:source") (step-volume! "@DEFAULT_AUDIO_SOURCE@" direction))
+                ((< y (/ height 2)) (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
+                (else (brightness-step! brightness (* direction (- level-step))))))))
     (define (handle-ui-message! message)
       (when (getenv "BURL_BAR_TRACE")
         (log-line "ui ~a ~a" (field message "type") (or (field message "status") (field message "connected") "")))
@@ -740,6 +840,15 @@
        ((and (equal? (field message "type") "input")
              (equal? (field message "channel") channel)
              (equal? (field message "epoch") (ui-epoch connection))
+             (member (field message "event") '("hover_enter" "hover_leave")))
+        ;; Reported once, so it counts even when the scene has moved on.
+        (let ((key (field message "key")))
+          (if (equal? (field message "event") "hover_leave")
+              (hover-leave! hover key)
+              (begin (set! hover-y (field message "y")) (hover-enter! hover key (now))))))
+       ((and (equal? (field message "type") "input")
+             (equal? (field message "channel") channel)
+             (equal? (field message "epoch") (ui-epoch connection))
              (equal? (field message "seq") (ui-applied-seq connection))
              (equal? (field message "seq") (ui-seq connection)))
         (catch #t
@@ -748,11 +857,12 @@
               (match (field message "event")
                 ("activate" (activate! key))
                 ("context" (open-context! key))
-                ("scroll" (scroll! key (or (field message "steps_y") 0)))
+                ("scroll" (scroll! key (or (field message "steps_y") 0) (field message "y")))
                 (_ #f))))
           (lambda (key . args) (log-line "input failed: ~a ~s" key args))))))
     (define (disconnect-ui!)
       (when connection (ui-close! connection))
+      (hover-leave! hover (hover-key hover))
       (set! connection #f) (set! retry-at (+ (now) 500)))
     (define (pump-ui!)
       (catch #t
@@ -776,7 +886,7 @@
           (log-line "renderer connection lost: ~a ~s" key args)
           (disconnect-ui!))))
     (for-each (lambda (name) (hub-client-subscribe! hub name)) subscribed-services)
-    (let loop ()
+    (define (step!)
       (for-each handle-hub-event! (hub-client-poll! hub))
       (let ((wall (panel-wall-ms)))
         (let ((found (poll-icons!)))
@@ -789,6 +899,10 @@
                  (size (and record (monitor-logical-size record))))
             (when (and size (not (= (cdr size) height)))
               (set! height (cdr size)) (set! dirty? #t))))
+        (when (>= (- (now) indicators-polled-at) indicators-interval-ms)
+          (set! indicators-polled-at (now))
+          (let ((next (or (hypr-indicators) '())))
+            (unless (equal? next indicators) (set! indicators next) (set! dirty? #t))))
         (let ((text (clock-text (quotient wall 1000))))
           (unless (equal? text clock) (set! clock text) (set! dirty? #t)))
         (let ((seconds (quotient wall 1000)))
@@ -797,14 +911,20 @@
       (for-each (lambda (hook) (hook)) tick-hooks)
       (pump-ui!)
       (set! children (reap-children! children))
+      (step-hover!)
+      (brightness-tick! brightness)
       (let* ((ports (filter-map identity
                                 (list (and connection (ui-port connection))
                                       (hub-client-read-port hub))))
              (write-ports (filter-map identity (list (hub-client-write-port hub))))
              (hub-wait (hub-client-timeout hub))
              (wait-ms (min 100 (or hub-wait 100))))
-        (select ports write-ports '() (quotient wait-ms 1000) (* 1000 (remainder wait-ms 1000))))
-      (loop))))
+        (select ports write-ports '() (quotient wait-ms 1000) (* 1000 (remainder wait-ms 1000)))))
+    (dynamic-wind
+      (lambda () #t)
+      (lambda () (let loop () (step!) (loop)))
+      ;; Nothing else would close a popout that only follows the pointer.
+      close-popout!)))
 
 (define (bar-main args)
   (setvbuf (current-error-port) 'line)

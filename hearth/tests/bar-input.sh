@@ -30,6 +30,6 @@ sleep 3
 timeout 10 grim -o BAR "$out/occupied.png"
 click 32 1359
 timeout 10 grim -o BAR "$out/panel.png"
-pgrep -f '[h]earth panel dashboard' >/dev/null || fail "the power glyph did not open the dashboard"
+pgrep -f '[h]earth panel power' >/dev/null || fail "the power glyph did not open its panel"
 ! grep -E 'rejected|failed|refused' "$out/bar.log" || fail "the bar reported errors"
 echo PASS
