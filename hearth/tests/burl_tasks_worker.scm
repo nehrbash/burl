@@ -39,6 +39,16 @@
   (write-file! state-file good)
   (check (equal? "available" (field (poll! observer 10600) "status")) "recovery is published at once"))
 
+;; Emacs no longer marks project headings.
+(let ((observer (make-tasks-observer state-file))
+      (mark "\"projectHeading\":false,"))
+  (write-file! state-file
+               (let ((at (string-contains good mark)))
+                 (string-append (substring good 0 at) (substring good (+ at (string-length mark))))))
+  (let* ((state (state-of (poll! observer 0)))
+         (task (vector-ref (field state "tasks") 0)))
+    (check (eq? #f (field task "projectHeading")) "an absent heading mark means a plain task")))
+
 (define (rejects? text)
   (catch 'invalid-snapshot
     (lambda () (normalize-snapshot (json-string->scm text)) #f)

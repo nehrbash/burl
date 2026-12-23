@@ -102,7 +102,8 @@
       ("state" . ,(text "task state" (required task "state" "task") 64))
       ("project" . ,(text "project title" (required task "project" "task") 1024))
       ("projectKey" . ,(text "project key" (required task "projectKey" "task") 1024))
-      ("projectHeading" . ,(flag "task projectHeading" (required task "projectHeading" "task")))
+      ("projectHeading" . ,(flag "task projectHeading" (let ((entry (assoc "projectHeading" task)))
+                                                         (and entry (cdr entry)))))
       ("tags" . ,(list->vector
                   (map (lambda (tag) (text "task tag" tag 256)) (vector->list tags)))))))
 
