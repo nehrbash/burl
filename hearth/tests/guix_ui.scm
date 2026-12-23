@@ -9,7 +9,7 @@
 (define (state running last phase log)
   `((type . "state") (running . ,running) (last . ,last) (phase . ,phase) (log . ,(list->vector log))))
 
-(let ((model (make-guix-ui)) (sent '()))
+(let ((model (make-guix-ui #:start (lambda _ 'job) #:poll (lambda _ #f))) (sent '()))
   (define (send request) (set! sent (cons request sent)))
   (check (equal? (guix-ui-status model) "Choose an action") "initial status")
   (check (guix-ui-update! model actions-message) "actions accepted")
