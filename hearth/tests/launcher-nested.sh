@@ -24,5 +24,7 @@ wtype -k BackSpace y -k Return
 sleep 3
 ! kill -0 "$pid" 2>/dev/null || fail "Return did not close the launcher"
 hyprctl clients | grep -qi 'class: *alacritty' || fail "Alacritty did not open"
-! grep -E 'failed|rejected' "$out/panel.log" || fail "the panel reported errors"
+# The release of Return can reach the renderer after the launcher has left.
+! grep -E 'failed|rejected' "$out/panel.log" | grep -v 'Stale or disconnected renderer event' ||
+  fail "the panel reported errors"
 echo PASS
