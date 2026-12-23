@@ -3,31 +3,29 @@
   #:use-module (hearth hub-client)
   #:use-module (hearth config)
   #:use-module (burl hypr-ipc)
+  #:use-module (burl icons)
   #:use-module (burl panel-kit)
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
-  #:export (bar-nodes bar-envelope-state control-specs control-panel clock-text
-            tasks-remaining-seconds workspace-ids bar-add-tick-hook! bar-main run-bar))
+  #:export (bar-nodes bar-envelope-state status-icons key-panel clock-text
+            tasks-remaining-seconds workspace-ids workspace-classes
+            bar-add-tick-hook! bar-main run-bar))
 
-;; The woodland bar: a hub client drawing one output's workspaces, live status
-;; and the controls that open popouts. Hearth supplies the layer renderer; this
+;; The woodland bar: a hub client drawing one output's workspaces, focus timer,
+;; tray, clock and status glyphs. Hearth supplies the layer renderer; this
 ;; controller owns the scene and its liveness ping.
 
 (define shown-workspaces 7)
-(define control-area-height 328)
-(define window-title-y 88.0)
-(define tray-row-y (+ window-title-y 14))
 (define max-envelope-age-ms 15000)
 (define ping-interval-ms 250)
-(define active-window-interval-ms 1000)
+(define windows-interval-ms 1000)
 (define max-panel-children 8)
+(define max-class-icons 64)
+(define class-icon-timeout-ms 3000)
 (define channel "bar")
-;; `hearth bar` passes neither its thickness nor its edge to the controller, so
-;; these defaults must match its own; a controller started by `hearth run` may
-;; append both after the monitor.
 (define default-thickness 60)
 (define default-edge "left")
 (define asset-prefix "woodland/")
@@ -35,40 +33,80 @@
 (define (f x) (exact->inexact x))
 (define (box x y w h) (vector (f x) (f y) (f w) (f h)))
 (define (linear v)
-  (let ((v (/ v 255.0)))
-    (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4))))
+  (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4)))
+;; Colours are sRGB fractions, which text takes; fills are linear.
 (define* (srgb r g b #:optional (alpha 1.0))
-  (vector (linear r) (linear g) (linear b) alpha))
+  (vector (/ r 255.0) (/ g 255.0) (/ b 255.0) alpha))
+(define (fill color)
+  (match color
+    (#(r g b alpha) (vector (linear r) (linear g) (linear b) alpha))))
 
-(define ink (srgb 243 231 201))
-(define ink-dim (srgb 217 195 145))
-(define backdrop (srgb 15 11 8))
-(define deck-backing (srgb 47 33 23))
-(define control-fill (vector 0.08 0.06 0.045 0.88))
-(define control-hover (vector 0.15 0.11 0.08 0.94))
-(define control-rule (vector 0.52 0.42 0.29 0.55))
-(define tag-fill (vector 0.008 0.006 0.012 0.87))
+(define backdrop (srgb 14 15 19))
+(define card-backing (srgb 47 33 23))
+(define parchment (srgb 243 231 201))
+(define parchment-edge (srgb 217 195 145))
+(define brass (srgb 199 174 123))
+(define break-ink (srgb 138 189 181))
+(define ivory (srgb 239 227 202))
+(define clock-ink (srgb 248 232 200))
+(define outline (srgb 72 74 81))
+(define alert (srgb 255 180 171))
+(define hover-wash (srgb 217 195 145 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
+(define monitor-accents (list brass (srgb 174 189 203) (srgb 186 164 208)))
 
 (define deck-columns 5)
 (define deck-rows 2)
 (define deck-size '(1619 . 971))
 
 (define (rect-node key x y w h color . extra)
-  `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,color) ,@extra))
+  `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,(fill color)) ,@extra))
 
 (define* (text-node key text x y w h size color #:key (overflow "clip"))
   `((key . ,key) (kind . "text") (bounds . ,(box x y w h)) (text . ,text)
     (font_size . ,(f size)) (color . ,color) (overflow . ,overflow)))
 
-(define* (asset-node key name x y w h #:key source)
+;; Text centred on (CX, CY); the renderer measures it.
+(define* (centred-text key text cx cy size color #:key (family "Burl Sans") (weight 400))
+  (let ((w 80) (h (* 2 size)))
+    (list `((key . ,(string-append key ":at")) (kind . "group")
+            (bounds . ,(box (- cx (/ w 2)) (- cy (/ h 2)) w h))
+            ;; Without absolute placement a parent with a layout would flow it.
+            (layout . ((position . "absolute") (left . ,(f (- cx (/ w 2)))) (top . ,(f (- cy (/ h 2))))
+                       (width . ,(f w)) (height . ,(f h))
+                       (direction . "row") (justify . "center") (align . "center"))))
+          `((key . ,key) (kind . "text") (parent . ,(string-append key ":at")) (text . ,text)
+            (font_size . ,(f size)) (font_family . ,family) (font_weight . ,weight)
+            (color . ,color) (layout . ((shrink . 0)))))))
+
+(define* (icon-nodes key name cx cy size color #:key filled?)
+  (centred-text key (icon-text name) cx cy size color #:family (icon-family filled?)))
+
+(define* (asset-node key name x y w h #:key source (extra '()))
   `((key . ,key) (kind . "image") (bounds . ,(box x y w h))
     (image . ((asset . ,(string-append asset-prefix name))))
-    ,@(if source `((source . ,source)) '())))
+    ,@(if source `((source . ,source)) '())
+    ,@extra))
+
+;; bar-atlas.png holds each sprite at twice its logical size, at the positions
+;; assets/woodland/probes/BarAtlas.qml lays out.
+(define* (sprite-node key sx sy w h x y #:key (extra '()))
+  (asset-node key "bar-atlas.png" x y w h
+              #:source (vector (* 2 sx) (* 2 sy) (* 2 w) (* 2 h)) #:extra extra))
+
+;; Transparent until hovered, so the lighter sprite fades in over the base one.
+(define hover-reveal
+  `((input . #t) (color . #(1.0 1.0 1.0 0.0))
+    (states . ((hover . ((color . #(1.0 1.0 1.0 1.0))))))))
+
+(define (hit-node key x y w h)
+  (rect-node key x y w h clear '(input . #t) `(states . ((hover . ((color . ,(fill hover-wash))))))))
+
+(define (image-value image)
+  (map (lambda (name) (cons (string->symbol name) (field image name))) '("width" "height" "rgba")))
 
 (define (field object key) (and (pair? object) (let ((e (assoc key object))) (and e (cdr e)))))
 (define (vector->items v) (if (vector? v) (vector->list v) '()))
-(define (compact text limit) (if (> (string-length text) limit) (substring text 0 limit) text))
 
 ;;; Service state
 
@@ -83,11 +121,14 @@
               (<= (- observed now-ms) 2000)))
        (let ((state (field envelope "state"))) (and (pair? state) state))))
 
+(define (pomodoro-running? pomodoro)
+  (and (eq? #t (field pomodoro "enabled"))
+       (or (eq? #t (field pomodoro "clocked-in")) (eq? #t (field pomodoro "on-break")))))
+
 (define (tasks-remaining-seconds state now-ms)
   (let* ((pomodoro (field state "pomodoro"))
          (remaining (or (field pomodoro "remaining-seconds") 0)))
-    (if (and (eq? #t (field pomodoro "enabled"))
-             (or (eq? #t (field pomodoro "clocked-in")) (eq? #t (field pomodoro "on-break"))))
+    (if (pomodoro-running? pomodoro)
         (max 0 (- remaining (max 0 (inexact->exact
                                     (floor (- (/ now-ms 1000.0) (field state "generated_at")))))))
         remaining)))
@@ -96,98 +137,106 @@
   (format #f "~2,'0d:~2,'0d" (quotient seconds 60) (remainder seconds 60)))
 
 (define weekdays #("Sun" "Mon" "Tue" "Wed" "Thu" "Fri" "Sat"))
-;; (DATE . TIME) for the local wall clock at EPOCH-SECONDS.
+;; (WEEKDAY DAY HOUR MINUTE MERIDIEM) for the local wall clock at EPOCH-SECONDS.
 (define (clock-text epoch-seconds)
-  (let ((tm (localtime epoch-seconds)))
-    (cons (format #f "~a ~a" (vector-ref weekdays (tm:wday tm)) (tm:mday tm))
-          (format #f "~2,'0d:~2,'0d" (tm:hour tm) (tm:min tm)))))
+  (let* ((tm (localtime epoch-seconds)) (hour (tm:hour tm)) (twelve (modulo hour 12)))
+    (list (vector-ref weekdays (tm:wday tm))
+          (number->string (tm:mday tm))
+          (format #f "~2,'0d" (if (zero? twelve) 12 twelve))
+          (format #f "~2,'0d" (tm:min tm))
+          (if (< hour 12) "am" "pm"))))
 
-(define (network-label state)
-  (if state
-      ;; NetworkManager also activates "lo" and virtual bridges (libvirt's
-      ;; virbr*), which sort first and say nothing about the uplink.
-      (let* ((activated (filter (lambda (c) (and (equal? "activated" (field c "state"))
-                                                 (not (equal? "loopback" (field c "connection_type")))))
-                                (vector->items (field state "active_connections"))))
-             (active (or (find (lambda (c) (member (field c "connection_type")
-                                                   '("802-11-wireless" "802-3-ethernet")))
-                               activated)
-                         (and (pair? activated) (car activated)))))
-        (if active (compact (or (field active "id") "Net") 10) "Net"))
-      "Net ?"))
+;; (VOLUME . MUTED?) of the default node of KIND ("sink" or "source"), else #f.
+(define (default-level state kind)
+  (let* ((name (field (field state "defaults") kind))
+         (node (find (lambda (n) (and (equal? kind (field n "kind")) (eq? #t (field n "ready"))
+                                      (equal? name (field n "name"))))
+                     (vector->items (field state "nodes"))))
+         (volumes (vector->items (field node "channel_volumes_linear"))))
+    (and node (pair? volumes)
+         (cons (/ (fold + 0 (map (lambda (v) (expt (max 0 v) 1/3)) volumes)) (length volumes))
+               (eq? #t (field node "mute"))))))
 
-(define (audio-label state)
-  (if state
-      (let* ((sink-name (field (field state "defaults") "sink"))
-             (sink (find (lambda (n) (and (equal? "sink" (field n "kind")) (eq? #t (field n "ready"))
-                                          (equal? sink-name (field n "name"))))
-                         (vector->items (field state "nodes"))))
-             (volumes (and sink (let ((v (vector->items (field sink "channel_volumes_linear"))))
-                                  (and (pair? v) v)))))
-        (cond ((not sink) "Audio")
-              ((eq? #t (field sink "mute")) "Mute")
-              (volumes
-               (format #f "~a%" (inexact->exact
-                                 (round (* 100 (/ (fold + 0 (map (lambda (v) (expt (max 0 v) 1/3)) volumes))
-                                                  (length volumes)))))))
-              (else "Audio")))
-      "Audio ?"))
+(define (network-icon state)
+  (define (active? type)
+    (any (lambda (c) (and (equal? "activated" (field c "state"))
+                          (equal? type (field c "connection_type"))))
+         (vector->items (field state "active_connections"))))
+  (cond ((active? "802-3-ethernet") "cable")
+        ((eq? #f (field state "wifi_enabled")) "wifi_off")
+        ((active? "802-11-wireless")
+         (let ((point (find (lambda (p) (eq? #t (field p "active")))
+                            (vector->items (field state "access_points")))))
+           (wifi-icon (or (field point "strength") 100))))
+        (else "wifi_find")))
 
-(define (bluetooth-label state)
-  (if state
-      (format #f "BT ~a" (count (lambda (d) (eq? #t (field d "connected")))
-                                (vector->items (field state "devices"))))
-      "BT ?"))
+(define (battery-glyph state)
+  (let* ((display (field state "display")) (charge (field display "charge"))
+         (charging? (member (field display "state") '("charging" "fully_charged" "pending_charge"))))
+    (cond ((not (equal? "present" (field display "presence"))) (list "balance" #t #f))
+          ((equal? "percentage" (field charge "kind"))
+           (let ((fraction (/ (field charge "value") 100)))
+             (list (battery-icon fraction (and charging? #t)) #t
+                   (and (eq? #t (field state "on_battery")) (<= fraction 0.2)))))
+          (else (list "battery_full" #t #f)))))
 
-(define (battery-label state)
-  (if state
-      (let ((display (field state "display")))
-        (if (equal? "absent" (field display "presence"))
-            "AC"
-            (let ((charge (field display "charge")))
-              (match (field charge "kind")
-                ("percentage" (format #f "~a%" (inexact->exact (round (field charge "value")))))
-                ("coarse" (let ((level (or (field charge "level") "?")))
-                            (string-append (string-upcase (substring level 0 1)) (substring level 1))))
-                (_ "Battery ?")))))
-      "Bat ?"))
+;; (KEY PANEL ICON FILLED? ALERT?) per status glyph, top to bottom. A service
+;; without state contributes nothing rather than a guess.
+(define (status-icons services now-ms)
+  (define (state name) (bar-envelope-state (assoc-ref services name) now-ms))
+  (let ((audio (state "audio")) (network (state "network")) (bluetooth (state "bluetooth"))
+        (power (state "upower")) (syncthing (assoc-ref services "syncthing")))
+    (define (level kind icon)
+      (let ((level (and audio (default-level audio kind))))
+        (if level (list (list (string-append "status:" kind) "audio" (icon (car level) (cdr level)) #f #f)) '())))
+    (append
+     (level "sink" volume-icon)
+     (level "source" microphone-icon)
+     (if network (list (list "status:network" "network" (network-icon network) #f #f)) '())
+     (if bluetooth
+         (let ((connected (filter (lambda (d) (eq? #t (field d "connected")))
+                                  (vector->items (field bluetooth "devices"))))
+               (powered? (any (lambda (a) (eq? #t (field a "powered")))
+                              (vector->items (field bluetooth "adapters")))))
+           (cons (list "status:bluetooth" "bluetooth"
+                       (cond ((not powered?) "bluetooth_disabled")
+                             ((pair? connected) "bluetooth_connected")
+                             (else "bluetooth"))
+                       #f #f)
+                 (map (lambda (index device)
+                        (list (format #f "status:device-~a" index) "bluetooth"
+                              (bluetooth-device-icon (or (field device "icon") "")) #t #f))
+                      (iota (min 3 (length connected))) (take connected (min 3 (length connected))))))
+         '())
+     (if (eq? #t (field syncthing "available"))
+         (let* ((folders (vector->items (field syncthing "folders")))
+                (failed? (or (string? (field syncthing "error"))
+                             (any (lambda (d) (equal? "Error" (field d "state"))) folders))))
+           (list (list "status:syncthing" "syncthing"
+                       (cond (failed? "sync_problem")
+                             ((any (lambda (d) (eq? #t (field d "paused"))) folders) "sync_disabled")
+                             (else "sync"))
+                       #f failed?)))
+         '())
+     (if power (match (battery-glyph power)
+                 ((icon filled? alert?) (list (list "status:power" "dashboard" icon filled? alert?))))
+         '()))))
 
-(define (tray-label state)
-  (if state (format #f "Tray ~a" (vector-length (or (field state "items") #()))) "Tray ?"))
-
-(define (tasks-label state now-ms)
-  (let ((pomodoro (field state "pomodoro")))
-    (cond ((not state) "Tasks ?")
-          ((and (eq? #t (field pomodoro "enabled"))
-                (or (eq? #t (field pomodoro "clocked-in")) (eq? #t (field pomodoro "on-break"))))
-           (duration-text (tasks-remaining-seconds state now-ms)))
-          (else "Tasks"))))
-
-;; (KIND PANEL SERVICE LABEL-PROCEDURE): the controls top to bottom. PANEL is
-;; the name `hearth panel` opens; SERVICE selects the state LABEL-PROCEDURE reads.
-(define control-specs
-  `((apps "apps" #f ,(lambda _ "Apps"))
-    (windows "windows" #f ,(lambda _ "Win"))
-    (network "network" "network" ,(lambda (s now) (network-label s)))
-    (audio "audio" "audio" ,(lambda (s now) (audio-label s)))
-    (media "media" #f ,(lambda _ "Media"))
-    (bluetooth "bluetooth" "bluetooth" ,(lambda (s now) (bluetooth-label s)))
-    (notifications "notifications" #f ,(lambda _ "Notif"))
-    (tray "tray" "tray" ,(lambda (s now) (tray-label s)))
-    (display "display" #f ,(lambda _ "Screen"))
-    (capture "capture" #f ,(lambda _ "Capture"))
-    (battery "dashboard" "upower" ,(lambda (s now) (battery-label s)))
-    (tasks "dashboard" "burl-tasks" ,tasks-label)))
-
-(define (control-panel kind)
-  (let ((spec (assq kind control-specs))) (and spec (cadr spec))))
+;; The panel a click on KEY opens, or #f.
+(define (key-panel key)
+  (assoc-ref '(("bar-owl" . "apps") ("focus" . "dashboard")
+               ("status:sink" . "audio") ("status:source" . "audio") ("status:network" . "network")
+               ("status:bluetooth" . "bluetooth") ("status:device-0" . "bluetooth")
+               ("status:device-1" . "bluetooth") ("status:device-2" . "bluetooth")
+               ("status:syncthing" . "syncthing") ("status:power" . "dashboard"))
+             key))
 
 ;;; Workspaces
 
 (define (digits? text) (and (positive? (string-length text)) (string-every char-numeric? text)))
 
 ;; Slot ids top to bottom: 1..SHOWN, then every active, special or foreign
-;; workspace outside that range, ascending.
+;; workspace outside that range, ordinary ones first.
 (define (workspace-ids hypr monitor-name shown)
   (let* ((monitors (vector->items (field hypr "monitors")))
          (workspaces (vector->items (field hypr "workspaces")))
@@ -196,94 +245,149 @@
                                                       (field m "special_workspace"))))
                              monitors))
          (outside? (lambda (id) (or (< id 1) (> id shown))))
-         (extra (append (filter outside? active)
-                        (filter-map (lambda (w)
-                                      (let ((id (field w "id")))
-                                        (and (outside? id)
-                                             (or (equal? monitor-name (field w "monitor"))
-                                                 (not (digits? (or (field w "name") ""))))
-                                             id)))
-                                    workspaces))))
-    (append (iota shown 1) (sort (delete-duplicates extra) <))))
+         (extra (delete-duplicates
+                 (append (filter outside? active)
+                         (filter-map (lambda (w)
+                                       (let ((id (field w "id")))
+                                         (and (outside? id)
+                                              (or (equal? monitor-name (field w "monitor"))
+                                                  (not (digits? (or (field w "name") ""))))
+                                              id)))
+                                     workspaces)))))
+    (call-with-values (lambda () (partition positive? (sort extra <)))
+      (lambda (ordinary special) (append (iota shown 1) ordinary special)))))
 
 (define (find-workspace hypr id)
   (find (lambda (w) (equal? id (field w "id"))) (vector->items (field hypr "workspaces"))))
 
-(define (slot-extent hypr id)
-  (let ((w (find-workspace hypr id)))
-    (+ (if (< id 0) 40 60) (if (and w (positive? (or (field w "windows") 0))) 25 12))))
+(define (occupied? workspace) (and workspace (positive? (or (field workspace "windows") 0))))
 
-(define (slot-nodes hypr monitor id x y slot-scale active-ids)
-  (let* ((s slot-scale)
-         (workspace (find-workspace hypr id))
+;; WORKSPACE-NAME -> class of its most recently focused window, from `clients`.
+(define (workspace-classes clients)
+  (define (rank client) (let ((r (field client "focusHistoryID"))) (if (and (integer? r) (>= r 0)) r 1000000)))
+  (fold (lambda (client result)
+          (let ((name (field (field client "workspace") "name")) (class (field client "class")))
+            (if (and (string? name) (string? class) (not (string-null? class)) (not (assoc name result)))
+                (acons name class result)
+                result)))
+        '()
+        (sort (vector->items clients) (lambda (a b) (< (rank a) (rank b))))))
+
+(define card-width 40)
+(define card-height 60)
+(define socket-size 22)
+(define slot-gap 12)
+
+(define (slot-card-height id) (if (< id 0) card-width card-height))
+(define (slot-extent hypr id)
+  (+ (slot-card-height id) (if (occupied? (find-workspace hypr id)) 13 0)))
+
+;; Offsets of IDS from the top of the column, and its total height. The special
+;; workspaces stand off from the ordinary ones.
+(define (slot-offsets hypr ids)
+  (let loop ((ids ids) (y 0) (previous 1) (result '()))
+    (if (null? ids)
+        (values (reverse result) (max 0 (- y slot-gap)))
+        (let* ((id (car ids)) (y (if (and (< id 0) (> previous 0)) (+ y 8) y)))
+          (loop (cdr ids) (+ y (slot-extent hypr id) slot-gap) id (cons y result))))))
+
+(define (slot-nodes hypr monitor id classes icons x y s)
+  (let* ((workspace (find-workspace hypr id))
          (monitors (vector->items (field hypr "monitors")))
          (me (find (lambda (m) (equal? monitor (field m "name"))) monitors))
          (holds? (lambda (m) (or (equal? id (field m "active_workspace"))
                                  (equal? id (field m "special_workspace")))))
          (active? (holds? me))
-         (other? (any (lambda (m) (and (not (equal? monitor (field m "name"))) (holds? m))) monitors))
-         (occupied (cond (workspace (positive? (or (field workspace "windows") 0)))
-                         ((not (memv id active-ids)) #f)
-                         (else 'unknown)))
-         (name (if workspace (field workspace "name") (number->string id)))
-         (card-w (* 40 s)) (card-h (* (if (< id 0) 40 60) s))
+         (other (list-index (lambda (m) (and (not (equal? monitor (field m "name"))) (holds? m))) monitors))
+         (name (or (field workspace "name") (number->string id)))
+         (card-w (* card-width s)) (card-h (* (slot-card-height id) s))
          (key (lambda (part) (format #f "ws:~a:~a" id part))))
-    (values
-     (append
-      (if (>= id 0)
-          (let* ((sc (* s (if active? 1 0.94)))
-                 (bx (+ x (/ (- card-w (* 40 sc)) 2))) (by (+ y (/ (- card-h (* 60 sc)) 2)))
-                 (cw (quotient (car deck-size) deck-columns)) (ch (quotient (cdr deck-size) deck-rows))
-                 (index (modulo (- id 1) 10))
-                 (tag-w (max (* 11 sc) 12)) (tag-h (max (* 12 sc) 12))
-                 (tag-x (- (+ bx (* 40 sc)) tag-w)) (tag-y (- (+ by (* 60 sc)) tag-h)))
-            (append
-             (list (asset-node (key "cradle") (if active? "BranchCradle-selected.png" "BranchCradle-idle.png")
-                               (- x (* 8 s)) (- y (* 3 s)) (* 56 s) (* 72 s))
-                   (rect-node (key "backing") bx by (* 40 sc) (* 60 sc) deck-backing)
-                   (asset-node (key "deck") "deck.png" bx by (* 40 sc) (* 60 sc)
-                               #:source (vector (* (remainder index deck-columns) cw)
-                                                (* (quotient index deck-columns) ch) cw ch))
-                   (asset-node (key "mount") (if active? "BranchMount-selected.png" "BranchMount-idle.png")
-                               (- bx (* 5 sc)) (- by (* 5 sc)) (* 50 sc) (* 70 sc)))
-             (if other?
-                 (list (rect-node (key "other") (+ bx (* 36 sc)) (+ by (* 18 sc)) (* 2 sc) (* 24 sc)
-                                  (srgb 217 195 145)))
-                 '())
-             (list (rect-node (key "tag") tag-x tag-y tag-w tag-h tag-fill)
-                   (text-node (key "number") (number->string id) tag-x tag-y
-                              (max (* 18 sc) 16) (max (* 15 sc) 13) (max (* 10 sc) 9)
-                              (if active? (srgb 255 240 190) (srgb 232 200 125))))
-             (if (and active? (eq? #t (field me "focused")))
-                 (list (asset-node (key "eye") "focused-eye.png"
-                                   (+ x (* 5 s)) (- y (* 7 s)) (* 30 s) (* 19 s)))
-                 '())))
-          (list (asset-node (key "socket") "socket.png" (+ x (* 5.6 s)) (+ y (* 5.6 s)) (* 28.8 s) (* 28.8 s))
-                (asset-node (key "seal") (if active? "special-seal-active.png" "special-seal-idle.png")
-                            x y card-w card-h)
-                (text-node (key "letter")
-                           (let ((bare (string-trim (if (string-prefix? "special:" name)
-                                                        (substring name 8) name))))
-                             (if (string-null? bare) "?" (string-upcase (substring bare 0 1))))
-                           (+ x (* 12 s)) (+ y (* 8 s)) (* 24 s) (* 28 s) (max (* 20 s) 14) ink)))
-      (if (eq? #t occupied)
-          (list (asset-node (key "occupied") "socket.png" (+ x (* 9 s)) (- (+ y card-h) (* 9.9 s))
-                            (max (* 22 s) 14) (max (* 22 s) 14))
-                (text-node (key "count") (number->string (or (field workspace "windows") 0))
-                           (+ x (* 16 s)) (- (+ y card-h) (* 5 s)) (max (* 18 s) 14) (max (* 16 s) 13)
-                           (max (* 10 s) 8) ink))
-          '())
-      (list (rect-node (key "hit") x y card-w card-h clear '(input . #t))))
-     occupied card-h)))
+    (append
+     (if (>= id 0)
+         (let* ((sc (* s (if active? 1 0.94)))
+                (bx (+ x (/ (- card-w (* 40 sc)) 2) (* -2 s))) (by (+ y (/ (- card-h (* 60 sc)) 2)))
+                (cw (quotient (car deck-size) deck-columns)) (ch (quotient (cdr deck-size) deck-rows))
+                (index (modulo (- id 1) 10))
+                (label (number->string id))
+                (tag-w (* sc (max 11 (+ 4 (* 7 (string-length label)))))) (tag-h (* 12 sc))
+                (tag-x (- (+ bx (* 36 sc)) tag-w)) (tag-y (- (+ by (* 56 sc)) tag-h)))
+           (append
+            (list (asset-node (key "cradle") (if active? "BranchCradle-selected.png" "BranchCradle-idle.png")
+                              (- x (* 8 s)) (- y (* 3 s)) (* 56 s) (* 72 s))
+                  (rect-node (key "backing") bx by (* 40 sc) (* 60 sc) card-backing)
+                  (asset-node (key "deck") "deck.png" bx by (* 40 sc) (* 60 sc)
+                              #:source (vector (* (remainder index deck-columns) cw)
+                                               (* (quotient index deck-columns) ch) cw ch)))
+            (if other
+                (list (rect-node (key "other-shade") (+ bx (* 36 sc)) (+ by (* 18 sc)) (* 3 sc) (* 24 sc)
+                                 (srgb 47 33 23 0.55))
+                      (rect-node (key "other") (+ bx (* 37 sc)) (+ by (* 19 sc)) (max 1 sc) (* 22 sc)
+                                 (list-ref monitor-accents (modulo other (length monitor-accents)))))
+                '())
+            (list (asset-node (key "mount") (if active? "BranchMount-selected.png" "BranchMount-idle.png")
+                              (- bx (* 5 sc)) (- by (* 5 sc)) (* 50 sc) (* 70 sc))
+                  (rect-node (key "tag") tag-x tag-y tag-w tag-h
+                             (if active? (srgb 33 23 40 0.87) (srgb 21 18 28 0.87))))
+            (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 sc)
+                          (if active? (srgb 255 240 190) (srgb 232 200 125))
+                          #:family "DejaVu Sans" #:weight 700)
+            (if (and active? (eq? #t (field me "focused")))
+                (list (asset-node (key "eye") "focused-eye.png"
+                                  (+ x (* 5 s)) (- y (* 7 s)) (* 30 s) (* 19 s)))
+                '())))
+         (let* ((bare (if (string-prefix? "special:" name) (substring name 8) name))
+                (icon (special-workspace-icon bare))
+                (cx (+ x (/ card-w 2))) (cy (+ y (/ card-h 2))))
+           (append
+            (list (asset-node (key "socket") "socket.png" (+ x (* 5.6 s)) (+ y (* 5.6 s)) (* 28.8 s) (* 28.8 s))
+                  (asset-node (key "seal") (if active? "special-seal-active.png" "special-seal-idle.png")
+                              x y card-w card-h))
+            (if icon
+                (icon-nodes (key "letter") icon cx cy (* 20 s) parchment #:filled? #t)
+                (centred-text (key "letter")
+                              (if (string-null? bare) "?" (string-upcase (substring bare 0 1)))
+                              cx cy (* 20 s) parchment)))))
+     (if (occupied? workspace)
+         (let* ((sx (+ x (* 9 s))) (sy (+ y card-h (* -0.45 socket-size s)))
+                (icon (assoc-ref icons (or (assoc-ref classes name) ""))))
+           (append
+            (list (asset-node (key "occupied") "bar-atlas.png" (- sx (* 6 s)) (- sy (* 6 s)) (* 34 s) (* 34 s)
+                              #:source (vector 280 0 68 68)))
+            (if (pair? icon)
+                (list `((key . ,(key "app")) (kind . "image")
+                        (bounds . ,(box (+ sx (* 3.5 s)) (+ sy (* 3.5 s)) (* 15 s) (* 15 s)))
+                        (image . ,icon)))
+                (centred-text (key "count") (number->string (field workspace "windows"))
+                              (+ sx (* 11 s)) (+ sy (* 11 s)) (* 10 s) parchment))))
+         '())
+     (list (rect-node (key "hit") x y card-w (* s (slot-extent hypr id)) clear '(input . #t))))))
 
-;;; Live status
+(define (workspace-column hypr monitor classes icons cx top room width)
+  (let ((ids (workspace-ids hypr monitor shown-workspaces)))
+    (call-with-values (lambda () (slot-offsets hypr ids))
+      (lambda (offsets content)
+        ;; The first card's eye and the last seal's mount overhang the column.
+        (let* ((head 10) (tail 8)
+               (scale (max 0.65 (min 1 (/ (- room head tail) (max 1 content)))))
+               (parent (lambda (node) (if (assq 'parent node) node (acons 'parent "workspaces" node)))))
+          (append
+           (list `((key . "workspace-view") (kind . "group") (bounds . ,(box 0 (- top head) width room))
+                   (layout . ((overflow . "scroll") (height . ,(f room)))))
+                 `((key . "workspaces") (kind . "group") (parent . "workspace-view")
+                   (layout . ((width . ,(f width)) (height . ,(f (+ head tail (* scale content)))) (shrink . 0)))))
+           (map parent
+                (append-map (lambda (id offset)
+                              (slot-nodes hypr monitor id classes icons (- cx (* 20 scale))
+                                          (+ head (* scale offset)) scale))
+                            ids offsets))))))))
 
-(define (active-window-nodes active width y)
-  (if active
-      (values (list (text-node "bar-window" (compact (car active) 48) 2 y (- width 4) 13 8 ink
-                               #:overflow "ellipsis"))
-              (+ y 14))
-      (values (list (text-node "bar-window" "Window ?" 2 y (- width 4) 13 8 ink-dim)) (+ y 14))))
+;;; Lower stack, measured from the bottom edge
+
+(define status-step 30)
+(define status-bottom 80.5)
+(define clock-height 178)
+(define focus-height 76)
+(define tray-step 36.4)
 
 (define (tray-icon item)
   (let ((icon (or (field item "icon") (field item "attention_icon"))))
@@ -293,110 +397,107 @@
                 (vector? rgba) (= (vector-length rgba) (* 4 w h))
                 icon)))))
 
-(define (tray-nodes tray width y)
-  (if (not tray)
-      '()
-      (let* ((items (vector->items (field tray "items")))
-             (limit (min 8 (max 0 (inexact->exact (floor (/ (- width 4) 16))))))
-             (shown (take items (min limit (length items)))))
-        (append-map
-         (lambda (index item)
-           (let ((icon (tray-icon item)) (x (+ 2 (* index 16))))
-             (if icon
-                 (list `((key . ,(format #f "tray:~a" index)) (kind . "image")
-                         (bounds . ,(box x y 14 14)) (input . #t)
-                         (image . ((width . ,(field icon "width")) (height . ,(field icon "height"))
-                                   (rgba . ,(field icon "rgba"))))))
-                 '())))
-         (iota (length shown)) shown))))
+;; (INDEX . ICON) for each drawable tray item, INDEX its place in the inventory.
+(define (tray-entries tray)
+  (let* ((items (vector->items (field tray "items")))
+         (entries (filter-map (lambda (index item)
+                                (let ((icon (tray-icon item))) (and icon (cons index icon))))
+                              (iota (length items)) items)))
+    (take entries (min 6 (length entries)))))
 
-;;; Controls
+(define (status-nodes icons cx first-y)
+  (append-map
+   (lambda (index entry)
+     (match entry
+       ((key _ icon filled? alert?)
+        (let ((y (+ first-y (* index status-step))))
+          (cons (hit-node key (- cx 20) (- y 15) 40 status-step)
+                (icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
+                            #:filled? filled?))))))
+   (iota (length icons)) icons))
 
-(define (control-nodes services now-ms clock width height)
-  (append
-   (append-map
-    (lambda (index spec)
-      (let* ((kind (car spec)) (service (caddr spec))
-             (state (and service (let ((e (assoc-ref services service)))
-                                   (bar-envelope-state e now-ms))))
-             (label ((cadddr spec) state now-ms))
-             (y (+ (- height control-area-height) (* index 22)))
-             (key (format #f "ctl:~a" kind)))
-        (list (rect-node key 2 y (- width 4) 20 control-fill
-                         '(input . #t)
-                         `(states . ((hover . ((color . ,control-hover))))))
-              (rect-node (string-append key ":rule") 2 y (- width 4) 1 control-rule)
-              (text-node (string-append key ":label") label 4 (+ y 2) (- width 8) 19 11 ink
-                         #:overflow "ellipsis"))))
-    (iota (length control-specs)) control-specs)
-   (let ((y (- height 48)))
-     (list (rect-node "bar-clock" 2 y (- width 4) 30 control-fill)
-           (text-node "bar-date" (car clock) 2 y (- width 4) 14 10 ink-dim)
-           (text-node "bar-time" (cdr clock) 2 (+ y 14) (- width 4) 15 10 ink)))))
+(define (clock-nodes clock cx top)
+  (match clock
+    ((weekday day hour minute meridiem)
+     (append
+      (list (sprite-node "clock" 88 0 40 clock-height (- cx 20) top))
+      (icon-nodes "clock:icon" "calendar_month" cx (+ top 16.5) 20 clock-ink)
+      (centred-text "clock:weekday" weekday cx (+ top 41.5) 16 clock-ink)
+      (centred-text "clock:day" day cx (+ top 67) 20 clock-ink)
+      (list (rect-node "clock:rule" (- cx 18) (+ top 87) 36 1 outline))
+      (centred-text "clock:hour" hour cx (+ top 106.5) 19 clock-ink)
+      (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink)
+      (centred-text "clock:meridiem" meridiem cx (+ top 163) 16 clock-ink)))))
+
+(define (tray-nodes entries cx first-y)
+  (append-map
+   (lambda (place entry)
+     (let ((y (+ first-y (* place tray-step))) (key (format #f "tray:~a" (car entry))))
+       (list (sprite-node (string-append key ":socket") 180 0 44 44 (- cx 22) (- y 22))
+             `((key . ,(string-append key ":icon")) (kind . "image") (bounds . ,(box (- cx 10) (- y 10) 20 20))
+               (image . ,(image-value (cdr entry))))
+             (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t)))))
+   (iota (length entries)) entries))
+
+(define (focus-nodes state now-ms cx top)
+  (let* ((pomodoro (field state "pomodoro"))
+         (enabled? (eq? #t (field pomodoro "enabled")))
+         (break? (eq? #t (field pomodoro "on-break")))
+         (ink (if break? break-ink brass)) (row (if break? 80 0))
+         (total (or (field pomodoro "total-seconds") 0))
+         (remaining (if state (tasks-remaining-seconds state now-ms) 0))
+         (left (if (and enabled? (positive? total)) (min 1 (/ remaining total)) 0))
+         (frame (inexact->exact (round (* 24 left)))))
+    (append
+     (list (sprite-node "focus:pill" 0 row 40 focus-height (- cx 20) top)
+           (sprite-node "focus" 44 row 40 focus-height (- cx 20) top #:extra hover-reveal))
+     (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 12) 8.5 ink #:family "DejaVu Sans")
+     (list (sprite-node "focus:ring" (* 32 frame) (if break? 224 190) 28 28 (- cx 14) (+ top 21)))
+     (icon-nodes "focus:icon" "schedule" cx (+ top 35) 20 ivory)
+     (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
+                   cx (+ top 60) 10 ivory #:family "DejaVu Sans"))))
 
 ;;; Scene
 
-(define (backdrop-nodes width height)
-  (list (rect-node "bar-bg" 0 0 width height backdrop)
-        (asset-node "bar-trunk" "trunk-60x1440.png" 0 0 width height)))
-
 (define (unavailable-nodes width message)
-  (list (text-node "bar-unavailable" "Unavailable" 2 18 (- width 4) 24 8 (srgb 235 195 130)
+  (list (text-node "bar-unavailable" "Unavailable" 2 116 (- width 4) 24 8 (srgb 235 195 130)
                    #:overflow "wrap")
-        (text-node "bar-message" message 4 44 (- width 8) 96 9 (srgb 226 214 191) #:overflow "wrap")))
+        (text-node "bar-message" message 4 142 (- width 8) 96 9 (srgb 226 214 191) #:overflow "wrap")))
 
 ;; The node vector for one output. SERVICES maps a hub service name to its
-;; latest envelope body; ACTIVE is (TITLE . CLASS) or #f; CLOCK is (DATE . TIME).
-(define* (bar-nodes #:key monitor width height services active clock now-ms)
-  (let* ((hypr (bar-envelope-state (assoc-ref services "hyprland") now-ms))
-         (width (f width)) (height (f height))
+;; latest body, CLASSES a workspace name to a window class, ICONS a window class
+;; to its image; CLOCK is a `clock-text` list.
+(define* (bar-nodes #:key monitor width height services (classes '()) (icons '()) clock now-ms (edge "left"))
+  (let* ((state (lambda (name) (bar-envelope-state (assoc-ref services name) now-ms)))
+         (hypr (state "hyprland"))
+         (cx (+ (/ width 2) (if (equal? edge "right") -2 2)))
+         (status (status-icons services now-ms))
+         (status-y (- height status-bottom (* status-step (max 0 (- (length status) 1)))))
+         (clock-top (- status-y 53.5 clock-height))
+         (tray (tray-entries (state "tray")))
+         (tray-y (- clock-top 35 (* tray-step (max 0 (- (length tray) 1)))))
+         (focus-top (if (null? tray) (- clock-top 24 focus-height) (- tray-y 30 focus-height)))
+         (top 123.5)
          (problem
           (cond ((not hypr) "Awaiting compositor state")
                 ((not (find (lambda (m) (equal? monitor (field m "name")))
                             (vector->items (field hypr "monitors"))))
                  "Selected monitor is not present; workspace state is unavailable")
-                ((not (and (<= 60 width 512) (>= height 240))) "Invalid workspace bar dimensions")
-                (else #f)))
-         (ids (and (not problem) (workspace-ids hypr monitor shown-workspaces)))
-         (start-y 125.0)
-         (controls-top (- height control-area-height))
-         (required (and ids (fold + 0 (map (lambda (id) (slot-extent hypr id)) ids))))
-         (slot-scale (and ids (min 1 (/ (- controls-top start-y) (max required 1)))))
-         (problem (or problem
-                      (and (< slot-scale 0.35) "Workspace bar is too short to show every workspace")))
-         (head (append (backdrop-nodes width height)
-                       (if problem
-                           (unavailable-nodes width problem)
-                           (list (asset-node "bar-companions" "companions.png"
-                                             (- (/ width 2) 15.3) 30 34.6 53.04
-                                             #:source (vector 0 140 313 480))))))
-         (active-ids (if problem '()
-                         (append-map (lambda (m) (filter integer? (list (field m "active_workspace")
-                                                                       (field m "special_workspace"))))
-                                     (vector->items (field hypr "monitors"))))))
-    (call-with-values (lambda () (active-window-nodes active width window-title-y))
-      (lambda (window-nodes status-y)
-        (list->vector
-         (append
-          head
-          (if problem
-              '()
-              (let loop ((ids ids) (y start-y) (acc '()))
-                (if (null? ids)
-                    (reverse-append acc)
-                    (call-with-values
-                        (lambda ()
-                          (slot-nodes hypr monitor (car ids) (- (/ width 2) (* 20 slot-scale)) y
-                                      slot-scale active-ids))
-                      (lambda (nodes occupied card-h)
-                        (loop (cdr ids)
-                              (+ y card-h (* slot-scale (if (eq? #t occupied) 25 12)))
-                              (cons nodes acc)))))))
-          window-nodes
-          (tray-nodes (bar-envelope-state (assoc-ref services "tray") now-ms) width status-y)
-          (control-nodes services now-ms clock width height)))))))
-
-(define (reverse-append lists) (append-map identity (reverse lists)))
+                (else #f))))
+    (list->vector
+     (append
+      (list (rect-node "bar-bg" 0 0 width height backdrop)
+            (asset-node "bar-trunk" "trunk-60x1440.png" 0 0 width height)
+            (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
+                        #:source (vector 0 140 313 480)
+                        #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))
+      (if problem
+          (unavailable-nodes width problem)
+          (workspace-column hypr monitor classes icons cx top (max 80 (- focus-top top 2)) width))
+      (focus-nodes (state "burl-tasks") now-ms cx focus-top)
+      (tray-nodes tray cx tray-y)
+      (clock-nodes clock cx clock-top)
+      (status-nodes status cx status-y)))))
 
 ;;; Runtime
 
@@ -406,7 +507,7 @@
 (define (log-line fmt . args)
   (apply format (current-error-port) (string-append "bar: " fmt "\n") args))
 
-(define subscribed-services '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "burl-tasks"))
+(define subscribed-services '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "syncthing" "burl-tasks"))
 
 (define (registered-panels root)
   (let ((path (string-append root "/panels.json")))
@@ -428,6 +529,47 @@
                                (filter (lambda (entry) (not (string-prefix? "HEARTH_PANEL_ANCHOR=" entry)))
                                        (environ)))
          #:input (open-input-file "/dev/null")))
+
+;; Looks window classes up one at a time in the background. REQUEST! queues a
+;; class, POLL! returns (CLASS . IMAGE-or-none) once a lookup has finished.
+(define (make-class-icons bin)
+  (let ((queue '()) (job #f))
+    (define (start! class)
+      (match (pipe)
+        ((input . output)
+         (set! job (list class input
+                         (spawn (string-append bin "/hearth-desktop")
+                                (list "hearth-desktop" "--class-icon" class)
+                                #:input (open-input-file "/dev/null") #:output output)
+                         (+ (panel-monotonic-ms) class-icon-timeout-ms)))
+         (close-port output))))
+    (define (finish! read?)
+      (match job
+        ((class input _ _)
+         (set! job #f)
+         (let ((image (and read? (field (false-if-exception (json->scm input)) "icon"))))
+           (close-port input)
+           (cons class (if (pair? image) (image-value image) 'none))))))
+    (values
+     (lambda (class) (set! queue (append queue (list class))))
+     (lambda ()
+       (cond
+        (job (match job
+               ((_ _ pid deadline)
+                ;; The reply fits the pipe's buffer, so an exited child never
+                ;; leaves a read to block on.
+                (cond ((not (zero? (car (waitpid pid WNOHANG)))) (finish! #t))
+                      ((> (panel-monotonic-ms) deadline)
+                       (kill pid SIGKILL) (waitpid pid) (finish! #f))
+                      (else #f)))))
+        ((pair? queue)
+         (let ((class (car queue)))
+           (set! queue (cdr queue))
+           (catch #t (lambda () (start! class) #f)
+             (lambda (key . args)
+               (log-line "cannot look up the icon of ~a: ~a" class key)
+               (cons class 'none)))))
+        (else #f))))))
 
 (define (monitor-record name)
   (let ((monitors (hypr-monitors)))
@@ -462,13 +604,34 @@
          (services (map (lambda (name) (cons name #f)) subscribed-services))
          (known (registered-panels root))
          (children '())
-         (active #f) (active-polled-at 0) (clock (cons "" "")) (second #f)
+         (classes '()) (icons '()) (windows-polled-at 0) (clock (clock-text (current-time))) (second #f)
+         (drawn #())
          (width thickness) (height 1080) (connection #f) (dirty? #t) (pinged-at 0)
          (retry-at 0) (viewport? #f))
+    (define-values (request-icon! poll-icons!) (make-class-icons bin))
     (define (now) (panel-monotonic-ms))
     (define (scene)
-      (bar-nodes #:monitor monitor #:width width #:height height #:services services
-                 #:active active #:clock clock #:now-ms (panel-wall-ms)))
+      (set! drawn (bar-nodes #:monitor monitor #:width width #:height height #:services services
+                             #:classes classes #:icons icons #:clock clock #:edge edge
+                             #:now-ms (panel-wall-ms)))
+      drawn)
+    (define (drawn-bounds key)
+      (let ((node (find (lambda (n) (equal? key (assq-ref n 'key))) (vector->list drawn))))
+        (and node (assq-ref node 'bounds))))
+    (define (anchor-for key)
+      (let ((bounds (drawn-bounds key)))
+        (and bounds (control-anchor monitor edge width (vector-ref bounds 1) (vector-ref bounds 3)))))
+    (define (update-windows!)
+      (let ((clients (hypr-json "clients")))
+        (when (vector? clients)
+          (let ((next (workspace-classes clients)))
+            (unless (equal? next classes)
+              (set! classes next) (set! dirty? #t)
+              (for-each (lambda (class)
+                          (when (and (not (assoc class icons)) (< (length icons) max-class-icons))
+                            (set! icons (acons class 'pending icons))
+                            (request-icon! class)))
+                        (delete-duplicates (map cdr next))))))))
     (define (set-service! name envelope)
       (unless (equal? envelope (assoc-ref services name))
         (set! services (assoc-set! services name envelope))
@@ -486,13 +649,6 @@
             (else (catch #t
                     (lambda () (set! children (cons (spawn-panel! bin root name anchor env) children)))
                     (lambda (key . args) (log-line "cannot launch ~a: ~a ~s" name key args))))))
-    (define (control-bounds kind)
-      (let* ((index (list-index (lambda (s) (eq? kind (car s))) control-specs)))
-        (and index (cons (+ (- height control-area-height) (* index 22)) 20))))
-    (define (activate-control! kind)
-      (let ((bounds (control-bounds kind)) (panel (control-panel kind)))
-        (when (and bounds panel)
-          (launch! panel (control-anchor monitor edge width (car bounds) (cdr bounds)) '()))))
     (define (activate-workspace! id)
       (let* ((hypr (bar-envelope-state (assoc-ref services "hyprland") (panel-wall-ms)))
              (workspace (and hypr (find-workspace hypr id)))
@@ -502,32 +658,72 @@
         (when hypr
           (unless (hypr-dispatch! (hypr-workspace-commands monitor id special))
             (log-line "compositor refused workspace ~a" id)))))
-    (define (activate-tray! index)
+    (define (step-workspace! direction)
+      (let* ((hypr (bar-envelope-state (assoc-ref services "hyprland") (panel-wall-ms)))
+             (me (find (lambda (m) (equal? monitor (field m "name")))
+                       (vector->items (field hypr "monitors"))))
+             (active (field me "active_workspace"))
+             (next (and (integer? active) (max 1 (min shown-workspaces (+ active direction))))))
+        (when (and next (not (= next active))) (activate-workspace! next))))
+    (define (step-volume! target direction)
+      (set! children (reap-children! children))
+      (when (< (length children) max-panel-children)
+        (set! children
+              (cons (spawn "wpctl" (list "wpctl" "set-volume" "-l" "1.0" target
+                                         (if (positive? direction) "5%-" "5%+"))
+                           #:search-path? #t)
+                    children))))
+    (define (tray-item index)
       (let* ((tray (bar-envelope-state (assoc-ref services "tray") (panel-wall-ms)))
-             (items (and tray (vector->items (field tray "items"))))
-             (item (and items (< index (length items)) (list-ref items index)))
-             (record (monitor-record monitor))
-             (size (and record (monitor-logical-size record)))
-             (bar-x (if (and size (equal? edge "right")) (- (car size) width) 0))
-             (origin (list (or (and record (assoc-ref record "x")) 0)
-                           (or (and record (assoc-ref record "y")) 0))))
-        (when item
-          (let ((x (+ (inexact->exact (round (+ (car origin) bar-x))) 2 (* 16 index) 7))
-                (y (+ (inexact->exact (round (cadr origin))) tray-row-y 7)))
-            (if (and (eq? #t (field item "item_is_menu")) (field item "menu"))
-                (launch! "tray" #f (list (format #f "HEARTH_TRAY_MENU=~a\n~a"
-                                                 (field item "service") (field item "path"))))
+             (items (vector->items (field tray "items"))))
+        (values tray (and index (< index (length items)) (list-ref items index)))))
+    (define (open-tray-menu! key item)
+      (when (field item "menu")
+        (launch! "tray" (anchor-for key)
+                 (list (format #f "HEARTH_TRAY_MENU=~a\n~a" (field item "service") (field item "path"))))))
+    (define (activate-tray! key index)
+      (call-with-values (lambda () (tray-item index))
+        (lambda (tray item)
+          (cond
+           ((not item) #f)
+           ((and (eq? #t (field item "item_is_menu")) (field item "menu")) (open-tray-menu! key item))
+           (else
+            (let* ((record (monitor-record monitor))
+                   (size (and record (monitor-logical-size record)))
+                   (bar-x (if (and size (equal? edge "right")) (- (car size) width) 0))
+                   (bounds (drawn-bounds key))
+                   (at (lambda (origin offset extent)
+                         (inexact->exact (round (+ (or (and record (assoc-ref record origin)) 0)
+                                                   offset (/ extent 2)))))))
+              (when bounds
                 (hub-client-action!
                  hub "tray"
                  `((session . ,(field tray "session")) (service . ,(field item "service"))
                    (owner . ,(field item "owner")) (path . ,(field item "path"))
-                   (action . ((action . "activate") (x . ,x) (y . ,y))))))))))
+                   (action . ((action . "activate")
+                              (x . ,(at "x" (+ bar-x (vector-ref bounds 0)) (vector-ref bounds 2)))
+                              (y . ,(at "y" (vector-ref bounds 1) (vector-ref bounds 3))))))))))))))
     (define (activate! key)
       (match (string-split key #\:)
-        (("ctl" kind) (activate-control! (string->symbol kind)))
         (("ws" id "hit") (activate-workspace! (string->number id)))
-        (("tray" index) (activate-tray! (string->number index)))
+        (("tray" index) (activate-tray! key (string->number index)))
+        (_ (let ((panel (key-panel key))) (when panel (launch! panel (anchor-for key) '()))))))
+    (define (open-context! key)
+      (match (string-split key #\:)
+        (("tray" index)
+         (call-with-values (lambda () (tray-item (string->number index)))
+           (lambda (_ item) (when item (open-tray-menu! key item)))))
         (_ #f)))
+    ;; Touchpads report fractions of a wheel step; whole steps act.
+    (define scrolled 0)
+    (define (scroll! key steps)
+      (set! scrolled (+ scrolled steps))
+      (when (>= (abs scrolled) 1)
+        (let ((direction (if (positive? scrolled) 1 -1)))
+          (set! scrolled 0)
+          (cond ((string-prefix? "ws:" key) (step-workspace! direction))
+                ((equal? key "status:sink") (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
+                ((equal? key "status:source") (step-volume! "@DEFAULT_AUDIO_SOURCE@" direction))))))
     (define (handle-ui-message! message)
       (when (getenv "BURL_BAR_TRACE")
         (log-line "ui ~a ~a" (field message "type") (or (field message "status") (field message "connected") "")))
@@ -543,12 +739,18 @@
             (set! width w) (set! height h) (set! viewport? #t))))
        ((and (equal? (field message "type") "input")
              (equal? (field message "channel") channel)
-             (equal? (field message "event") "activate")
              (equal? (field message "epoch") (ui-epoch connection))
              (equal? (field message "seq") (ui-applied-seq connection))
              (equal? (field message "seq") (ui-seq connection)))
-        (catch #t (lambda () (activate! (field message "key")))
-          (lambda (key . args) (log-line "activation failed: ~a ~s" key args))))))
+        (catch #t
+          (lambda ()
+            (let ((key (field message "key")))
+              (match (field message "event")
+                ("activate" (activate! key))
+                ("context" (open-context! key))
+                ("scroll" (scroll! key (or (field message "steps_y") 0)))
+                (_ #f))))
+          (lambda (key . args) (log-line "input failed: ~a ~s" key args))))))
     (define (disconnect-ui!)
       (when connection (ui-close! connection))
       (set! connection #f) (set! retry-at (+ (now) 500)))
@@ -577,10 +779,11 @@
     (let loop ()
       (for-each handle-hub-event! (hub-client-poll! hub))
       (let ((wall (panel-wall-ms)))
-        (when (>= (- (now) active-polled-at) active-window-interval-ms)
-          (set! active-polled-at (now))
-          (let ((window (hypr-active-window)))
-            (unless (equal? window active) (set! active window) (set! dirty? #t)))
+        (let ((found (poll-icons!)))
+          (when found (set! icons (assoc-set! icons (car found) (cdr found))) (set! dirty? #t)))
+        (when (>= (- (now) windows-polled-at) windows-interval-ms)
+          (set! windows-polled-at (now))
+          (update-windows!)
           ;; The layer renderer sends no viewport, so the output's height is the bar's.
           (let* ((record (and (not viewport?) (monitor-record monitor)))
                  (size (and record (monitor-logical-size record))))
@@ -613,4 +816,6 @@
      (let ((root (canonicalize-path config)))
        (config-load! root)
        (setenv "HEARTH_BIN" bin)
+       (unless (getenv "HEARTH_ICON_THEME")
+         (let ((theme (getenv "QS_ICON_THEME"))) (when theme (setenv "HEARTH_ICON_THEME" theme))))
        (catch 'quit (lambda () (run-bar socket bin root monitor thickness edge)) (lambda _ #f))))))

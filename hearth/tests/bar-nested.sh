@@ -6,7 +6,10 @@ set -eu
 bin=$1 out=$2 script=${3:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
-output=$(hyprctl -j monitors | grep -o '"name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+# The nested window is hidden and never gets a frame to capture; a headless output does.
+output=BAR
+hyprctl output create headless "$output" >/dev/null
+hyprctl eval "hl.monitor({output='$output',mode='${BAR_MODE:-800x1440@60}',position='auto',scale=1})" >/dev/null
 pids=
 trap 'kill $pids 2>/dev/null || true' EXIT
 "$bin/hearth-hub" --config "$root" >"$out/hub.log" 2>&1 &
@@ -20,6 +23,6 @@ else
 fi
 pids="$pids $!"
 sleep "${BAR_SETTLE:-6}"
-grim -o "$output" "$out/screen.png"
+timeout 10 grim -o "$output" "$out/screen.png"
 echo "captured $out/screen.png"
 ${BAR_AFTER:-true}
