@@ -728,7 +728,8 @@
       drawn)
     ;; How much of the output the bar's surface should keep from windows.
     (define (surface-data)
-      `((exclusive_zone . ,(if (bar-hidden? settings services (panel-wall-ms) #f)
+      `((late_gestures . #t)
+        (exclusive_zone . ,(if (bar-hidden? settings services (panel-wall-ms) #f)
                                (burl-setting settings '("border" "thickness") 10)
                                thickness))))
     (define (target-of key)
