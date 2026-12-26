@@ -22,7 +22,13 @@ sleep 6
 
 control="$XDG_RUNTIME_DIR/hearth/panel/control.sock"
 pointer() { python3 -I "$source/tests/support/vptr.py" "$1" "$2" 2080 1440 "$3"; }
-fail() { echo "FAIL: $1"; tail -n 20 "$out/bar.log"; exit 1; }
+# The open popout's own account: focus, pointer, frames and any input it refused.
+status() {
+  python3 -I -c 'import socket,sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1])
+s.sendall(b"{\"command\":\"status\"}\n"); print("popout:", s.makefile().readline().strip())' "$control" 2>&1 | tail -n 1
+}
+fail() { echo "FAIL: $1"; status; hyprctl cursorpos; tail -n 20 "$out/bar.log"; exit 1; }
 active() { hyprctl -j monitors | python3 -I -c 'import json,sys; print(next(m["activeWorkspace"]["id"] for m in json.load(sys.stdin) if m["name"] == "BAR"))'; }
 # The panel of this session: its control socket is an argument of the renderer.
 shown() { pgrep -af "[-]-stage-control $control" >/dev/null; }
