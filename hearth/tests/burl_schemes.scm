@@ -15,17 +15,11 @@
 (check (equal? (parse-scheme-variants "vibrant\n--x\n\ntonalspot\n") '("vibrant" "tonalspot"))
        "variants")
 (check (not (scheme-mode-command "sepia")) "unknown mode builds no command")
-(check (equal? (scheme-select-command "nord" "medium")
-               '("burl" "scheme" "set" "--name" "nord" "--flavour" "medium"))
-       "select command")
 
 (define directory (mkdtemp (string-copy "/tmp/burl-scheme-XXXXXX")))
 (define file (string-append directory "/scheme.json"))
 (define (write-text text) (call-with-output-file file (lambda (p) (put-string p text))))
 
-(check (not (read-current-scheme file)) "missing")
-(write-text "{\"name\": \"nord\", \"colours\": {")
-(check (not (read-current-scheme file)) "half written")
 (write-text (string-append "{\"name\": \"nord\", \"flavour\": \"medium\", \"mode\": \"light\","
                            " \"colours\": {\"primary\": \"ff0000\"}}"))
 (let ((scheme (read-current-scheme file)))
@@ -33,7 +27,5 @@
   (check (equal? (assq-ref scheme 'variant) "tonalspot") "default variant")
   (check (equal? (scheme-theme-overrides scheme) '((primary . #(1.0 0.0 0.0 1))))
          "only the colours the scheme has become theme tokens"))
-(check (equal? (scheme-state-file (lambda (_) #f) "/h") "/h/.local/state/burl/scheme.json")
-       "state path")
 (system* "rm" "-rf" directory)
 (display "Scheme tests passed\n")

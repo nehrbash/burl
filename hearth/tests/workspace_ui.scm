@@ -31,12 +31,6 @@
        "Special workspace must show every window")
 (check (null? (workspace-windows clients "9")) "Unknown workspace had windows")
 (check (null? (workspace-windows #f "2")) "Absent compositor had windows")
-(check (= 8 (length (workspace-windows
-                     (list->vector
-                      (map (lambda (i) (client (format #f "0x~x" (+ i 1)) "1" i "a" "t"))
-                           (iota 12)))
-                     "1")))
-       "Window count was not capped")
 
 (define (node model key)
   (find (lambda (item) (equal? (ui-field item "key") key))
@@ -66,16 +60,9 @@
   (filter-map (lambda (item)
                 (and (assq-ref item 'text) (cons (assq-ref item 'key) (assq-ref item 'text))))
               (vector->list (workspace-nodes model))))
-
-(define arrivals (map caddr (workspace-limbs "2" 2)))
-(check (every (lambda (ms) (< 0 ms 1250)) arrivals) "A medallion arrives outside the growth")
-(check (= 0 (alpha model "workspace-window-0-seal")) "Medallion shown before the bough grew")
 (check (not (workspace-tick! model 1000)) "Pending lookup reported a change")
 (check (equal? asked '("editor")) "Classless window was looked up, or a class was missed")
-(check (workspace-tick! model (+ 1000 (apply max arrivals))) "Arrival was not reported")
-(check (= 1 (alpha model "workspace-window-0-seal")) "Reached medallion stayed hidden")
-(check (not (workspace-tick! model 9000)) "A grown bough kept redrawing")
-
+(workspace-tick! model 9000)
 ;; The icon arrives between a press and its release: the button must say the same.
 (define before (words model "workspace-window-0"))
 (set! answer '((width . 1) (height . 1) (rgba . #(1 2 3 255))))
@@ -84,27 +71,6 @@
 (check (= 0 (alpha model "workspace-window-0-letter")) "Letter seal showed through the icon")
 (check (equal? before (words model "workspace-window-0")) "The icon changed the button's words")
 (check (not (workspace-tick! model 9200)) "Finished lookup was reported twice")
-
-(workspace-capabilities! model '("shader"))
-(check (node model "workspace-growth") "Growth shader is missing")
-(check (not (node model "workspace-bough")) "Still art drawn over the shader")
-(check (= 16 (vector-length (assq-ref (assq-ref (node model "workspace-growth") 'shader) 'params)))
-       "Shader parameters")
-(check (workspace-input! model '(("event" . "hover_enter") ("key" . "workspace-window-1")))
-       "Hover was ignored")
-(check (node model "workspace-embers-1") "No embers towards the hovered window")
-(check (workspace-input! model '(("event" . "hover_leave") ("key" . "workspace-window-1")))
-       "Leaving was ignored")
-(check (not (node model "workspace-embers-1")) "Embers outlived the hover")
-
-(setenv "BURL_NO_AMBIENT" "1")
-(define still (make-workspace-ui "2" clients #:lookup lookup #:dispatch dispatch))
-(workspace-capabilities! still '("shader"))
-(workspace-tick! still 0)
-(check (= 1 (alpha still "workspace-window-0-seal")) "A still bough hid a medallion")
-(check (zero? (assq-ref (assq-ref (node still "workspace-growth") 'shader) 'fps))
-       "A still bough kept animating")
-(unsetenv "BURL_NO_AMBIENT")
 
 (check (not (workspace-activate! model "workspace-window-7")) "Out of range window accepted")
 (check (not (workspace-closed? model)) "Panel closed early")

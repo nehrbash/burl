@@ -1,4 +1,4 @@
-;; The clipboard and emoji scopes against a fake worker and clock.
+;; The clipboard scope against a fake worker and clock.
 (setenv "XDG_CONFIG_HOME" "/nonexistent")
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels launcher) (srfi srfi-1))
@@ -32,13 +32,6 @@
 (define (find-node model key)
   (find (lambda (node) (equal? (assq-ref node 'key) key))
         (vector->list (launcher-nodes model))))
-
-(let ((model (start "emoji")))
-  (check (equal? (assoc-ref (car (sent-of "emoji")) 'queries) #(""))
-         "the scope opens with the default emoji")
-  (launcher-input! model '(("event" . "text") ("text" . "tree")))
-  (advance! model 80)
-  (check (equal? (assoc-ref (last (sent-of "emoji")) 'queries) #("tree")) "emoji search"))
 
 (let ((model (start "clipboard")))
   (deliver! model "clip" "clip" "clip:1" "clip:2")

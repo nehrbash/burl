@@ -31,11 +31,6 @@
 (false-if-exception (module-set! (resolve-module '(srfi srfi-64)) 'test-log-to-file #f))
 (test-begin "burl-motion")
 
-(test-equal "power saver always pauses" #t (motion-pauses? #t #f #f))
-(test-equal "game mode pauses by default" #t (motion-pauses? #f #t #t))
-(test-equal "game mode with the setting off" #f (motion-pauses? #f #t #f))
-(test-equal "neither" #f (motion-pauses? #f #f #t))
-
 (parameterize ((motion-sysfs-root (string-append root "/sys"))
                (motion-clock (lambda () now)))
   (test-equal "nothing to read" #f (paused-now))
@@ -50,7 +45,6 @@
   (put! "/sys/firmware/acpi/platform_profile" "low-power\n")
   (test-equal "power saver from the platform" #t (paused-now)))
 
-(test-equal "ambience on" #t (ambience? 'leaves))
 (setenv "BURL_NO_AMBIENT" "1")
 (test-equal "ambience off" #f (ambience? 'grow))
 

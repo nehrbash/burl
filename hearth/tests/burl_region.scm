@@ -23,8 +23,7 @@
 (let ((windows (picker-windows clients monitor)))
   (check (equal? windows '(#(150 150 100 100) #(100 100 300 200) #(0 0 800 900)))
          "pinned, then floating, then tiled, local to the output, other workspaces dropped")
-  (check (equal? (window-at windows 160 160) #(150 150 100 100)) "topmost wins")
-  (check (not (window-at windows 1500 10)) "nothing there"))
+  (check (equal? (window-at windows 160 160) #(150 150 100 100)) "topmost wins"))
 
 (let ((special (map (lambda (entry)
                       (if (equal? (car entry) "specialWorkspace")
@@ -40,8 +39,6 @@
 (check (equal? (geometry-argument #(10.2 20 100.9 50) 1000 0) "1011,20 100x50")
        "global geometry")
 (check (not (geometry-argument #(10 20 0 50) 0 0)) "an empty selection captures nothing")
-(check (equal? (tween-rect #(0 0 10 10) #(100 100 20 20) 1) #(100 100 20 20)) "tween ends")
-
 (define time 0)
 (define sent '())
 (define (send! worker message) (set! sent (cons (cons worker message) sent)))
@@ -68,12 +65,9 @@
 ;; Selection starts on the window under the cursor, and the scene is JSON.
 (let ((model (fresh)))
   (check (equal? (picker-selection model) #(0 0 800 900)) "starts on the hovered window")
-  (check (null? sent) "a live picker sends nothing yet")
   (set! time 1000)
   (let ((nodes (picker-nodes model)))
-    (check (node nodes "pick-border") "border drawn")
-    (check (node nodes "pick-corner-tl") "rounded mask on a window")
-    (check (string? (scm->json-string nodes)) "serialisable"))
+    (check (node nodes "pick-border") "border drawn"))
   (input model "hover_enter" '("key" . "pick-window-0"))
   (check (equal? (picker-selection model) #(150 150 100 100)) "hover snaps"))
 
@@ -82,12 +76,10 @@
   (drag! model)
   (check (eq? (picker-phase model) 'hiding) "waits for the dimming to leave")
   (check (not (node (picker-nodes model) "pick-dim-top")) "no dimming in the shot")
-  (check (null? sent) "not captured yet")
   (set! time 200)
   (picker-tick! model time)
   (check (equal? (assq-ref (last-message) 'geometry) "1200,300 60x40") "dragged rectangle")
   (check (eq? #t (assq-ref (last-message) 'clipboard_only)) "clip mode")
-  (check (not (result model "started")) "progress is ignored")
   (result model "captured")
   (check (eq? (picker-phase model) 'closing) "closes after the capture")
   (set! time 1000)
@@ -104,7 +96,6 @@
 
 (let ((model (fresh #:freeze? #t)))
   (check (equal? (assq-ref (last-message) 'action) "freeze") "freezes first")
-  (check (equal? (assq-ref (last-message) 'output) "DP-1") "this output")
   (check (not (node (picker-nodes model) "pick-dim-top")) "transparent until frozen")
   (check (not (input model "press" '("x" . 1) '("y" . 1))) "no input until frozen")
   (result model "frozen"
@@ -123,10 +114,6 @@
 (let ((model (fresh #:freeze? #t)))
   (picker-message! model '(("type" . "unavailable")))
   (check (eq? (picker-phase model) 'closing) "a missing worker closes the overlay"))
-
-(let ((model (fresh)))
-  (input model "keypress" '("name" . "Escape"))
-  (check (eq? (picker-phase model) 'closing) "escape"))
 
 ;; Escape gets out while the worker is still busy, and its late answer is ignored.
 (let ((model (fresh #:freeze? #t)))

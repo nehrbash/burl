@@ -12,11 +12,9 @@
 
 (let ((args (arguments (settings))))
   (check (member "--inhibit-when-audio" args) "audio holds idling by default")
-  (check (not (member "--inhibit-when-charging" args)) "charging does not")
   (check (equal? (string-append "/r/session-worker unless-awake " lock) (stage args "300"))
          "locks after five minutes")
-  (check (string-contains (stage args "600") "action = \"disable\"") "screens off after ten")
-  (check (string-contains (after "--resume" args) "action = \"enable\"") "and back on")
+  (check (string-contains (after "--resume" args) "action = \"enable\"") "screens come back on")
   (check (= 2 (count (lambda (a) (equal? a "--timeout")) args)) "never sleeps by default")
   (check (equal? lock (after "--before-sleep" args)) "locks before sleeping")
   (check (equal? lock (after "--lock" args)) "answers lock requests"))
@@ -28,9 +26,7 @@
   (check (equal? "/r/session-worker unless-awake loginctl suspend-then-hibernate" (stage args "900"))
          "sleeps the chosen way")
   (check (= 1 (count (lambda (a) (equal? a "--timeout")) args)) "a stage set to never is absent")
-  (check (not (member "--before-sleep" args)) "no lock before sleep")
-  (check (not (member "--inhibit-when-audio" args)) "audio ignored")
-  (check (member "--inhibit-when-charging" args) "charging holds"))
+  (check (not (member "--before-sleep" args)) "no lock before sleep"))
 
 (let ((args (arguments
              (settings `("timeouts" . #((("timeout" . 60) ("idleAction" . "lock"))

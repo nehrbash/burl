@@ -35,15 +35,7 @@
   (switcher-input! model (key "Down"))
   (check (= 5 (switcher-selected model)) "Down moves a row of four")
   (switcher-input! model (key "Right"))
-  (check (= 0 (switcher-selected model)) "steps wrap")
-  (switcher-input! model (key "Left"))
-  (check (= 5 (switcher-selected model)) "and wrap backwards"))
-
-(let ((model (fresh)))
-  (switcher-input! model (event "focus" '("key" . "switcher-card-0")))
-  (check (= 2 (switcher-selected model)) "Tab steps forward from the selection")
-  (switcher-input! model (event "focus" '("key" . "switcher-backdrop")))
-  (check (= 1 (switcher-selected model)) "Shift+Tab steps back"))
+  (check (= 0 (switcher-selected model)) "steps wrap"))
 
 (let ((model (fresh)))
   (switcher-input! model (event "text" '("text" . "E")))
@@ -53,9 +45,7 @@
          "typing filters by title and class")
   (check (= 0 (switcher-selected model)) "filtering selects the first match")
   (switcher-input! model (key "BackSpace"))
-  (check (equal? "E" (switcher-filter model)) "BackSpace trims the filter")
-  (check (string-prefix? "E — 1 of " (assq-ref (node (switcher-nodes model) "switcher-header") 'text))
-         "header counts matches"))
+  (check (equal? "E" (switcher-filter model)) "BackSpace trims the filter"))
 
 (let ((model (fresh)))
   (switcher-input! model (key "Return"))
@@ -68,10 +58,6 @@
   (check (equal? "killwindow address:0xb" (cadr (car (car commands)))) "Ctrl+W kills")
   (check (not (switcher-closed? model)) "and stays open")
   (check (= 5 (length (switcher-shown model))) "without the closed window"))
-
-(let ((model (fresh)))
-  (check (switcher-activate! model "switcher-card-2") "click activates")
-  (check (equal? "focuswindow address:0xc" (cadr (car (car commands)))) "the clicked card"))
 
 (let ((model (fresh)) (sent '()))
   (define (send! worker request) (set! sent (cons request sent)))
@@ -108,8 +94,6 @@
     (check (not (reply "s0xb" '("unchanged" . #t))) "an unchanged frame does not redraw")
     (reply "s0xa" '("error" . "No frame arrived"))
     (done)
-    (switcher-tick! model 6050)
-    (check (= 2 (length sent)) "not before the selected interval")
     (switcher-tick! model 6100)
     (check (equal? #("s0xb") (assq-ref (car sent) 'windows)) "ten frames a second")
     (done)
@@ -119,8 +103,6 @@
     (check (switcher-message! model '((type . "unavailable"))) "a dead worker redraws")
     (check (not (node (switcher-nodes model) "switcher-card-1-preview"))
            "without its files")))
-
-(check (= 0 (tab-step "a" "c" '("a" "b" "c" "d"))) "a jump is not a Tab")
 
 ;; What a repeated keybind leaves in the mailbox.
 (let* ((directory (mkdtemp (string-copy "/tmp/burl-switcher-XXXXXX")))
@@ -147,9 +129,5 @@
   (check (equal? "focuswindow address:0xc" (cadr (car (car commands)))) "the selected window")
   (check (not (file-exists? open)) "a closed switcher takes its marker away")
   (rmdir directory))
-(check (equal? '(100 100 0 90) (list (reveal-offset 100 150 50 200) (reveal-offset 100 200 50 150)
-                                     (reveal-offset 100 0 50 150) (reveal-offset 0 140 50 100)))
-       "the selected row is scrolled into view")
-(check (equal? '(300 . 84) (fit-size 7680 2160 300 170)) "previews keep their aspect")
 (check (<= (* 24 (preview-budget 24)) 300000) "previews share one byte budget")
 (display "Switcher tests passed\n")

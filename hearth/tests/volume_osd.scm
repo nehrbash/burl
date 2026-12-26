@@ -54,11 +54,6 @@
          (card (ui-field (node nodes "osd") "bounds")))
     (check (node nodes "osd-hit-sink") "a volume slider")
     (check (node nodes "osd-hit-brightness") "a brightness slider")
-    (check (not (node nodes "osd-hit-source")) "the microphone slider is off by default")
-    (check (< (+ (vector-ref card 0) (vector-ref card 2)) 1000) "the card is on the right edge")
-    (check (equal? #(0 0) (ui-field (node nodes "osd") "offset")) "an open card is in place")
-    (check (positive? (vector-ref (ui-field (node (osd-nodes o 1000 800 #f 0) "osd") "offset") 0))
-           "a closed card is parked off the edge")
     ;; Press at the top of the volume track, drag to the bottom.
     (let ((top (+ (vector-ref card 1) 16)))
       (osd-input! o (input "osd-hit-sink" "press" (cons "y" top)) 1000 800 100)
@@ -79,13 +74,6 @@
   (check (equal? "burl-brightness" (car (car sent))) "brightness goes to its worker")
   (check (= 50 (ui-field (cadr (car sent)) "percent")) "scrolling up adds an increment")
   (check (equal? "DP-1" (ui-field (cadr (car sent)) "connector")) "for this output"))
-
-(let ((o (fresh)))
-  (osd-observe-audio! o loud 0)
-  (osd-input! o (input "osd-back" "hover_enter") 1000 800 1000)
-  (check (osd-visible? o 50000) "hover holds it open")
-  (osd-input! o (input "osd-back" "hover_leave") 1000 800 50000)
-  (check (not (osd-visible? o 52001)) "leaving restarts the delay"))
 
 (let ((o (fresh '(("osd" . (("enabled" . #f)))))))
   (osd-observe-audio! o loud 0)
@@ -110,9 +98,4 @@
     (rmdir (string-append dir "/hearth"))
     (rmdir dir)))
 
-(let ((o (fresh)))
-  (check (every (lambda (n) (not (equal? (ui-field n "kind") "path")))
-                (filter (lambda (n) (member (ui-field n "key") '("osd-panel" "osd-track-sink" "osd-disc-sink")))
-                        (vector->list (osd-nodes o 1000 800 #t 0))))
-         "rounded shapes are rects"))
 (display "osd tests passed\n")

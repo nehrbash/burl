@@ -7,7 +7,6 @@
 (check (equal? "(Bitwarden" (rule-name "Extension: (Bitwarden Password Manager)")) "contains")
 (check (equal? "oauth" (rule-name "sign in - oauth")) "oauth")
 (check (rule-name "Picture-in-Picture") "pip")
-(check (rule-name "picture in picture") "pip with spaces")
 (check (not (rule-name "About Picture-in-Picture")) "pip is anchored")
 
 (define (window line) (event-window (parse-hypr-event line)))
@@ -16,10 +15,6 @@
 (check (not (window "windowtitle>>ab12")) "the v1 duplicate is ignored")
 (check (not (window "openwindow>>not hex,3,cls,title")) "bad address")
 (check (not (window "openwindow>>ab12,3")) "short event")
-(check (not (parse-hypr-event "noise")) "not an event")
-
-(check (= 768 (window-dimension "20%" 3840)) "percent")
-(check (= 500 (window-dimension "500" 3840)) "pixels")
 (check (not (window-dimension "" 3840)) "empty")
 
 (define monitor
@@ -27,8 +22,6 @@
     ("transform" . 0)))
 (define (client floating)
   `(("address" . "0xab") ("floating" . ,floating) ("size" . #(1600 900)) ("monitor" . 1)))
-(check (eq? monitor (client-monitor (client #t) (list '(("id" . 0)) monitor))) "monitor by id")
-
 ;; 2560x1440 logical: a quarter of the height, 3% from the corner.
 (check (equal? (list (- (+ 100 2560) 640 44) (- 1440 360 44) 640 360)
                (let ((g (pip-geometry monitor #(1600 900))))

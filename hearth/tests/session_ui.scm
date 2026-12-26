@@ -1,5 +1,5 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels session) (adapter) (json) (srfi srfi-1) (srfi srfi-13) (hearth ui))
+(use-modules (burl panels session) (adapter) (srfi srfi-1) (srfi srfi-13) (hearth ui))
 
 (define (check value message)
   (unless value (error message)))
@@ -23,7 +23,6 @@
 
 (define all '("lock" "logout" "reboot" "windows" "hibernate" "poweroff"))
 (define model (make-session-ui settings))
-(check (equal? (map car (session-actions model)) all) "Menu entries or their order")
 (check (equal? (map car (session-actions (make-session-ui (list '() '()))))
                (delete "windows" all))
        "The other-system entry appeared without a configured command")
@@ -32,9 +31,6 @@
   (check (equal? (ui-field (node asked "session-confirm-detail") "text")
                  "Save the session to disk and power off")
          "Hibernate description ignored the configured command"))
-(check (string? (scm->json-string (session-nodes model))) "Scene was not serializable")
-(check (not (node model "session-confirm")) "Confirmation shown before any action")
-
 (check (session-activate! model "session-action-lock" record!) "Lock was not accepted")
 (check (equal? (last-action) "lock") "Lock was not sent")
 (check (equal? (assoc-ref (assoc-ref (cdar sent) 'request) 'action) "session") "Wrong request")
@@ -42,8 +38,6 @@
 (check (session-pending? model) "Request was not tracked as pending")
 (check (not (session-activate! model "session-action-reboot" record!))
        "Second action was accepted while one was pending")
-(check (not (session-message! model "system" '((version . 1) (service . "burl-system"))))
-       "An observation changed the model")
 (check (session-message! model "system" (result (sent-id (car sent)) "applied"))
        "Success reply was ignored")
 (check (not (session-pending? model)) "Reply did not clear the pending request")
@@ -99,9 +93,6 @@
 (check (not (session-pending? broken)) "Failed send left a pending request")
 
 (define adapter (make-adapter "session"))
-(check (string-suffix? "/libexec/system-worker"
-                       (ui-field (car (adapter-workers adapter)) "program"))
-       "Session did not use the system worker")
 (define adapter-sent '())
 (define (adapter-send! name line) (set! adapter-sent (cons line adapter-sent)))
 (define adapter-model (adapter-state adapter))

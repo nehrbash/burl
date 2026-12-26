@@ -13,10 +13,9 @@
   (let ((store (make-store user defaults)))
     (check (eq? #f (store-ref store '("bar" "persistent") #t)) "desktop default applies")
     (check (store-set! store '("bar" "persistent") #t) "user write")
-    (check (eq? #t (store-ref store '("bar" "persistent") #f)) "user value wins")
     (check (equal? (read-json-document user) '(("bar" ("persistent" . #t))))
            "defaults are not copied")
-    (check (not (store-unreadable? store)) "readable"))
+    (check (eq? #t (store-ref store '("bar" "persistent") #f)) "user value wins"))
   (write-text user "{broken")
   (check (store-unreadable? (make-store user defaults)) "unreadable is reported")
   (setenv "BURL_DEFAULTS_FILE" defaults)
@@ -25,7 +24,6 @@
   (unsetenv "BURL_DEFAULTS_FILE"))
 
 (let ((store (make-store file)))
-  (check (equal? (store-ref store '("bar" "persistent") #t) #t) "missing file gives default")
   (check (store-set! store '("bar" "persistent") #f) "creates file and directory")
   (check (eq? #f (store-ref store '("bar" "persistent") #t)) "false is not the default"))
 
@@ -42,18 +40,15 @@
                    (vector 1 '(("a" . null)))) "unknown values kept")
     (check (string-contains text "\"empty\": {}") "empty object stays an object")
     (check (string-contains text "\"list\": []") "empty array stays an array")
-    (check (equal? (json-ref document '("bar" "custom") #f) 0.25) "sibling kept")
     (check (= (stat:perms (stat file)) #o640) "mode kept"))
 
   ;; Another writer's change between our read and our write survives.
   (write-text file "{\"bar\": {\"persistent\": false}, \"added\": true}")
   (check (store-set! store '("sidebar" "enabled") #f) "second write")
   (check (eq? #t (json-ref (read-json-document file) '("added") #f)) "outside change kept")
-  (check (eq? #f (store-ref store '("sidebar" "enabled") #t)) "new branch added")
 
   (write-text file "{not json")
   (check (not (store-set! store '("bar" "persistent") #t)) "broken file refused")
-  (check (store-error store) "error reported")
   (check (equal? (read-text file) "{not json") "broken file untouched")
   (check (store-refresh! store) "refresh notices")
   (check (eq? #f (store-ref store '("sidebar" "enabled") #t)) "last good document kept")

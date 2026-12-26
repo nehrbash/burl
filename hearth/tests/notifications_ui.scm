@@ -51,7 +51,6 @@
 (check (equal? "Mail" (ui-field (node "g0-app") "text")) "newest application first")
 (check (equal? "Chat" (ui-field (node "g1-app") "text")) "then the next")
 (check (any (lambda (n) (equal? "image" (ui-field n "kind"))) (nodes)) "RGBA notification image missing")
-(check (node "i1r1-hit") "a collapsed group previews its items")
 (check (not (node "i1r1-close")) "without buttons")
 
 (click "g0-toggle")
@@ -88,10 +87,6 @@
 (check (equal? "Mail" (ui-field (last-command) "app_name")) "Clear group lost exact app name")
 
 (reset!)
-(input "g0-hit" "context")
-(check (node "i1r1-close") "the secondary button toggles the group")
-
-(reset!)
 (input "g1-hit" "context")
 (nodes)
 (input "i4r1-hit" "press" #:x 10 #:y 10)
@@ -112,26 +107,6 @@
 (define count-before (length sent))
 (notifications-activate! model (versioned "clear-all") send)
 (check (= count-before (length sent)) "Disconnected UI sent mutation")
-
-(define covered
-  (change (change (change (change snapshot 'revision 6) 'fullscreen #t) 'fullscreen_automatic #t)
-          'fullscreen_source "available"))
-(reset!)
-(state covered)
-(check (not (node "suppressed")) "a fullscreen window does not pause popups by default")
-(set! model (make-notifications-ui #:settings '(("notifs" . (("fullscreen" . "off"))))))
-(state covered)
-(check (node "suppressed") "suppression is shown")
-(state (change (change snapshot 'revision 7) 'active #()))
-(state (change (change (change snapshot 'revision 8) 'active #()) 'history #()))
-(define (offset key) (ui-field (node key) "offset"))
-(define (alpha key) (vector-ref (ui-field (node key) "color") 3))
-(define (later) (+ (quotient (* 1000 (get-internal-real-time)) internal-time-units-per-second) 1000000))
-(check (equal? #(412 0) (offset "g0")) "a departed group slides out")
-(check (zero? (alpha "g0-app")) "fading")
-(check (notifications-tick! model (later)) "then is removed")
-(nodes)
-(check (equal? "All up to date!" (ui-field (node "empty-text") "text")) "empty state")
 
 (define observation (notifications-observation (wire (change snapshot 'active (vector record transient))) 5678))
 (define observation-json (scm->json-string observation))

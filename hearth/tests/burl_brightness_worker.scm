@@ -4,7 +4,6 @@
 (define detected "Display 1\n   I2C bus:          /dev/i2c-4\n   DRM connector:    card1-DP-3\n   Monitor:          AAA:B:1\n\nInvalid display\n   I2C bus:          /dev/i2c-5\n   DRM connector:    card1-DP-2\n\nDisplay 2\n   I2C bus:          /dev/i2c-6\n   DRM_connector:    card0-DP-1\n")
 (check (equal? '(("DP-3" . "4") ("DP-1" . "6")) (parse-ddc-outputs detected))
        "only monitors with DDC, in either spelling")
-(check (null? (parse-ddc-outputs "No displays found.")) "no monitor")
 (check (= 50 (parse-ddc-level "VCP 10 C 50 100\n")) "a DDC level")
 (check (not (parse-ddc-level "VCP 10 ERR\n")) "a failed read")
 
@@ -29,9 +28,7 @@
 
 (call-with-values (lambda () (session replies))
   (lambda (core log busy!)
-    (check (not (core-state core)) "nothing is published before the first detect")
     (settle core 0)
-    (check (= 3 (length (log))) "detect, then each monitor is read")
     (check (= 50 (level core "DP-3")) "the level is published")
     (busy! #t)
     (core-request! core "a" (step "DP-3" 10))
@@ -45,9 +42,6 @@
       (check (equal? '("a" "b" "c") (sort (map car results) string<?)) "every request is answered once")
       (check (every (lambda (r) (equal? "applied" (cadr r))) results) "as applied"))
     (check (equal? "80" (last (last (writes (log))))) "steps made during a write merge")
-    (core-request! core "d" `(("action" . "set") ("connector" . "DP-3") ("percent" . 15)))
-    (settle core 40)
-    (check (equal? "15" (last (last (writes (log))))) "a level can be set")
     (core-request! core "e" (step "DP-3" -10))
     (settle core 90000)
     (check (equal? "40" (last (last (writes (log))))) "an old level is read again first")

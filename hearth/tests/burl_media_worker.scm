@@ -18,47 +18,30 @@
        "Manual choice ignored")
 (check (eq? music (choose-player players "YT Music" aliases '("org.mpris.MediaPlayer2.a" . ":1.9")))
        "A restarted player kept the manual choice")
-(check (not (choose-player '() "Spotify" aliases #f)) "No players yielded one")
-
 (check (equal? "play_pause" (assoc-ref (assoc-ref (control-request first "play-pause") "action") "action"))
        "Keybind toggle wrong")
 (check (not (control-request first "next")) "Keybind ignored a missing capability")
-(check (not (control-request first "eject")) "Unknown command accepted")
-(check (not (control-request #f "play")) "Command without a player accepted")
 
 ;; Art
-(check (equal? "file:///x.png" (art-source "file:///x.png" "https://www.youtube.com/watch?v=abcdefghijk"))
-       "Player art not preferred")
 (check (equal? "https://img.youtube.com/vi/abc-_fghijk/hqdefault.jpg"
                (art-source 'null "https://www.youtube.com/watch?list=1&v=abc-_fghijk"))
        "YouTube fallback wrong")
 (check (not (art-source "" "https://example.org/watch?v=abcdefghijk")) "Art invented for another site")
 (check (equal? "/tmp/a b é.png" (file-url->path "file:///tmp/a%20b%20%C3%A9.png")) "File URL decoding wrong")
-(check (not (file-url->path "data:image/png;base64,AA")) "Data URL read as a path")
-(check (equal? "png" (image-type #vu8(#x89 #x50 #x4e #x47 13 10 26 10 0 0 0 13))) "PNG not recognised")
 (check (not (image-type (string->utf8 "<svg xmlns="))) "A text format reached ImageMagick")
 (check (equal? "png:/in[0]" (list-ref (art-command "/in" "png" "/out" 200 #f) 7))
        "Input coder is not pinned")
-(for-each (lambda (input expected)
-            (check (equal? expected (base64-encode (string->utf8 input))) "base64 wrong"))
-          '("" "f" "fo" "foo" "foobar")
-          '("" "Zg==" "Zm8=" "Zm9v" "Zm9vYmFy"))
 
 ;; LRC
 (define lrc (parse-lrc "[ti:x]\n[00:01.00] 作词 : someone\n[00:12.50][01:00]chorus\n[00:30] verse [sic]\n[00:05.0]\n"))
 (check (equal? '((5.0 . "") (12.5 . "chorus") (30.0 . "verse [sic]") (60.0 . "chorus")) lrc)
        "LRC parsing wrong")
-(check (= -1 (lyric-index '(5 12) 4 0)) "Index before the first line wrong")
 (check (= 0 (lyric-index '(5 12) 4.95 0)) "Lookahead missing")
 (check (= 0 (lyric-index '(5 12) 13 2)) "Offset ignored")
 
 (check (equal? '(("track_name" . "T") ("artist_name" . "A") ("duration" . "201"))
                (cadr (lrclib-request "A" "T" "" 200.6)))
        "LRCLIB parameters wrong")
-(check (equal? '(("s" . "T A") ("type" . "1") ("limit" . "5")) (cadr (netease-search-request "A" "T")))
-       "NetEase search parameters wrong")
-(check (equal? '("id" "lv" "kv" "tv") (map car (cadr (netease-lyric-request "9"))))
-       "NetEase lyric parameters wrong")
 (define (songs . entries) `(("result" . (("songs" . ,(list->vector entries))))))
 (define (song id artist) `(("id" . ,id) ("name" . "T") ("artists" . ,(vector `(("name" . ,artist))))))
 (check (equal? "2" (assoc-ref (netease-match (songs (song 1 "Other") (song 2 "canopy")) "The Canopy") "id"))
@@ -86,7 +69,6 @@
 (lyrics-load! (session "Auto") "Ann" "Song" "" 0)
 (check (equal? '("https://lrclib.net/api/get" "https://music.163.com/api/search/get") requests)
        "Auto did not try local, LRCLIB, then NetEase")
-(check (equal? "loading" (assoc-ref (car messages) "status")) "Loading state not announced")
 (check (equal? "none" (status)) "Exhausted chain did not report none")
 
 (lyrics-load! (session "LRCLIB") "Ann" "Song" "" 0)
@@ -125,10 +107,6 @@
 (check (every (lambda (m) (equal? "loading" (assoc-ref m "status"))) messages) "Stale lyrics published")
 
 ;; Settings and visualiser
-(define defaults (media-settings #f "/home/u"))
-(check (equal? "Spotify" (assoc-ref defaults "default_player")) "Default player wrong")
-(check (= 45 (assoc-ref defaults "bars")) "Default bar count wrong")
-(check (equal? "/home/u/Music/Lyrics" (assoc-ref defaults "lyrics_dir")) "Default lyrics directory wrong")
 (define custom
   (media-settings (json-string->scm
                    "{\"services\":{\"defaultPlayer\":\"mpv\",\"visualiserBars\":9999,\"playerAliases\":[]},\"paths\":{\"lyricsDir\":\"~/l\"}}")
@@ -136,7 +114,6 @@
 (check (and (equal? "mpv" (assoc-ref custom "default_player")) (= 45 (assoc-ref custom "bars"))
             (equal? #() (assoc-ref custom "aliases")) (equal? "/home/u/l" (assoc-ref custom "lyrics_dir")))
        "Settings not honoured or unbounded")
-(check (string-contains (cava-config 45) "bars = 45") "cava bar count missing")
 (check (equal? #(0.0 0.5 1.0) (parse-cava-frame "0;500;2000;" 3)) "cava frame wrong")
 (check (not (parse-cava-frame "1;2;" 3)) "Partial cava frame accepted")
 

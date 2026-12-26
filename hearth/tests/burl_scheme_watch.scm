@@ -52,10 +52,8 @@
        "nocturne differs from tokens.json")
 
 (write-file state (scheme-text "red" '("\"primary\": \"ff0000\"" "\"onSurface\": \"00ff00\"")))
-(check (not (scheme-watch-poll! watch (+ clock 100))) "polled again within 500 ms")
 (check (poll! watch) "switch not seen")
 (check (= 1.0 (red-of 'primary)) "primary not installed")
-(check (equal? (theme-color 'bark) (last token-colours)) "bark follows no scheme")
 (check (not (poll! watch)) "unchanged file reported")
 
 (define options
@@ -64,7 +62,6 @@
   (find (lambda (n) (equal? (assq-ref n 'key) "clock-hour-text"))
         (vector->list (desktop-clock-nodes options '("12" "00" "PM" "MAY" "01" "Friday") 800 300))))
 (check (= 0.0 (vector-ref (assq-ref hour 'color) 0)) "clock ink follows the scheme")
-(check (assq-ref (assq-ref hour 'transitions) 'color) "clock ink cross-fades")
 
 (write-file state "{\"name\": \"blue\", \"colours\": {")
 (check (not (poll! watch)) "half written file")

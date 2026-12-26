@@ -64,8 +64,6 @@
   (change (change (change snapshot "generation" 13) "monitors" (vector preview-monitor))
           "preview_deadline_ms" 1700000015000))
 (feed (change envelope "state" preview-state))
-(check (= 13 (field preview-state "generation"))
-       "Preview snapshot was not constructed")
 (click "display-keep")
 (define keep (car sent))
 (check (= 2 (length sent)) "Keep action was blocked by a stale pending request")

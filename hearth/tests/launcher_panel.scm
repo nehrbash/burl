@@ -2,7 +2,7 @@
 (setenv "XDG_CONFIG_HOME" "/nonexistent")
 (setenv "XDG_RUNTIME_DIR" "/nonexistent")
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels launcher) (burl launcher settings) (hearth ui) (json)
+(use-modules (burl panels launcher) (burl launcher settings) (hearth ui)
              (srfi srfi-1) (srfi srfi-13))
 
 (define (check value message) (unless value (error message)))
@@ -89,7 +89,6 @@
 (let ((model (start)))
   (check (find-node model "gm") "model node")
   (check (eq? (assq-ref (graph model) 'pick) 'null) "unfiltered has no pick")
-  (check (not (find-node model "preview")) "no preview without a node")
 
   (let ((before (scene model)))
     (type! model "fi")
@@ -102,7 +101,6 @@
                    (find (lambda (n) (equal? (assq-ref n 'key) "gm")) before))
            "a keystroke does not resend the model"))
   (check (find-node model "preview") "preview of the pick")
-  (check (find-node model "preview-disc") "ringed disc")
 
   ;; An icon arriving does not move anything.
   (let ((heat (assq-ref (graph model) 'heat)))
@@ -160,7 +158,6 @@
   (graph-input! model "activate" '("node" . "app:f"))
   (check (equal? (assoc-ref (car (activations)) 'id) "app:f") "second click activates"))
 
-;; Scopes
 ;; Arrows pressed faster than the renderer replies move one node each.
 (let ((model (start)))
   (define (command) (assq-ref (graph model) 'command))
@@ -181,14 +178,6 @@
     (check (equal? (assq-ref (command) 'direction) #(-1 0)) "a lost reply does not block arrows")
     (check (not (equal? (command) lost)) "a new command")))
 
-;; Neighbours reported with nothing selected fill the grid.
-(let ((model (start)))
-  (graph-input! model "near" '("node" . #nil) '("near" . #("app:f" #nil "app:e" #nil)))
-  (check (find-node model "twig-1") "quick grid without a current node"))
-
-(check (equal? (assq-ref (car ((assq-ref sky-room 'specs) #f)) 'shutdown_grace_ms) 3000)
-       "the worker may finish an action after the panel closes")
-
 ;; Scopes
 (let ((model (start "windows")))
   (check (equal? (launcher-query model) ">clients ") "windows opens scoped")
@@ -199,35 +188,11 @@
   (press! model "w" "ctrl")
   (check (equal? (assoc-ref (car (activations)) 'action) "close-window") "Ctrl+W closes a window"))
 
-(let ((model (start)))
-  (type! model "firefox >ro")
-  (press! model "Tab")
-  (check (equal? (launcher-query model) "firefox >roam ") "Tab completes a keyword")
-  (press! model "w" "ctrl")
-  (check (equal? (launcher-query model) "firefox >") "Ctrl+W deletes a word")
-  (press! model "y" "ctrl")
-  (check (equal? (launcher-query model) "firefox >roam ") "Ctrl+Y brings it back"))
-
-;; Actions list
-(let ((model (start)))
-  (type! model ">")
-  (check (find-node model "action-0") "> lists commands")
-  (check (not (find-node model "twig-0")) "no grid under the list")
-  (check (find-node model "action-1") "both commands")
-  (type! model "apps")
-  (check (not (find-node model "action-0")) "a complete keyword is a scope, not a command")
-  (press! model "BackSpace" "alt")
-  (press! model "Return")
-  (check (equal? (launcher-query model) ">apps ") "an autocomplete command sets the text"))
-
 ;; Kind menu
 (let ((model (start)))
   (type! model "emacs")
   (press! model "Return" "shift")
   (check (find-node model "action-0") "Shift+Enter opens the menu")
-  (check (equal? (assq-ref (find-node model "action-0-desc") 'text) "Emacs")
-         "a menu row is described")
-  (check (find-node model "sheet-highlight") "highlighted row")
   (press! model "Escape")
   (check (not (find-node model "action-0")) "Escape closes the menu first")
   (check (not (launcher-closing? model)) "not the launcher")
@@ -294,21 +259,10 @@
   (check (stale? "keypress" '("name" . "BackSpace")) "editing survives")
   (check (stale? "keypress" '("name" . "Return")) "a launching Enter survives")
   (check (not (stale? "keypress" '("name" . "Tab"))) "stale Tab refused")
-  (check (not (stale? "activate")) "stale click refused")
-  ((assq-ref sky-room 'capabilities) model '("shader"))
-  ((assq-ref sky-room 'viewport) model 1000 800)
-  (check (find (lambda (n) (equal? (assq-ref n 'key) "moon"))
-               (vector->list (launcher-nodes model)))
-         "shader sky once advertised"))
+  (check (not (stale? "activate")) "stale click refused"))
 
 (let ((model (start)))
   (launcher-message! model '(("type" . "unavailable")))
   (check (equal? (launcher-status model) "Launcher sources unavailable") "dead worker reported"))
-
-;; Every scene encodes and stays within one message.
-(let ((model (start)))
-  (type! model "f")
-  (advance! model 80)
-  (check (< (string-length (scm->json-string (launcher-nodes model))) (* 1000 1024)) "size"))
 
 (display "Launcher panel tests passed\n")

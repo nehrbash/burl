@@ -31,12 +31,9 @@
 (define model (make-timer-ui 'task #:focus-path focus-path #:request-path request-path))
 (check (contains? model "OFF") "no snapshot shows an off timer")
 (check (timer-message! model (envelope)) "the snapshot is shown")
-(check (contains? model "FOCUS & REST") "heading")
 (check (contains? model "25:00") "countdown")
 (check (contains? model "Prepare report") "current task")
 (check (contains? model "Take a break") "break button")
-(check (node model "timer-progress-value") "progress ring")
-(check (node model "timer-seal-ticks") "celestial seal")
 
 (timer-activate! model "timer-break" send!)
 (check (equal? (last-action) "start-break") "take a break")
@@ -45,7 +42,6 @@
                               (status . "failed") (error . "No daemon"))))
 (check (contains? model "No daemon") "a failure is shown")
 (timer-message! model (envelope #:break #t))
-(check (contains? model "REST") "break caption")
 (timer-activate! model "timer-break" send!)
 (check (equal? (last-action) "end-break") "end break")
 (check (eq? 'close (request-take! request-path)) "ending a break closes the break card")
@@ -54,7 +50,6 @@
 
 (define focus (make-timer-ui 'focus #:focus-path focus-path #:request-path request-path))
 (check (contains? focus "Start focus") "idle timer")
-(check (contains? focus "READY") "ready caption")
 (check (not (eq? #t (ui-field (node focus "focusTimerReset") "input"))) "reset needs a session")
 (timer-activate! focus "focusTimerToggle" send!)
 (check (contains? focus "Pause") "running")

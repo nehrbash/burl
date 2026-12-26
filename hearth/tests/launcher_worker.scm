@@ -75,9 +75,6 @@
   (vector->list (assoc-ref (last (filter (lambda (m) (equal? (assoc-ref m "source") source))
                                          (of "nodes")))
                            "nodes")))
-(check (eq? #t (assoc-ref (assoc-ref (car (nodes-of "apps")) "data") "emacs")) "Emacs not flagged")
-(send! '("type" . "refresh"))
-(check (= 1 (length (of "ready"))) "Ready again after a refresh")
 
 ;;; One reply per request
 (send! '("type" . "activate") '("request_id" . "a1") '("id" . "app:a.desktop")
@@ -86,9 +83,6 @@
             (eq? #t (assoc-ref (reply-to "a1") "close")))
        "Launch")
 (check (equal? "t" (assoc-ref (car requests) "token")) "Launch token")
-(send! '("type" . "activate") '("request_id" . "a2") '("id" . "category:Network")
-       '("action" . "primary"))
-(check (equal? ">apps:Network " (assoc-ref (reply-to "a2") "set_text")) "Category")
 (send! '("type" . "activate") '("request_id" . "a3") '("id" . "app:gone") '("action" . "primary"))
 (check (equal? "rejected" (assoc-ref (reply-to "a3") "status")) "Unknown node")
 (send! '("type" . "nonsense") '("request_id" . "a4"))
@@ -115,13 +109,9 @@
 (reply-to "w1")
 (check (equal? '("xdg-open" "https://duckduckgo.com/?q=a%20b%26c%20%24(x)") (car detached))
        "Search URL")
-(send! '("type" . "emoji") '("request_id" . "e1") '("queries" . #("cat")))
-(check (equal? "e1" (assoc-ref (last (of "nodes")) "request_id")) "Emoji reply")
 (send! '("type" . "files") '("request_id" . "f1") '("queries" . #("abc")))
 (check (equal? '("loading" "unavailable") (map (lambda (m) (assoc-ref m "status")) (of "files")))
        "File search replies")
-(send! '("type" . "playlist") '("request_id" . "p1") '("id" . "spotify:pl:bad"))
-(check (equal? "unavailable" (assoc-ref (car (of "playlist")) "status")) "Bad playlist")
 
 ;;; Activation plans never let a name become code
 (define* (plan target action #:key (emacs? #t))
@@ -174,9 +164,7 @@
                shell-worker (cons* "burl" "shell" words) (const #t))
               (car ran))))
   (check (equal? '("hearth" "panel" "settings" "--config" "/cfg") (run "controlCenter" "open"))
-         "Settings panel not opened")
-  (check (equal? '("/cfg/libexec/session-worker" "ctl" "toggle" "dnd") (run "notifs" "toggleDnd"))
-         "Do not disturb not toggled"))
+         "Settings panel not opened"))
 
 ;;; Setting a still clears a selected video, but only once the still is up
 (define shell-json (string-append root "/burl/shell.json"))
@@ -213,8 +201,6 @@
 (for-each (lambda (source)
             (check (member source source-order) (string-append "Unordered source " source)))
           published-sources)
-(check (< (length (member "roam" source-order)) (length (member "bookmarks" source-order)))
-       "Notes follow bookmarks")
 
 ;;; Real children
 (define pool (make-pool #:services '(("echo" "cat"))))

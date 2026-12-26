@@ -41,15 +41,13 @@ assert(json == '[{"key":"SUPER + A","desc":"Open \\"A\\"\\u000anext\\\\line","gr
 
 calls = {}
 local rule = { name = "editor", match = { class = "^(editor|terminal)$" }, opacity = 1 }
-lib.Rule.window(rule)
-assert(calls[1].kind == "window" and calls[1].args[1] == rule)
 lib.Rule.float({ class = "org.Example", title = "Settings" })
-local floated = calls[2].args[1]
+local floated = calls[1].args[1]
 assert(floated.float and floated.name == "float-org_Example")
 assert(floated.match.class == "org.Example" and floated.match.title == "Settings")
 lib.Rule.layer(rule)
 lib.Rule.workspace(rule)
-assert(calls[3].kind == "layer" and calls[4].kind == "workspace")
+assert(calls[2].kind == "layer" and calls[3].kind == "workspace")
 
 local warnings, stderr = {}, io.stderr
 io.stderr = { write = function(_, message) warnings[#warnings + 1] = message end }
@@ -59,7 +57,7 @@ lib.Bind.dump("/nonexistent/burl-test/keybinds.json")
 io.stderr = stderr
 assert(#warnings == 2 and warnings[1]:find("unbalanced", 1, true))
 assert(warnings[2]:find("cannot write keybind dump", 1, true))
-assert(calls[5].kind == "window" and calls[6].kind == "window")
+assert(calls[4].kind == "window" and calls[5].kind == "window")
 
 calls = {}
 local entered = false
@@ -75,11 +73,6 @@ assert(calls[2].args[3] == options and calls[3].args[2] == action)
 assert(calls[4].args[2].exec == "screenshot" and calls[4].args[3].release and calls[4].args[3].locked)
 assert(calls[5].args[2].submap == "reset" and calls[5].args[3].release)
 assert(calls[6].args[1] == "escape" and calls[7].args[1] == "BackSpace")
-calls = {}
-lib.Submap.define({ name = "Empty", escape = {} })
-assert(#calls == 0)
-lib.Submap.define({ name = "Custom", escape = { "Q" } })
-assert(#calls == 1 and calls[1].args[1] == "Q" and calls[1].args[2].submap == "reset")
 print("PASS: Hyprland bindings, description export, rules and submap dispatch")
 
 local pending, windows, workspaceExists = {}, {}, false

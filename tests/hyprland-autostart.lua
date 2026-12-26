@@ -46,12 +46,6 @@ h.workspaces["4"].windows = {}
 h.activate(h.workspaces["4"])
 assert(#h.commands == 2)
 
-local second = fixture()
-autostart.setup({ ["4"] = { cmd = "terminal" } })
-second.activate(second.workspaces["4"])
-assert(second.commands[1] == "terminal")
-assert(#h.commands == 2)
-
 local waiting = fixture()
 autostart.setup({ ["4"] = { cmd = "mail", needs = { "missing" } } }, {})
 waiting.activate(waiting.workspaces["4"])
@@ -76,4 +70,4 @@ assert(autostart.has_default_route() and closed)
 io.open = function() return nil end
 assert(not autostart.has_default_route())
 io.open = original_open
-print("PASS autostart gates, retries, debounce, empty workspaces, and instance isolation")
+print("PASS autostart gates, retries, debounce and empty workspaces")

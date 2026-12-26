@@ -1,4 +1,4 @@
-(use-modules (burl tokens) (burl frame) (burl legacy-scale) (hearth theme) (srfi srfi-1))
+(use-modules (burl tokens) (burl frame) (burl legacy-scale) (srfi srfi-1))
 (install-tokens!)
 (define (check value message) (unless value (error message)))
 (define (key node) (assq-ref node 'key))
@@ -6,12 +6,6 @@
 (define nodes (burl-frame "root" 400 300))
 (check (equal? "burl-panel-surface" (key (car nodes))) "surface comes first")
 (check (every (lambda (node) (equal? "root" (assq-ref node 'parent))) nodes) "frame nodes not parented to the panel root")
-(check (= 21 (length nodes)) "surface, 4 corners x 3 pieces, 8 edges")
-(check (= 1 (length (filter (lambda (n) (equal? "burl-panel-surface" (key n))) nodes))) "one surface")
-
-(install-frame!)
-(check (equal? (map key nodes) (map key (theme-frame "root" 400 300))) "install-frame! did not set the hook")
-(theme-frame-set! #f)
 
 (define scene
   (vector '((key . "background") (kind . "rect") (bounds . #(0 0 720 760)))

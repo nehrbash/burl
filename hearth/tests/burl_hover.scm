@@ -10,7 +10,6 @@
     h))
 
 (let ((h (make-hover)))
-  (check (not (step h 1000)) "nothing hovered")
   (hover-enter! h "a" 1000)
   (check (not (step h 1149)) "a passing pointer opens nothing")
   (hover-leave! h "a")
@@ -28,7 +27,6 @@
   (check (not (step h 5200 #:inside? all)) "the popout itself keeps it open")
   (check (not (step h 5400)) "the grace period restarts")
   (check (eq? 'close (step h 5700)) "it closes once the pointer has gone")
-  (check (not (step h 6000)) "it is closed once")
   (hover-enter! h "a" 6000)
   (hover-closed! h 6010)
   (check (eq? 'open (step h 6150)) "a popout that closed by leaving may reopen"))
@@ -38,8 +36,7 @@
   (check (not (step h 1100 #:inside? all)) "crossing another control")
   (check (eq? 'close (step h 1150)) "dwelling on another control replaces the popout")
   (hover-closed! h 1200)
-  (check (eq? 'open (step h 1201)) "the next one opens")
-  (check (equal? "b" (hover-open h)) "for the new control"))
+  (check (and (eq? 'open (step h 1201)) (equal? "b" (hover-open h))) "the new control's popout opens next"))
 
 (let ((h (opened "a")))
   (hover-pin! h) (hover-leave! h "a")

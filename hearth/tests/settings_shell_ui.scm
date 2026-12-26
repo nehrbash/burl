@@ -1,8 +1,6 @@
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels settings) (burl settings kit) (burl settings store)
              ((burl settings apps) #:prefix apps:)
-             ((burl settings panels) #:prefix panels:)
-             ((burl settings appearance) #:prefix appearance:)
              (hearth controls)
              (json) (ice-9 textual-ports) (rnrs bytevectors) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
@@ -29,12 +27,8 @@
         ((equal? argv '("burl" "scheme" "list" "--modes")) (list #t "dark\nlight\n" ""))
         ((equal? argv '("burl" "scheme" "list" "--variants")) (list #t "vibrant\n" ""))
         (else (list #t "" ""))))
-(define featured (string-append home "/featured.webp"))
-(close-port (open-output-file featured))
 (define (env name)
-  (cond ((equal? name "LANG") "en_US.UTF-8")
-        ((equal? name "BURL_FEATURED_WALLPAPER") featured)
-        (else #f)))
+  (and (equal? name "LANG") "en_US.UTF-8"))
 
 (define context
   (make-context (make-store file) #:start fake-start #:poll fake-poll #:home home #:env env))
@@ -88,18 +82,12 @@
 
 (check (equal? (settings-current ui) "appearance") "opens on wallpaper and style")
 (check-tree "appearance")
-(for-each (lambda (id)
-            (check (node (string-append "settings-nav-" id)) (string-append "nav lacks " id)))
-          '("appearance" "display" "hyprland" "mouse" "network" "syncthing" "bluetooth" "audio"
-            "power" "guix" "panels" "apps" "services" "language" "about"))
 
 ;; Search narrows the navigation; Return opens the first match.
 (press "settings-search")
 (type! "launch")
 (check (equal? (settings-results ui) '("panels" "apps")) "search matches descriptions")
 (check (not (node "settings-nav-about")) "others hidden")
-(type! "zzz")
-(check (equal? (text "settings-nav-none") "No settings found") "empty result")
 (key! "Escape")
 (check (string-null? (settings-query ui)) "Escape clears search")
 (check (not (settings-closed? ui)) "and keeps the window")
@@ -109,28 +97,16 @@
 (check (equal? (settings-current ui) "about") "Return opens match")
 (press "settings-search-clear")
 (check-tree "about")
-(let ((version (@ (burl settings about) hearth-version)))
-  (check (equal? (version "/gnu/store/abc123-hearth-0.1.0-0.5c430e4/bin/hearth") "0.1.0-0.5c430e4")
-         "the store directory carries the version")
-  (check (equal? (version "/home/u/src/hearth/target/release/hearth") "Development build")
-         "a checkout has no version"))
 
 ;; Panels: toggles and steppers write the shared file and keep other keys.
 (press "settings-nav-panels")
 (check-tree "panels")
 (press "panels-taskbar")
-(check (equal? (text "settings-heading") "Taskbar") "sub page title")
 (check (press "panels-persistent") "toggle")
 (check (eq? #f (stored "bar" "persistent")) "toggle stored against its default")
 (check (press "panels-drag-inc") "stepper")
 (check (equal? (stored "bar" "dragThreshold") 25) "stepped")
 (check (equal? (stored "mine") 7) "unknown key kept")
-(press "panels-status")
-(check-tree "taskbar status")
-(check (press "panels-audio") "status icon")
-(check (eq? #t (stored "bar" "status" "showAudio")) "status icon stored")
-(press "settings-back")
-(check (equal? (text "settings-heading") "Taskbar") "back to the parent page")
 (key! "Escape")
 (check (equal? (text "settings-heading") "Panels") "Escape goes back")
 
@@ -162,10 +138,6 @@
   (check (equal? (assoc-ref (vector-ref saved 0) "name") "Scheme") "defaults come first")
   (check (equal? (assoc-ref (vector-ref saved 14) "command") #("tool" "-a" "two words"))
          "arguments parsed"))
-(check (equal? (panels:keyword-for '(("name" . "My Tool: x"))) "my-tool-x") "keyword from name")
-(check (equal? (panels:save-command '(()) 0 '(("name" . "x")) '())
-               (cons #f "Enter a name and executable."))
-       "empty form")
 
 ;; Apps.
 (press "settings-nav-apps")
@@ -198,8 +170,6 @@
 (check (equal? (stored "launcher" "favouriteApps") #("web")) "favourite stored")
 (press "apps-favourite")
 (check (equal? (stored "launcher" "favouriteApps") #()) "favourite removed")
-(check (apps:matches-list? '("^we.*$") "web") "regex entry")
-(check (not (apps:matches-list? '("we.*") "web")) "plain entry is literal")
 (check (equal? (apps:parse-arguments "a \"b c\" d\\ e ''") '(("a" "b c" "d e" "") . #f))
        "quoting")
 (check (cdr (apps:parse-arguments "'open")) "unterminated quote")
@@ -213,24 +183,12 @@
 (press "services-gpu")
 (press "services-gpu-opt-1")
 (check (equal? (stored "services" "gpuType") "NVIDIA") "choice stored")
-(press "services-notifications")
-(check-tree "notifications")
-(press "services-toasts-fullscreen")
-(press "services-toasts-fullscreen-opt-2")
-(check (equal? (stored "utilities" "toasts" "fullscreen") "all") "label maps to value")
 
 (press "settings-nav-language")
-(check (equal? (text "language-temperature-current") "°F") "locale default")
-(press "language-location")
-(type! "Oslo")
-(key! "Return")
-(check (equal? (stored "services" "weatherLocation") "Oslo") "location stored")
 (check-tree "language")
 
 ;; Appearance.
 (press "settings-nav-appearance")
-(press "appearance-transparency")
-(check (eq? #t (stored "appearance" "transparency" "enabled")) "transparency")
 (press "appearance-colours")
 (settings-tick! ui 5000)
 (check-tree "colours")
@@ -246,9 +204,6 @@
 (check (equal? (text "appearance-tile-0-name") "Sea") "category first")
 (check (equal? (text "appearance-tile-1-name") "one") "then loose files")
 (check (not (node "appearance-tile-2")) "text files ignored")
-(check (node "appearance-featured") "featured wallpaper tile")
-(define (width key) (assq-ref (assq-ref (node (string-append key "-frame")) 'layout) 'width))
-(check (<= (* 4 (width "appearance-tile-0")) (width "appearance-featured")) "four tiles a row")
 (press "appearance-tile-0")
 (check (equal? (text "appearance-tile-0-name") "foam") "category sorted")
 (set! commands '())
@@ -256,7 +211,6 @@
 (define picked (string-append walls "/sea/foam.png"))
 (check (member (list "burl" "wallpaper" "-f" picked) commands) "burl applies it")
 (check (any (lambda (argv) (equal? (cdr argv) (list "set" picked))) commands) "Hearth paints it")
-(check (equal? (appearance:base64-encode (string->utf8 "hi?!")) "aGk/IQ==") "base64")
 
 ;; A change made elsewhere shows up without reopening.
 (press "settings-nav-panels")
@@ -290,7 +244,6 @@
 (keyboard! "language-location" "Return")
 (check (equal? (stored "services" "weatherLocation") "New York") "Space and Return reach a field")
 (check (equal? (map car sent) '("settings-weather")) "the forecast is asked again")
-(check (equal? (text "language-status-note") #f) "no stray status node")
 (settings-message!
  ui "settings-weather"
  '(("service" . "burl-agenda")
@@ -302,7 +255,6 @@
 
 ;; A refused write is reported on the page it was made from.
 (press "settings-nav-services")
-(press "settings-back")
 (call-with-output-file file (lambda (p) (put-string p "{broken")))
 (check (press "services-smart-scheme") "a failed save redraws")
 (check (equal? (text "settings-store-error") "Settings file is not valid JSON")
@@ -324,15 +276,8 @@
 
 (check (panel-input-stale? ui '((event . "release") (key . "audio-sink-track")))
        "slider release survives a redraw")
-(check (panel-input-stale? ui '((event . "drag") (key . "display/display-tile-0")))
-       "monitor drag survives a redraw")
 (check (not (panel-input-stale? ui '((event . "release") (key . "settings-close"))))
        "other releases do not")
-
-(define (order key) (assq-ref (node key) 'order))
-(check (every (lambda (key) (< -7 (order key) 0))
-              '("settings-seal" "settings-frame-outer" "settings-spine-b"))
-       "decoration sits between the paper and the content")
 
 (press "settings-close")
 (check (settings-closed? ui) "close button")

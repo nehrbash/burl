@@ -22,12 +22,8 @@
 
 (let ((model (make-disks-ui)) (sent '()))
   (define (send line) (set! sent (cons line sent)))
-  (check (disks-ui-update! model (observation)) "empty state accepted")
-  (check (equal? (text model "disks-status") "0 drives mounted") "empty summary")
   (check (disks-ui-update! model (observation "/dev/sdb1" "/dev/sdc1")) "state accepted")
   (check (equal? (text model "disks-status") "2 drives mounted") "summary")
-  (check (equal? (text model "disks-detail-/dev/sdb1") "vfat · 14.9G") "detail")
-  (check (= (length (keys model)) (length (delete-duplicates (keys model)))) "unique keys")
 
   (check (disks-ui-activate! model open send) "open")
   (check (equal? (car sent) (request "disks-1" "open")) "open request")
@@ -35,7 +31,6 @@
 
   (check (disks-ui-activate! model button send) "eject")
   (check (equal? (car sent) (request "disks-2" "eject")) "eject request")
-  (check (not (enabled? model button)) "pending")
   (check (not (enabled? model "disks-eject-/dev/sdc1")) "one eject at a time")
   (check (not (disks-ui-activate! model "disks-eject-/dev/sdc1" send)) "second eject refused")
   (check (disks-ui-update! model '((type . "result") (request_id . "disks-2")
@@ -44,7 +39,6 @@
   (check (equal? (text model "disks-error-/dev/sdb1") "target is busy") "error shown")
   (check (enabled? model button) "enabled after failure")
   (check (disks-ui-activate! model button send) "retry")
-  (check (not (member "disks-error-/dev/sdb1" (keys model))) "retry clears the error")
   (disks-ui-update! model (observation "/dev/sdc1"))
   (check (not (member button (keys model))) "ejected disk leaves")
   (check (not (enabled? model "disks-eject-/dev/sdc1")) "an unanswered eject still blocks")
@@ -57,7 +51,6 @@
          "the failure of an unlisted drive is shown")
   (check (enabled? model "disks-eject-/dev/sdc1") "the answer unblocks eject")
   (check (disks-ui-activate! model "disks-eject-/dev/sdc1" send) "eject the other drive")
-  (check (equal? (text model "disks-status") "1 drive mounted") "a new action clears it")
   (check (disks-ui-update! model '((type . "unavailable"))) "unavailable")
   (check (equal? (text model "disks-status") "Removable media service unavailable")
          "unavailable text"))

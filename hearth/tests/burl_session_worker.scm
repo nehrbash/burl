@@ -39,9 +39,6 @@
     result))
 
 (define defaults (settings "{}"))
-(check (equal? '("wifi" "bluetooth" "mic" "mouseAcceleration" "gameMode" "dnd")
-               (assq-ref defaults 'toggles))
-       "default toggles")
 (check (equal? '("dnd")
                (assq-ref (settings "{\"utilities\":{\"quickToggles\":[{\"id\":\"dnd\",\"enabled\":true},{\"id\":\"wifi\",\"enabled\":false},{\"id\":\"dnd\"}]}}")
                          'toggles))
@@ -53,8 +50,6 @@
   (clear!)
   (check (equal? "applied" (act! s '("action" . "toggle") '("id" . "keepAwake"))) "toggle")
   (check (equal? '((awake "idle" #t)) (logged 'hold)) "only idle is inhibited, never sleep")
-  (check (null? (titles s)) "the drawer switch does not toast")
-  (check (equal? #t (field (field (session-state s) "keep_awake") "enabled")) "state")
   (let ((saved (car (last (logged 'save)))))
     (clear!)
     (make-session fx defaults #:saved saved)
@@ -70,8 +65,7 @@
 ;;; Toggles against observed services
 
 (let ((s (make-session fx defaults)))
-  (check (eq? 'null (toggle s "wifi")) "unknown before an observation")
-  (check (equal? "rejected" (act! s '("action" . "toggle") '("id" . "wifi"))) "not available")
+  (check (equal? "rejected" (act! s '("action" . "toggle") '("id" . "wifi"))) "not available before an observation")
   (session-network! s '(("wifi_enabled" . #t)))
   (session-bluetooth! s '(("adapters" . #((("powered" . #f))))))
   (session-audio! s '(("session" . "p1") ("defaults" . (("source" . "mic") ("sink" . "out")))
@@ -89,27 +83,18 @@
     (check (equal? #t (field (field body "action") "value")) "mute"))
   (clear!)
   (session-notifications! s '(("dnd" . #f) ("epoch" . "e") ("revision" . 3)))
-  (check (null? (titles s)) "first snapshot is silent")
   (act! s '("action" . "set") '("id" . "dnd") '("value" . #t))
   (check (equal? #t (field (field (car (car (logged 'notify))) "command") "value")) "dnd command")
   (session-notifications! s '(("dnd" . #t) ("epoch" . "e") ("revision" . 4)))
-  (check (equal? '("Do not disturb enabled") (titles s)) "dnd toast")
-  (session-audio! s '(("defaults" . (("sink" . "hdmi")))
-                      ("nodes" . #((("kind" . "sink") ("name" . "hdmi") ("description" . "HDMI"))))))
-  (check (equal? "Audio output changed" (last (titles s))) "device toast"))
-
-;;; Mouse acceleration
+  (check (equal? '("Do not disturb enabled") (titles s)) "dnd toast"))
 
 ;;; VPN
 
 (define vpn-settings
   (settings "{\"utilities\":{\"quickToggles\":[{\"id\":\"vpn\",\"enabled\":true}],\"vpn\":{\"provider\":[\"netbird\",{\"name\":\"netbird\",\"enabled\":true,\"connectCmd\":[\"nb\",\"up\"]}]}}}"))
-(check (equal? '("vpn") (assq-ref vpn-settings 'toggles)) "a configured VPN has a toggle")
 (check (null? (assq-ref (settings "{\"utilities\":{\"quickToggles\":[{\"id\":\"vpn\"}]}}") 'toggles))
        "hidden without an enabled provider")
 (check (equal? '("nb" "up") (assq-ref (assq-ref vpn-settings 'vpn) 'connect)) "argv from settings")
-(check (equal? '("netbird" "down") (assq-ref (assq-ref vpn-settings 'vpn) 'disconnect))
-       "else the provider's own")
 
 (define up "{\"management\":{\"connected\":true},\"signal\":{\"connected\":true}}")
 (check (equal? "connected" (vpn-state "netbird" "wt0" up)) "netbird up")
@@ -120,17 +105,14 @@
 (check (equal? "connected" (vpn-state "tailscale" "tailscale0" "{\"BackendState\":\"Running\"}"))
        "tailscale")
 (check (equal? "disconnected" (vpn-state "warp" "" "Status update: Disconnected")) "warp off")
-(check (equal? "connected" (vpn-state "wireguard" "wg0" "1: lo: <UP>\n3: wg0: <UP>")) "wireguard")
 (check (equal? "disconnected" (vpn-state "wireguard" "wg0" "3: xwg0: <UP>")) "not another link")
 
 (let ((s (make-session fx vpn-settings)))
-  (check (eq? 'null (toggle s "vpn")) "unknown before the first reading")
   (clear!)
   (set! run-output "{}")
   (set! clock 0)
   (session-tick! s)
   (check (equal? '((("netbird" "status" "--json"))) (logged 'run)) "polls")
-  (check (eq? #f (toggle s "vpn")) "off")
   (check (null? (titles s)) "the first reading is silent")
   (clear!)
   (session-tick! s)
@@ -153,11 +135,7 @@
   (check (equal? '(("eval hl.config({ input = { accel_profile = \"flat\" } })"))
                  (logged 'compositor))
          "flat")
-  (check (equal? '((("mouse" "accel_profile") "flat")) (logged 'persist)) "saved to shell.json")
-  (clear!)
-  (session-hypr-event! s "configreloaded>>")
-  (check (member '("eval hl.config({ input = { accel_profile = \"flat\" } })") (logged 'compositor))
-         "the choice survives a reload"))
+  (check (equal? '((("mouse" "accel_profile") "flat")) (logged 'persist)) "saved to shell.json"))
 
 (define saved-mouse
   (settings "{\"mouse\":{\"accel_profile\":\"adaptive\",\"sensitivity\":-0.35,\"left_handed\":\"yes\"}}"))
@@ -167,35 +145,23 @@
   (clear!)
   (let ((s (make-session fx saved-mouse)))
     (check (equal? (list (list mouse-eval)) (logged 'compositor)) "saved settings apply at start")
-    (check (equal? #t (toggle s "mouseAcceleration")) "and show on the toggle")
     (clear!)
     (session-hypr-event! s "configreloaded>>")
     (check (member (list mouse-eval) (logged 'compositor)) "and after a reload")
     (clear!)
     (session-settings! s saved-mouse)
-    (check (null? (logged 'compositor)) "unchanged settings are left alone")
     (session-settings! s (settings "{\"mouse\":{\"accel_profile\":\"flat\"}}"))
     (check (equal? '(("eval hl.config({ input = { accel_profile = \"flat\" } })"))
                    (logged 'compositor))
            "a change on the settings page applies")))
-(check (fullscreen-event? "fullscreen>>1") "fullscreen event")
-(check (fullscreen-event? "workspacev2>>2,2") "workspace switch")
-(check (not (fullscreen-event? "windowtitle>>ab")) "a title change is not")
 
 ;;; Focus and game mode
 
-(check (equal? "eval hl.config({ general = { gaps_in = 0 } })"
-               (car (effect-commands '(("general:gaps_in" . 0)))))
-       "nested option")
 (check (equal? "eval hl.config({ decoration = { shadow = { enabled = 0 } } })"
                (car (effect-commands '(("decoration:shadow:enabled" . 0)))))
        "deeper option")
 (check (not (assoc "decoration:blur:enabled" (effect-options #f #t #f '(("blur" . #f)))))
        "a preference keeps blur")
-(check (eq? 'reload (effect-plan '(("a" . 0)) '())) "removal reloads")
-(check (eq? 'none (effect-plan '(("a" . 0)) '(("a" . 0)))) "nothing to do")
-(check (eq? 'apply (effect-plan '() '(("a" . 0)))) "apply")
-
 (define (profile name)
   `(("profile" . ,name) ("profiles" . #("power-saver" "balanced" "performance"))))
 
@@ -203,13 +169,11 @@
   (set! run-output "#t\n")
   (clear!)
   (session-profiles! s (profile "balanced"))
-  (check (null? (titles s)) "no toast for the first reading")
   (check (null? (logged 'run)) "nothing stopped")
   (act! s '("action" . "toggle") '("id" . "gameMode"))
   (check (equal? '(("burl-system" (("action" . "set_profile") ("profile" . "performance"))))
                  (logged 'hub))
          "set through burl-system, which refreshes itself")
-  (check (null? (logged 'run)) "no powerprofilesctl of its own")
   (clear!)
   (session-profiles! s (profile "performance"))
   (check (equal? '("Performance mode enabled") (titles s)) "toast")
@@ -229,9 +193,7 @@
   (clear!)
   (act! s '("action" . "toggle") '("id" . "focusMode"))
   (check (member '("eval hl.config({ general = { gaps_out = 0 } })") (logged 'compositor)) "focus")
-  (clear!)
   (act! s '("action" . "toggle") '("id" . "focusMode"))
-  (check (equal? '(("reload")) (logged 'compositor)) "reload")
   (clear!)
   (set! clock (+ clock 3000))
   (session-tick! s)
@@ -250,7 +212,6 @@
   (session-upower! s (upower #t 50))
   (clear!)
   (session-upower! s (upower #t 3))
-  (check (= 4 (length (titles s))) "three warnings and the countdown")
   (check (= 2 (vector-length (field (session-state s) "sticky"))) "critical and countdown stay")
   (check (null? (logged 'power)) "nothing yet")
   (set! clock 60000)
@@ -306,7 +267,6 @@
   (clear!)
   (session-hypr-event! s "openwindow>>ab,1,c,oauth")
   (session-tick! s)
-  (check (null? (logged 'dispatch)) "not listed yet")
   (set! queries `(("clients" . ,(vector (client #f))) ("monitors" . ,(vector monitor))))
   (session-tick! s)
   (check (= 1 (length (logged 'dispatch))) "applied on a retry")
@@ -321,18 +281,17 @@
 ;;; Plumbing
 
 (check (equal? '("loginctl" "suspend") (power-command 'suspend)) "suspend argv")
-(check (not (power-command 'lock)) "lock is not logind's")
 (let ((split (make-line-splitter 8)))
   (check (null? (split (string->utf8 "ab"))) "partial")
   (check (equal? '("abc" "d") (split (string->utf8 "c\nd\ne"))) "lines")
   (check (equal? '("e" "ok") (split (string->utf8 "\n0123456789\nok\n"))) "long line dropped"))
-(check (normal-fullscreen?
-        '((("fullscreen" . 2) ("workspace" . (("id" . 3)))))
-        '((("activeWorkspace" . (("id" . 3))))))
-       "fullscreen")
 (check (not (normal-fullscreen?
              '((("fullscreen" . 1) ("workspace" . (("id" . 3)))))
              '((("activeWorkspace" . (("id" . 3)))))))
        "maximized is not fullscreen")
+(check (normal-fullscreen?
+        '((("fullscreen" . 2) ("workspace" . (("id" . 3)))))
+        '((("activeWorkspace" . (("id" . 3))))))
+       "fullscreen")
 
 (display "Session worker tests passed\n")

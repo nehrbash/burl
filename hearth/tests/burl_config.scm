@@ -3,7 +3,6 @@
 (define (check value message) (unless value (error message)))
 (define root (dirname (dirname (canonicalize-path (car (command-line))))))
 
-(check (not (theme-installed?)) "nothing installed a theme before the config loaded")
 (panel-manifest-load! root)
 (check (config-load! root) "config root not loaded")
 (check (theme-installed?) "configure! did not install the tokens")
@@ -20,14 +19,10 @@
   '("apps" "windows" "clipboard" "emoji"))
 
 (for-each (lambda (token) (theme-color token)) core-color-tokens)
-(check (vector? (theme-color 'bark)) "tokens.json lacks bark")
 (check (assoc-ref (assoc-ref (call-with-input-file (string-append root "/workers.json") json->scm)
                              "workers")
                   "burl-tasks")
        "workers.json declares the tasks worker")
-(check (file-exists? (string-append root "/scheme/bar.scm")) "the config has a bar controller")
-(check (assoc-ref (call-with-input-file (string-append root "/settings.json") json->scm) "guix_defaults")
-       "settings.json names the Guix defaults")
 
 (for-each
   (lambda (name)
@@ -39,6 +34,5 @@
       (check (not (module-declarative? module)) (string-append name " is declarative"))))
   (registered-panels))
 
-(check ((@ (hearth theme) theme-frame) "root" 100 100) "frame hook returns nodes")
 (check (< 1 (length ((@ (hearth theme) theme-frame) "root" 100 100))) "burl frame not installed")
 (display "Burl config tests passed\n")

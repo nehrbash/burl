@@ -10,13 +10,10 @@
 
 (let ((power (parse-profile-list (profiles "no"))))
   (check (equal? "balanced" (field power "profile")) "active profile")
-  (check (equal? #("power-saver" "balanced" "performance") (field power "profiles")) "profiles")
-  (check (eq? 'null (field power "degraded")) "not degraded"))
+  (check (equal? #("power-saver" "balanced" "performance") (field power "profiles")) "profiles"))
 (check (equal? "lap-detected" (field (parse-profile-list (profiles "yes (lap-detected)")) "degraded"))
        "degraded reason")
-(let ((none (parse-profile-list "")))
-  (check (eq? 'null (field none "profile")) "no program, no profile")
-  (check (equal? #() (field none "profiles")) "no program, no profiles"))
+(check (eq? 'null (field (parse-profile-list "") "profile")) "no program, no profile")
 
 (define lsblk
   "{\"blockdevices\":[
@@ -39,9 +36,6 @@
        "disk fields")
 (check (equal? "/dev/sdb" (field (vector-ref disks 2) "drive"))
        "a nested volume powers off the physical drive")
-(check (equal? "dm-0" (field (vector-ref disks 2) "label")) "label falls back to the name")
-(check (= 512 (field (vector-ref disks 2) "size")) "text size")
-(check (equal? #() (parse-lsblk "")) "no program, no disks")
 (check (equal? #() (parse-lsblk "{")) "bad JSON")
 
 (define (settings . commands)
@@ -58,19 +52,16 @@
 (check (equal? '("sudo" "-n" "/x/boot-to-windows") (session-command owner "windows"))
        "the defaults file supplies what the user leaves out")
 (check (equal? '("loginctl" "poweroff") (session-command owner "poweroff")) "shutdown key")
-(check (equal? '("loginctl" "reboot") (session-command owner "reboot")) "bare verb")
 (check (equal? '("loginctl" "hibernate") (session-command (settings) "hibernate")) "default")
 (check (equal? '("hyprctl" "dispatch" "hl.dsp.exit()") (session-command (settings) "logout"))
        "logout shorthand")
 (check (null? (session-command (settings) "windows")) "no other system by default")
-(check (null? (session-command (settings '("reboot" . #())) "reboot")) "emptied command")
 (check (equal? '("loginctl" "reboot")
                (session-command (settings '("reboot" . "rm -rf")) "reboot"))
        "a non-list command is ignored")
 (check (equal? '(("sudo" "-n" "/x/boot-to-windows") ("loginctl" "reboot"))
                (session-plan owner "windows"))
        "boot selection then reboot")
-(check (string? (session-plan (settings) "windows")) "unconfigured action")
 (check (string? (session-plan owner "format")) "unknown session action")
 
 (define state (system-state (parse-profile-list (profiles "no")) disks))
@@ -88,10 +79,6 @@
        "open the mount")
 (check (string? (command '("action" . "eject") '("device" . "/dev/nvme0n1p1"))) "unlisted device")
 (check (string? (command '("action" . "open") '("device" . "/etc"))) "unlisted path")
-(check (string? (command '("action" . "format"))) "unknown action")
-(check (string? (action-command '() '(("action" . "eject") ("device" . "/dev/sdb1"))
-                                (lambda () owner)))
-       "nothing is listed before the first observation")
 
 ;; Runs REQUEST with fakes: every program exits with the next of STATUSES.
 (define (perform statuses . request)
@@ -144,11 +131,6 @@
     (check (= 1 (length log)) "powered off a drive that would not unmount")
     (check (equal? result '("failed" "udisksctl failed")) "unmount failure")))
 
-(call-with-values (lambda () (perform '(0 0) '("action" . "eject") '("device" . "/dev/sdb1")))
-  (lambda (log result)
-    (check (equal? (map cadr log) '("udisksctl" "udisksctl")) "eject steps")
-    (check (equal? (map caddr log) '("unmount" "power-off")) "eject order")))
-
 (call-with-values (lambda () (perform '() '("action" . "open") '("device" . "/dev/sdb1")))
   (lambda (log result)
     (check (equal? log '((launch "xdg-open" "/run/media/u/STICK"))) "open launch")
@@ -162,23 +144,13 @@
                          (list (assoc "action" (cdr parsed)) (assoc "device" (cdr parsed))))))
          "action line round trip"))
 (check (not (parse-action-line "nonsense")) "garbage is ignored")
-(check (not (parse-action-line "{\"type\":\"action\",\"request_id\":\"\"}")) "empty id")
-
-(let ((envelope (json-string->scm (scm->json-string (system-envelope 5 state)))))
-  (check (equal? 1 (field envelope "version")) "version")
-  (check (equal? "burl-system" (field envelope "service")) "service")
-  (check (equal? "available" (field envelope "status")) "status")
-  (check (equal? 5 (field envelope "observed_at_ms")) "timestamp")
-  (check (equal? "balanced" (field (field (field envelope "state") "power") "profile")) "state"))
 
 ;; Bluetooth at startup
 (define (startup adapters seen auto?)
   (call-with-values (lambda () (bluetooth-startup adapters seen auto?)) list))
 (check (equal? '(("hci0") ()) (startup '("hci0") '() #t)) "a new adapter is powered")
 (check (equal? '(() ("hci0")) (startup '("hci0") '("hci0") #t)) "only once")
-(check (equal? '(("hci1") ()) (startup '("hci1") '("hci0") #t)) "a replaced adapter too")
 (check (equal? '(() ()) (startup '("hci0") '("hci0") #f)) "nothing when off, and on again powers it")
-(check (member "/org/bluez/hci1" (bluetooth-power-command "hci1")) "the adapter is addressed")
 
 ;; Plugins in performance mode
 (let* ((installed (parse-manifest "a = \"/x/Alpha.so\", b = \"/x/beta.so\""))

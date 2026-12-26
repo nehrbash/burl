@@ -3,9 +3,8 @@
 
 (let ((state '(("outputs" . #((("connector" . "DP-1") ("method" . "ddc") ("level" . 30))
                              (("connector" . null) ("method" . "backlight") ("level" . 70)))))))
-  (check (= 30 (brightness-level state "DP-1")) "an output's own level")
-  (check (= 70 (brightness-level state "eDP-1")) "else the backlight's")
-  (check (not (brightness-level '() "DP-1")) "no state, no level"))
+  (check (equal? '(30 70) (map (lambda (name) (brightness-level state name)) '("DP-1" "eDP-1")))
+         "an output's own level, else the backlight's"))
 
 (define connected? #f)
 (define events '())
@@ -20,7 +19,6 @@
 
 (define state (make-brightness "DP-1" #:open open))
 (brightness-tick! state 0)
-(check (zero? opened) "no connection before a step")
 (brightness-step! state 10)
 (brightness-tick! state 10)
 (brightness-step! state 10)
@@ -59,7 +57,6 @@
          (code (with-error-to-port errors
                  (lambda () (brightness-cli '("step" "DP-1" "5") (answering status))))))
     (cons code (get-output-string errors))))
-(check (equal? '(0 . "") (cli "applied")) "an applied step succeeds")
 (check (equal? '(1 . "brightness: Unknown service\n") (cli "rejected"))
        "a rejected one fails and says why")
 

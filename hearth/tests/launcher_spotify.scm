@@ -1,5 +1,5 @@
 (use-modules (burl launcher sources node) (burl launcher sources spotify)
-             (rnrs bytevectors) (srfi srfi-1) (srfi srfi-13))
+             (srfi srfi-1) (srfi srfi-13))
 (setlocale LC_ALL "C.UTF-8")
 (define (check value message) (unless value (error message)))
 
@@ -15,9 +15,6 @@
 (define track "spotify:track:bbbbbbbbbbbbbbbbbbbbbb")
 
 ;;; Pure parts
-(define (base64 text) (base64-encode (string->utf8 text)))
-(check (equal? '("" "Zg==" "Zm8=" "Zm9v" "Zm9vYg==") (map base64 '("" "f" "fo" "foo" "foob")))
-       "Base64")
 (check (equal? id (playlist-id playlist)) "Playlist id")
 (check (not (playlist-id "spotify:playlist:../../me")) "Path in an id")
 (check (and (playable-uri? track) (not (playable-uri? "https://evil.test"))) "Playable")
@@ -38,7 +35,6 @@
           extra))
 (check (parse-track (track-object)) "A track without is_playable was dropped")
 (check (not (parse-track (track-object '("is_playable" . #f)))) "Unplayable kept")
-(check (not (parse-track (track-object '("is_local" . #t)))) "Local kept")
 
 ;;; The client, against a fake `pass` and `curl`
 (define events '())

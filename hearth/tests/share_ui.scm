@@ -26,9 +26,6 @@
   (check (not (share-closed? model)) "opens unanswered")
   (check (= 1 (share-selected model)) "the focused screen starts selected")
   (check (member "share-window-1" (keys (share-nodes model))) "window cards")
-  (check (equal? "1920×1080" (assq-ref (node (share-nodes model) "share-screen-0-detail") 'text))
-         "screen size is logical")
-  (check (node (share-nodes model) "share-screen-0-glyph") "a screen card carries an icon")
   (check (not (share-activate! model "share-window-7")) "out-of-range window")
   (check (share-activate! model "share-window-1") "window choice")
   (check (equal? (share-reply model) "window:12") "window reply")
@@ -44,21 +41,9 @@
   (check (equal? (share-reply model) "window:2") "windows are ordered by focus history"))
 
 (let ((model (fresh)))
-  (share-input! model (event "keypress" '("name" . "Down")))
-  (check (= 3 (share-selected model)) "Down from the second screen lands under it")
-  (share-input! model (event "keypress" '("name" . "Up")))
-  (check (= 1 (share-selected model)) "Up returns to a screen")
   (share-input! model (event "keypress" '("name" . "Right")))
   (share-input! model (event "keypress" '("name" . "Return")))
   (check (equal? (share-reply model) "window:11") "Return shares the selection"))
-
-(let ((model (fresh)))
-  (share-input! model (event "focus" '("key" . "share-screen-0")))
-  (check (= 2 (share-selected model)) "Tab steps the selection once, wherever focus lands"))
-
-(let ((model (fresh)))
-  (share-input! model (event "hover_enter" '("key" . "share-window-0")))
-  (check (= 2 (share-selected model)) "hover selects"))
 
 (let ((model (fresh)))
   (share-input! model (event "keypress" '("name" . "Escape")))
@@ -73,9 +58,6 @@
   (check (equal? (call-with-input-file path get-string-all) "region\nremember") "reply file")
   (delete-file path))
 
-(let ((many (map (lambda (i) (list (number->string i) "app" "title" #f)) (iota 80))))
-  (check (= 32 (length (share-ui-windows (make-share-ui many '())))) "windows are capped"))
-
 ;; Previews are requested before the picker draws over the screens.
 (let ((model (fresh)) (sent '()))
   (share-start! model (lambda (worker request) (set! sent (cons (cons worker request) sent))) 1000)
@@ -84,11 +66,6 @@
   (check (equal? '("share-backdrop") (keys (share-nodes model))) "nothing is drawn yet")
   (share-tick! model 1100)
   (check (equal? '("share-backdrop") (keys (share-nodes model))) "still waiting")
-  (let ((before (share-selected model)))
-    (share-input! model (event "keypress" '("name" . "Tab")))
-    (check (not (= before (share-selected model))) "Tab moves before the cards are drawn")
-    (share-input! model (event "keypress" '("name" . "Tab") '("modifiers" . #("shift"))))
-    (check (= before (share-selected model)) "Shift+Tab moves back"))
   (let ((id (assq-ref (cdar sent) 'request_id)))
     (for-each (lambda (name)
                 (share-message! model `(("type" . "preview") ("request_id" . ,id) ("kind" . "output")

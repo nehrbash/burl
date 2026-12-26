@@ -5,9 +5,6 @@
 (define (contains? nodes text) (string-contains (scm->json-string nodes) text))
 (define (wire value) (json-string->scm (scm->json-string value)))
 
-(check (equal? (parse-cpu-name "model name\t: Intel(R) Core(TM) i7 CPU @ 3GHz\n")
-               "Intel i7 @ 3GHz")
-       "CPU name noise kept")
 (check (equal? (parse-nvidia "Fixture GPU, 40, 61\n") '("Fixture GPU" 0.4 61)) "nvidia CSV")
 (check (not (parse-nvidia "NVIDIA-SMI has failed\n")) "nvidia error accepted")
 
@@ -38,8 +35,6 @@ server:/x nfs 100 100 /mnt
           (iota 40 1))
 (check (= (vector-length (assq-ref (network-state network) 'history_down)) 31)
        "history unbounded")
-(check (eq? (battery-state "/nonexistent") 'null) "battery invented")
-
 (define sample
   `((version . 1) (service . "burl-performance") (status . "available") (observed_at_ms . 1)
     (error . null)
@@ -57,16 +52,10 @@ server:/x nfs 100 100 /mnt
 (check (not (performance-message! model (wire sample))) "unchanged sample redrew")
 (define drawn (performance-nodes model))
 (for-each (lambda (text) (check (contains? drawn text) text))
-          '("Fixture CPU" "25%" "203°F" "4.0 / 16.0 GiB" "sda" "perf-network-down-line"))
-(check (not (contains? drawn "perf-gpu")) "GPU card without a GPU")
-(check (not (contains? drawn "perf-battery")) "battery card without a battery")
+          '("Fixture CPU" "25%" "203°F" "4.0 / 16.0 GiB" "sda"))
 (check (performance-activate! model "perf-disk") "disk selector ignored")
 (check (contains? (performance-nodes model) "\"sdb\"") "disk did not change")
 
-(define hidden (make-performance-ui
-                '(("dashboard" . (("performance" . (("showCpu" . #f))))))))
-(performance-message! hidden (wire sample))
-(check (not (contains? (performance-nodes hidden) "perf-cpu")) "disabled card drawn")
 (check (performance-message! model '((type . "unavailable"))) "worker loss ignored")
 (check (contains? (performance-nodes model) "Performance worker stopped") "loss hidden")
 

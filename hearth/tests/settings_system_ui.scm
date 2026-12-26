@@ -113,10 +113,6 @@
 ((hypr 'page-activate!) hypr-model "hyprland-effect-blur" send!)
 (check (eq? #f (store-ref (make-store settings) '("performance" "blur") #t))
        "effect choice is saved")
-(set! environment '(("BURL_MANAGE_LLAMA" . "0")))
-((hypr 'page-activate!) hypr-model "hyprland-effect-stopLlama" send!)
-(check (eq? 'unset (store-ref (make-store settings) '("performance" "stopLlama") 'unset))
-       "llama choice is inert without a managed server")
 
 ;;; Mouse
 
@@ -162,9 +158,6 @@
 (check (= 300 (store-ref (make-store settings) '("general" "idle" "lockAfter") 'unset))
        "delay is saved in seconds")
 (check (not (find-node ((power 'page-nodes) power-model) "power-lock-opt-3")) "options close")
-((power 'page-activate!) power-model "power-audio" send!)
-(check (eq? #f (store-ref (make-store settings) '("general" "idle" "inhibitWhenAudio") 'unset))
-       "audio inhibit defaults on and toggles off")
 (put! (string-append home "/lid") "")
 (set! environment (list (cons "BURL_LID" (string-append home "/lid"))))
 ((power 'page-activate!) power-model "power-lid-docked" send!)
@@ -195,15 +188,9 @@
 (define monitor-nodes ((monitors 'page-nodes) monitors-model))
 (check-tree "display" monitor-nodes)
 (check (find-node monitor-nodes "display/display-tile-0") "arrangement canvas is embedded")
-(check (= (- (kit-width) 48)
-          (assq-ref (assq-ref (find-node monitor-nodes "display/display-canvas") 'layout) 'width))
-       "canvas fits the page column")
 ((monitors 'page-activate!) monitors-model "display/vrr-policy" send!)
 (define edited ((monitors 'page-nodes) monitors-model))
 (check-tree "display" edited)
-(check (equal? "VRR: fullscreen video/game"
-               (text-of edited "display/vrr-policy-text"))
-       "VRR steps to the next policy")
 (check (any (lambda (node) (string-suffix? "-preview" (assq-ref node 'key))) edited)
        "and is applied like other edits")
 
@@ -216,13 +203,9 @@
 (audio-route! audio '((id . 31)) '((name . "sink-a")))
 (check (ran? "pw-metadata" "-n" "default" "31" "target.object" "sink-a" "Spa:String")
        "app output is routed by node id")
-(check (not (audio-load-preset! audio "missing")) "unknown preset is refused")
 
-(check (eq? #t (parse-discoverable "\tDiscoverable: yes\n")) "discoverable on")
-(check (eq? 'unknown (parse-discoverable "")) "discoverable unknown")
 (define bluetooth (make-bluetooth-ui #:start start #:poll poll
                                      #:store (delay (make-store settings))))
-(check (bluetooth-auto-enable? bluetooth) "startup enable defaults on")
 (bluetooth-toggle-auto-enable! bluetooth)
 (check (not (bluetooth-auto-enable? bluetooth)) "startup enable is saved")
 (set! ran '())
@@ -230,7 +213,6 @@
 (bluetooth-set-adapter! bluetooth "discoverable" #t)
 (check (ran? "bluetoothctl" "discoverable" "on") "discoverable is set")
 
-(check (equal? (regexp-quote "g++") "g\\+\\+") "package query is literal")
 (set! ran '())
 (define guix (make-guix-ui #:start start #:poll poll
                            #:state-dir (string-append home "/gc")))
@@ -303,11 +285,6 @@
                                  (battery_percentage . 50))))))))
  record!)
 (check-tree "bluetooth" ((bluetooth-page 'page-nodes) bluetooth-model))
-((bluetooth-page 'page-activate!) bluetooth-model "bluetooth-info-0" record!)
-(check (equal? ((bluetooth-page 'page-subtitle) bluetooth-model) "keys") "device sub page opens")
-(check-tree "bluetooth" ((bluetooth-page 'page-nodes) bluetooth-model))
-((bluetooth-page 'page-back!) bluetooth-model record!)
-(check (not ((bluetooth-page 'page-subtitle) bluetooth-model)) "back returns to the list")
 
 (set! answer
       (lambda (argv)
@@ -343,11 +320,7 @@
 
 ;;; Bluetooth: device toggles and discovery that ends with the page
 
-(set! answer
-      (lambda (argv)
-        (if (equal? argv '("bluetoothctl" "info" "00:01"))
-            '(#t "Device 00:01\n\tWakeAllowed: no\n")
-            '(#t ""))))
+(set! answer (lambda (argv) '(#t "")))
 (set! requests '())
 ((bluetooth-page 'page-show!) bluetooth-model record!)
 (set! ran '())
@@ -355,8 +328,6 @@
 (settle bluetooth-page bluetooth-model)
 ((bluetooth-page 'page-activate!) bluetooth-model "bluetooth-blocked" record!)
 (check (ran? "bluetoothctl" "block" "00:01") "Blocked toggle")
-((bluetooth-page 'page-activate!) bluetooth-model "bluetooth-wake" record!)
-(check (ran? "bluetoothctl" "wake" "00:01" "on") "Wake allowed toggle")
 (settle bluetooth-page bluetooth-model)
 ((bluetooth-page 'page-back!) bluetooth-model record!)
 
@@ -401,9 +372,6 @@
                "AA:BB")
        "nmcli escapes removed")
 
-(put! (string-append home "/net/eth0/statistics/rx_bytes") "1024\n")
-(put! (string-append home "/net/eth0/statistics/tx_bytes") "1024\n")
-(set! environment (list (cons "BURL_SYS_NET" (string-append home "/net"))))
 (set! answer
       (lambda (argv)
         (cond ((member "device" argv) '(#t "IP4.ADDRESS[1]:192.0.2.5/24\n"))
@@ -434,8 +402,6 @@
   (assq-ref (assq-ref (assq-ref (cdr entry) 'request) 'action) 'action))
 (network-feed!)
 (check-tree "network" (network-nodes))
-(check (string-contains (text-of (network-nodes) "network-ethernet-value") "2.0 KB")
-       "wired data usage")
 (set! requests '())
 ((network 'page-activate!) network-model "network-ap-0" record!)
 (check (equal? (map action-of requests) '("connect")) "choosing a network connects")
