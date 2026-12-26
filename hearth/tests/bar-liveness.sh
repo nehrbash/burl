@@ -29,10 +29,11 @@ for _ in $(seq 50); do [ -S "$dir/ui.sock" ] && break; sleep 0.1; done
 # A stand-in for the supervisor: respawn after one second.
 (
   hang=${BAR_HANG_AFTER_MS:-3000}
-  while :; do
+  # The trap ends this shell but not a hung controller, hence the timeout.
+  while [ -d "$dir" ]; do
     BURL_BAR_TRACE=1 BAR_HANG_AFTER_MS=$hang \
     GUILE_LOAD_PATH="$HOME/src/hearth/scheme:$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}" \
-      guile --no-auto-compile "$root/tests/bar_hang.scm" --ui-socket "$dir/ui.sock" \
+      timeout 60 guile --no-auto-compile "$root/tests/bar_hang.scm" --ui-socket "$dir/ui.sock" \
         --bin "$bin" --config "$config" -- "$output" 60 right 2>&1 | stamp
     printf '%s controller exited\n' "$(date +%s.%N)"
     hang=
