@@ -989,8 +989,10 @@
        ((and (equal? (field message "type") "input")
              (equal? (field message "channel") channel)
              (equal? (field message "epoch") (ui-epoch connection))
-             (equal? (field message "seq") (ui-applied-seq connection))
-             (equal? (field message "seq") (ui-seq connection)))
+             ;; Each wheel step redraws the bar, so the next one names an older scene.
+             (or (equal? (field message "event") "scroll")
+                 (and (equal? (field message "seq") (ui-applied-seq connection))
+                      (equal? (field message "seq") (ui-seq connection)))))
         (catch #t
           (lambda ()
             (let ((key (field message "key")))
@@ -1069,7 +1071,7 @@
                                       (hub-client-read-port hub))))
              (write-ports (filter-map identity (list (hub-client-write-port hub))))
              (hub-wait (hub-client-timeout hub))
-             (wait-ms (min 100 (or hub-wait 100))))
+             (wait-ms (min 100 (or hub-wait 100) (or (hover-wait hover (now)) 100))))
         (select ports write-ports '() (quotient wait-ms 1000) (* 1000 (remainder wait-ms 1000)))))
     (dynamic-wind
       (lambda () #t)

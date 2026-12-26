@@ -1,7 +1,7 @@
 (define-module (burl hover)
   #:use-module (srfi srfi-9)
   #:export (make-hover hover-enter! hover-leave! hover-key hover-open hover-pinned? hover-pin!
-            hover-closing! hover-closed! hover-quiet! hover-step!))
+            hover-closing! hover-closed! hover-quiet! hover-step! hover-wait))
 
 ;; When a hover popout opens and closes. The owner reports what the pointer
 ;; does, calls `hover-step!` regularly and does what it answers.
@@ -50,6 +50,12 @@
   (set-pinned! hover #f)
   (set-closing! hover #f)
   (set-away! hover #f))
+
+;; Milliseconds until the control under the pointer may open, or #f.
+(define (hover-wait hover now)
+  (and (hover-key hover) (not (hover-open hover))
+       (let ((left (- (+ (since hover) dwell-ms) now)))
+         (and (positive? left) (inexact->exact (ceiling left))))))
 
 ;; 'open to open the popout of `hover-key`, 'close to close the open one, or #f.
 ;; OPENABLE? tells whether a control has a popout; INSIDE? whether the pointer is
