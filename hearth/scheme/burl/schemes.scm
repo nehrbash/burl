@@ -93,7 +93,7 @@
   (list "burl" "scheme" "set" "--variant" variant))
 
 (define theme-roles
-  '((background . "surface") (surface . "surfaceContainer")
+  '((background . "surfaceContainerLowest") (surface . "surfaceContainer")
     (surface-raised . "surfaceContainerHigh") (primary . "primary")
     (primary-soft . "primaryContainer") (on-primary . "onPrimary")
     (accent . "tertiary") (text . "onSurface") (text-muted . "onSurfaceVariant")

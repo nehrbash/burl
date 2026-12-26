@@ -2,21 +2,20 @@
   #:declarative? #f
   #:use-module (burl settings kit)
   #:use-module (burl settings store)
+  #:use-module (burl hyprland-plugins)
   #:use-module (json)
   #:use-module (ice-9 match)
-  #:use-module (ice-9 regex)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show!
-            parse-manifest loader-settings plugin-entries))
+            page-tick! page-message! page-worker-specs page-show!)
+  #:re-export (parse-manifest loader-settings plugin-entries))
 
 (define page-id "hyprland")
 (define page-title "Hyprland")
 (define page-icon "tune")
 
-(define max-plugins 32)
 (define timeout-ms 5000)
 
 (define effects
@@ -32,63 +31,6 @@
     ("releaseScenes" "Release closed Burl scenes" "Reduces memory use; reopening may take longer")
     ("stopLlama" "Stop the local AI server"
      "Restarts it on exit only if performance mode stopped it")))
-
-;;; Policy
-
-;; ((ID . PATH) ...) for every quoted absolute .so path in the manifest.
-(define (parse-manifest text)
-  (let loop ((matches (list-matches "\"([^\"\n]+\\.so)\"" text)) (found '()))
-    (if (or (null? matches) (= (length found) max-plugins))
-        (reverse found)
-        (let* ((path (match:substring (car matches) 1))
-               (name (basename path))
-               (id (string-downcase (substring name 0 (- (string-length name) 3)))))
-          (loop (cdr matches)
-                (if (and (string-prefix? "/" path) (not (string-index path #\\))
-                         (not (assoc id found)))
-                    (acons id path found)
-                    found))))))
-
-(define (flag choice key)
-  (let ((entry (and (pair? choice) (assoc key choice))))
-    (and entry (boolean? (cdr entry)) entry)))
-
-(define (on? choice key)
-  (let ((entry (flag choice key))) (and entry (cdr entry))))
-
-(define (desired choice performance?)
-  (and (on? choice "enabled")
-       (not (and performance? (on? choice "disableInPerformance")))))
-
-;; The Lua table Hyprland's startup configuration reads.
-(define (loader-settings choices performance?)
-  (string-append
-   "return {\n"
-   (string-join
-    (filter-map (match-lambda
-                  ((id . choice)
-                   (and (string-match "^[a-z0-9_-]+$" id) (flag choice "enabled")
-                        (format #f "  [\"~a\"] = ~a," id
-                                (if (desired choice performance?) "true" "false")))))
-                (if (list? choices) choices '()))
-    "\n")
-   "\n}\n"))
-
-(define (plugin-entries installed loaded choices performance?)
-  (map (match-lambda
-         ((id . path)
-          (let* ((name (find (lambda (name) (string-ci=? name id)) loaded))
-                 (choice (or (and (list? choices) (assoc-ref choices id)) '()))
-                 (chosen (flag choice "enabled")))
-            `((id . ,id) (path . ,path) (name . ,(or name id)) (loaded . ,(->bool name))
-              (enabled . ,(if chosen (cdr chosen) (->bool name)))
-              (disable . ,(on? choice "disableInPerformance"))
-              (paused . ,(and performance? (on? choice "enabled")
-                              (on? choice "disableInPerformance")))
-              (desired . ,(if chosen (desired choice performance?) (->bool name)))))))
-       installed))
-
-(define (->bool value) (if value #t #f))
 
 ;;; Model
 

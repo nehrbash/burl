@@ -1,6 +1,7 @@
 (define-module (burl settings monitors)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl popout-kit)
   #:use-module (burl settings kit)
   #:use-module ((burl panels display)
                 #:select (make-display-ui display-ui-update! display-ui-nodes display-ui-activate!
@@ -41,18 +42,44 @@
 (define (unprefixed key)
   (and (string? key) (string-prefix? prefix key) (substring key (string-length prefix))))
 
+;; The display popout only reports the VRR policy; this page edits it, through
+;; the popout's staged edits so Apply, Keep and Revert cover it.
+(define (vrr-button ui caption)
+  (let* ((config ((@@ (burl panels display) selected-config) ui))
+         ;; The caption's key stays, as its column lists its children by key.
+         (nodes (pk-button "vrr-policy"
+                           (format #f "VRR: ~a" ((@@ (burl panels display) vrr-label) config))
+                           #:icon "cached")))
+    (cons (acons 'parent (assq-ref caption 'parent) (car nodes))
+          (cdr nodes))))
+
+(define (cycle-vrr! ui)
+  (and ((@@ (burl panels display) idle?) ui)
+       ((@@ (burl panels display) stage-selected!)
+        ui
+        (lambda (config)
+          (let ((policy (assoc-ref config "vrr")))
+            (acons "vrr" (if (integer? policy) (modulo (+ policy 1) 4) 0)
+                   (alist-delete "vrr" config)))))))
+
 ;; The shell draws the title and takes the keyboard, so the panel's own go.
 (define (page-nodes model)
   (parameterize ((display-canvas-width (canvas)))
     (map prefixed
-         (remove (lambda (node) (member (assq-ref node 'key) '("display-focus" "title")))
-                 (vector->list (display-ui-nodes (page-ui model)))))))
+         (append-map
+          (lambda (node)
+            (cond ((member (assq-ref node 'key) '("display-focus" "title")) '())
+                  ((equal? (assq-ref node 'key) "vrr-policy") (vrr-button (page-ui model) node))
+                  (else (list node))))
+          (vector->list (display-ui-nodes (page-ui model)))))))
 
 (define (page-activate! model key send!)
   (let ((inner (unprefixed key)))
     (and inner
          (begin (parameterize ((display-canvas-width (canvas)))
-                  (display-ui-activate! (page-ui model) inner (panel-send-to send! "display")))
+                  (if (equal? inner "vrr-policy")
+                      (cycle-vrr! (page-ui model))
+                      (display-ui-activate! (page-ui model) inner (panel-send-to send! "display"))))
                 #t))))
 
 ;; Escape reverts a preview or closes the mode list before it leaves the page.

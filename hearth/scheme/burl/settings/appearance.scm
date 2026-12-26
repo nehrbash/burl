@@ -3,6 +3,7 @@
   #:use-module (burl settings kit)
   #:use-module (burl settings store)
   #:use-module (burl schemes)
+  #:use-module (burl scheme-watch)
   #:use-module (burl panel-kit)
   #:use-module (ice-9 binary-ports)
   #:use-module (ice-9 ftw)
@@ -337,6 +338,7 @@
 
 (define (apply-still! model path)
   (set-current! model path)
+  (mark-wallpaper! (context-env (context model)) (context-home (context model)) path)
   (run! model 'wallpaper
         (append (list "burl" "wallpaper" "-f" path)
                 (if (context-setting (context model) '("services" "smartScheme") #t)

@@ -1,15 +1,72 @@
 {
-  "clock": {"twelve_hour": true, "font_family": "DejaVu Serif", "letter_spacing": 6},
+  "palette": {
+    "file": "$XDG_STATE_HOME/burl/scheme.json",
+    "object": "colours",
+    "colors": {
+      "background": "surfaceContainerLowest",
+      "surface": "surfaceContainer",
+      "surface-raised": "surfaceContainerHigh",
+      "primary": "primary",
+      "primary-soft": "primaryContainer",
+      "on-primary": "onPrimary",
+      "accent": "tertiary",
+      "text": "onSurface",
+      "text-muted": "onSurfaceVariant",
+      "danger": "error",
+      "on-danger": "onError",
+      "danger-soft": "errorContainer",
+      "on-danger-soft": "onErrorContainer"
+    }
+  },
+  "backdrop": {
+    "wallpaper": true,
+    "shader": "lock-dream.wgsl",
+    "images": [
+      "woodland/lock/dream-clouds.png",
+      "woodland/launcher/veil-clouds.png",
+      "woodland/lock/fragments.png",
+      "woodland/launcher/islands.png"
+    ],
+    "params": [0.3],
+    "fps": 30,
+    "arrival_ms": 2200
+  },
+  "motion": true,
+  "clock": {
+    "twelve_hour": true, "meridiem": false, "font_family": "DejaVu Serif", "letter_spacing": 6,
+    "color": "#f3e7c9", "date_color": "#d9c391"
+  },
+  "icon_font": "Burl Icons",
+  "icons": {
+    "lock": "\ue899",
+    "previous": "\ue045",
+    "play": "\ue037",
+    "pause": "\ue034",
+    "next": "\ue044",
+    "weather-clear": "\uf157",
+    "weather-partly-cloudy": "\uf172",
+    "weather-cloudy": "\uf15c",
+    "weather-fog": "\ue818",
+    "weather-rain": "\uf176",
+    "weather-snow": "\ue810",
+    "weather-heavy-snow": "\uf61c",
+    "weather-thunder": "\uebdb",
+    "weather-other": "\uefd8"
+  },
   "left": ["weather", "media"],
   "right": ["resources", "notifications"],
-  "avatar": {"path": "~/.face"},
+  "avatar": {"path": "~/.face", "seal": true},
   "media": {"player": "Spotify", "art": true},
   "notifications": {"show": "bodies"},
-  "style": {"panel": "surface", "border": "primary-soft", "radius": 12},
+  "style": {
+    "panel": "surface", "frame": "primary", "radius": 12,
+    "cards": {"media": {"radius": 28, "frame": false}}
+  },
+  "fingerprint": {"service": "xlock-fprint", "max_tries": 3, "available": ["fprintd-list", "{user}"]},
   "session": [
-    {"label": "Reboot", "command": ["loginctl", "reboot"]},
-    {"label": "Windows", "command": ["sh", "-c", "sudo -n /run/current-system/profile/bin/boot-to-windows && loginctl reboot"]},
-    {"label": "Shut down", "command": ["loginctl", "poweroff"], "danger": true}
+    {"label": "Reboot", "icon": "\ue86a", "command": ["loginctl", "reboot"]},
+    {"label": "Windows", "icon": "\ue30c", "command": ["sh", "-c", "sudo -n /run/current-system/profile/bin/boot-to-windows && loginctl reboot"]},
+    {"label": "Shut down", "icon": "\uf8c7", "command": ["loginctl", "poweroff"], "danger": true}
   ],
   "on_lock": ["timeout", "5", "emacsclient", "-e", "(when (fboundp 'sn-worklog/idle-start) (sn-worklog/idle-start))"],
   "on_unlock": ["timeout", "5", "emacsclient", "-e", "(when (fboundp 'sn-worklog/idle-end) (sn-worklog/idle-end))"]

@@ -194,10 +194,6 @@
 (check (any (lambda (e) (equal? (take e (min 2 (length e))) '(run "notify-send"))) (fixture-log))
        "change not announced")
 
-(define outside (grown-fixture))
-(dashboard-activate! outside "tree-dismiss")
-(check (dashboard-closed? outside) "clicking the canopy did not close")
-
 (define settings (grown-fixture))
 (dashboard-activate! settings "orb-settings")
 (check (dashboard-closed? settings) "settings left the dashboard open")
@@ -217,12 +213,37 @@
               (loop (cdr nodes) (ui-field n "key") order)
               (loop (cdr nodes) best best-order))))))
 (define book (grown-fixture))
+(check (not (hit book 60 400)) "the empty canopy takes clicks")
+(define outside (grown-fixture))
+(dashboard-activate! outside (hit outside 60 1000))
+(check (dashboard-closed? outside) "clicking the ground did not close")
 (dashboard-activate! book "orb-dashboard")
 (dashboard-tick! book 2010)
 (check (equal? (hit book 960 400) "book-stage") "a click mid-flight fell through")
 (settle! book 2020)
 (check (equal? (hit book 300 500) "book-stage") "a click on the cover fell through")
 (check (node book "tab-settings") "Settings tab missing")
+
+;; Changing section: the old page flies home without its sheet beside the new book.
+(define switching (grown-fixture))
+(define (focus-node model) (find (lambda (n) (ui-field n "autofocus"))
+                                 (vector->list (dashboard-nodes model))))
+(dashboard-activate! switching "orb-dashboard")
+(settle! switching 3000)
+(define first-focus (ui-field (focus-node switching) "key"))
+(dashboard-activate! switching "tab-media")
+(dashboard-tick! switching 4020)
+(check (node switching "book-leaving") "the old page vanished at once")
+(check (valid-scene? switching) "section switch scene invalid")
+(check (= 1 (count (lambda (n)
+                     (string-prefix? "woodland/tree/sheet-"
+                                     (or (ui-field (or (ui-field n "image") '()) "asset") "")))
+                   (vector->list (dashboard-nodes switching))))
+       "two page-turn sheets at once")
+(check (not (equal? first-focus (ui-field (focus-node switching) "key")))
+       "keyboard focus not reclaimed from the old tab")
+(dashboard-tick! switching 4400)
+(check (not (node switching "book-leaving")) "the old page stayed")
 
 ;; A settled open book repaints only for the clock and the motes.
 (define idle (grown-fixture))
@@ -246,7 +267,7 @@
 ;; The host accepts a late click on every page.
 (define real (make-dashboard #:config '()))
 (for-each (lambda (name)
-            (check ((@ (burl panels dashboard) panel-input-stale?)
+            (check (dashboard-input-stale?
                     real `(("key" . ,(string-append "pg." name "/x")) ("event" . "activate")))
                    (string-append "stale click dropped on " name)))
           '("calendar" "media" "performance" "weather" "tasks"))

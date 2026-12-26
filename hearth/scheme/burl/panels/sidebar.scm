@@ -1,13 +1,16 @@
 (define-module (burl panels sidebar)
   #:declarative? #f
   #:use-module (burl icons)
+  #:use-module (burl hypr-ipc)
   #:use-module (burl job)
+  #:use-module (burl list-motion)
+  #:use-module (burl notification-markup)
   #:use-module (burl panel-kit)
   #:use-module (burl tokens)
   #:use-module ((burl panels notifications)
                 #:select (make-notifications-ui notifications-message! notifications-snapshot
                           notifications-disconnected! notifications-open-control
-                          notification-reader plain-text))
+                          notification-reader body-nodes word-budget))
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -17,7 +20,7 @@
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-sidebar-ui sidebar-message! sidebar-groups sidebar-nodes sidebar-activate!
-            sidebar-input! sidebar-closing? sidebar-expanded time-text notification-icon
+            sidebar-input! sidebar-step! sidebar-closing? sidebar-expanded time-text notification-icon
             make-panel panel-nodes panel-data panel-activate! panel-input! panel-input-stale?
             panel-tick! panel-viewport! panel-closed? panel-worker-specs))
 
@@ -37,14 +40,16 @@
 (define expand-threshold 20)
 (define close-drag 80)
 (define slide-ms 272)
+(define foot-interval-ms 100)
+(define dock-radius 16)
 (define expired-reason 1)
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (items value) (if (vector? value) (vector->list value) '()))
 
 (define-record-type <sidebar>
-  (%make-sidebar server expanded drag offsets pending serial status actions viewport opened?
-                 closing? icons job copy! now)
+  (%make-sidebar server expanded drag offsets pending serial status actions viewport foot
+                 closing? icons job copy! now clock groups rows exits)
   sidebar?
   (server server)
   (expanded sidebar-expanded set-expanded!)
@@ -55,12 +60,16 @@
   (status status set-status!)
   (actions actions set-actions!) ; node key -> what it does
   (viewport viewport set-viewport!)
-  (opened? opened? set-opened!)
+  (foot foot set-foot!)          ; height the utilities panel takes below, or #f
   (closing? sidebar-closing? set-closing!)
   (icons icons set-icons!)       ; icon name -> image or 'none
   (job job set-job!)
   (copy! copy!)
-  (now now))
+  (now now)
+  (clock clock)                  ; monotonic ms, for animations
+  (groups group-motion set-group-motion!)
+  (rows row-motions)             ; application -> motion
+  (exits exits set-exits!))      ; key -> where a swiped one leaves to
 
 (define (wl-copy! text)
   (catch #t
@@ -77,10 +86,11 @@
       (format (current-error-port) "sidebar: cannot copy: ~a\n" key)
       #f)))
 
-(define* (make-sidebar-ui #:key (copy! wl-copy!) (now panel-wall-ms))
+(define* (make-sidebar-ui #:key (copy! wl-copy!) (now panel-wall-ms) (clock panel-monotonic-ms))
   (let ((server (make-notifications-ui)))
     (notifications-disconnected! server)
-    (%make-sidebar server '() #f '() #f 0 #f '() #f #f #f '() #f copy! now)))
+    (%make-sidebar server '() #f '() #f 0 #f '() #f #f #f '() #f copy! now
+                   clock (make-motion slide-ms) (make-hash-table) '())))
 
 (define (sidebar-message! model message)
   (let ((id (field message "request_id")))
@@ -264,13 +274,6 @@
          (icon (let ((found (and images? name (assoc-ref (icons model) name))))
                  (and (pair? found) found)))
          (slot (string-append key "-avatar"))
-         (r (/ image-size 2.0))
-         (k (* r (- 1 0.5523)))
-         (disc (vector (vector "M" r 0.0)
-                       (vector "C" (- image-size k) 0.0 image-size k image-size r)
-                       (vector "C" image-size (- image-size k) (- image-size k) image-size r image-size)
-                       (vector "C" k image-size 0.0 (- image-size k) 0.0 r)
-                       (vector "C" 0.0 k k 0.0 r 0.0) (vector "Z")))
          (child (lambda (node) (acons 'parent slot node)))
          (image-node (lambda (value side)
                        (child `((key . ,(string-append slot "-image")) (kind . "image") (order . 1)
@@ -280,9 +283,9 @@
     (append
      (list `((key . ,slot) (kind . "group")
              (layout . ((width . ,image-size) (height . ,image-size) (shrink . 0) (self . "start"))))
-           (child `((key . ,(string-append slot "-disc")) (kind . "path") (color . ,fill)
-                    (bounds . ,(vector 0 0 image-size image-size))
-                    (path . ((commands . ,disc) (fill . #t))))))
+           (child `((key . ,(string-append slot "-disc")) (kind . "rect") (color . ,fill)
+                    (radius . ,(/ image-size 2))
+                    (bounds . ,(vector 0 0 image-size image-size)))))
      (cond (picture (list (image-node picture 32)))
            (icon (list (image-node icon 25)))
            (else
@@ -293,16 +296,21 @@
                                (text . ,text) (font_family . ,family) (font_size . 20)
                                (color . ,ink) (bounds . #(11 9 22 26))))))))))))
 
-;; The shared styling of a node that follows the pointer.
-(define (swiped model key nodes)
-  (let* ((offset (assoc-ref (offsets model) key))
-         (held? (and (drag model) (equal? key (car (drag model))))))
-    (if (not offset)
-        nodes
-        (cons (append `((offset . ,(vector offset 0)))
-                      (if held? '((transition_ms . 0)) '())
-                      (car nodes))
-              (cdr nodes)))))
+(define (row-key id) (format #f "row-~a" id))
+
+;; NODES, a row or group keyed KEY, at its place in PHASE: swiped sideways, or
+;; held LIFT away from where the list now puts it.
+(define (placed model key nodes phase lift)
+  (let* ((x (case phase
+              ((leaving) (or (assoc-ref (exits model) key) card-width))
+              ((entering) card-width)
+              (else (or (assoc-ref (offsets model) key) 0))))
+         (held? (and (drag model) (equal? key (car (drag model)))))
+         (nodes (faded nodes (not (eq? phase 'shown)) slide-ms)))
+    (cons (append `((offset . ,(vector x lift))
+                    (transitions . ((offset . ,(if (or held? (not (zero? lift))) 0 slide-ms)))))
+                  (car nodes))
+          (cdr nodes))))
 
 (define (handle key)
   (layout-fill key #(0.0 0.0 0.0 0.0) #:input? #t #:order 0))
@@ -314,69 +322,102 @@
          (ink (theme-color 'text))
          (muted (theme-color (if critical? 'accent 'text-muted)))
          (summary (field item "summary"))
-         (body (plain-text (field item "body") body-limit))
+         (body (markup-plain (field item "body") body-limit))
          (small (theme-font-size 'smaller)))
-    (swiped
-     model key
-     (if (not expanded?)
+    (if (not expanded?)
          (layout-row key '((gap . 8) (shrink . 0))
            (handle (string-append key "-hit"))
            (layout-text (string-append key "-summary") (clip (one-line summary) 200)
                         #:color ink #:style '((shrink . 1) (max_width . "60%")))
            (layout-text (string-append key "-body") (clip (one-line body) 200)
                         #:color muted #:style '((grow . 1) (shrink . 1) (basis . 0))))
-         (let ((button (lambda (suffix name fallback action)
-                         (let ((button-key (string-append key suffix)))
-                           (add! button-key action)
-                           (icon-button button-key name fallback 'surface ink '((grow . 1)))))))
-           (layout-column key '((gap . 6) (padding . #(12 12 12 12)) (shrink . 0))
-             (layout-fill (string-append key "-bg")
-                          (theme-color (if critical? 'primary-soft 'surface))
-                          #:input? #t)
-             (layout-row (string-append key "-head") '((gap . 8))
-               (layout-text (string-append key "-summary") (clip summary 400) #:color ink
-                            #:overflow "wrap" #:style '((grow . 1) (shrink . 1)))
-               (layout-text (string-append key "-time")
-                            (time-text (field item "created_at_ms") ((now model)))
-                            #:size small #:color (theme-color 'text-muted)
-                            #:style '((shrink . 0))))
-             (layout-text (string-append key "-body")
-                          (if (string-null? body) "No body here! :/" body)
-                          #:color muted #:overflow "wrap")
-             (apply layout-row (string-append key "-actions") '((gap . 8) (wrap . #t))
-               (append
-                (list (button "-close" "close" "×" `(command ((type . "dismiss") (id . ,id)))))
-                (if (and (active? item) (eq? #t (field item "actionable")))
-                    (map (lambda (action index)
-                           (let ((action-key (format #f "~a-action-~a" key index)))
-                             (add! action-key `(command ((type . "invoke") (id . ,id)
-                                                         (key . ,(field action "key")))))
-                             (layout-button action-key (clip (field action "label") 32) #t 'surface
-                                            #:layout '((grow . 1)))))
-                         (take (items (field item "actions"))
-                               (min 4 (length (items (field item "actions")))))
-                         (iota 4))
-                    '())
-                (list (button "-copy" "content_copy" "❐" `(copy ,(field item "body"))))))))))))
+        (let ((button (lambda (suffix name fallback action)
+                        (let ((button-key (string-append key suffix)))
+                          (add! button-key action)
+                          (icon-button button-key name fallback 'surface-raised ink '((grow . 1))))))
+              (text (body-nodes (string-append key "-body")
+                                (if (string-null? body) "No body here! :/" (field item "body"))
+                                (theme-font-size 'normal) muted)))
+          (for-each (match-lambda ((node . action) (add! node action))) (cdr text))
+          (layout-column key '((gap . 6) (padding . #(12 12 12 12)) (shrink . 0))
+            (layout-fill (string-append key "-bg")
+                         (theme-color (if critical? 'primary-soft 'surface))
+                         #:input? #t)
+            (layout-row (string-append key "-head") '((gap . 8))
+              (layout-text (string-append key "-summary") (clip summary 400) #:color ink
+                           #:overflow "wrap" #:style '((grow . 1) (shrink . 1)))
+              (layout-text (string-append key "-time")
+                           (time-text (field item "created_at_ms") ((now model)))
+                           #:size small #:color (theme-color 'text-muted)
+                           #:style '((shrink . 0))))
+            (car text)
+            (apply layout-row (string-append key "-actions") '((gap . 8) (wrap . #t))
+              (append
+               (list (button "-close" "close" "×" `(command ((type . "dismiss") (id . ,id)))))
+               (if (and (active? item) (eq? #t (field item "actionable")))
+                   (map (lambda (action index)
+                          (let ((action-key (format #f "~a-action-~a" key index)))
+                            (add! action-key `(command ((type . "invoke") (id . ,id)
+                                                        (key . ,(field action "key")))))
+                            (layout-button action-key (clip (field action "label") 32) #t 'surface-raised
+                                           #:layout '((grow . 1)))))
+                        (take (items (field item "actions"))
+                              (min 4 (length (items (field item "actions")))))
+                        (iota 4))
+                   '())
+               (list (button "-copy" "content_copy" "❐" `(copy ,(field item "body")))))))))))
+
+;; About how tall a row comes out, for closing the list up.
+(define (row-height item expanded?)
+  (if (not expanded?)
+      18
+      (let ((body (markup-plain (field item "body") body-limit)))
+        (+ 24
+           (* 18 (text-lines (field item "summary") 240 13))
+           6
+           (* 18 (text-lines (if (string-null? body) "-" body) 282 13))
+           6
+           34))))
+
+(define (rows-of model app)
+  (or (hash-ref (row-motions model) app)
+      (let ((motion (make-motion slide-ms)))
+        (hash-set! (row-motions model) app motion)
+        motion)))
+
+;; Anything that came back starts at its place, not where it was swiped to.
+(define (unswipe! model keys)
+  (set-offsets! model (remove (lambda (entry) (member (car entry) keys)) (offsets model)))
+  (set-exits! model (remove (lambda (entry) (member (car entry) keys)) (exits model))))
 
 (define (group-nodes model group images? add!)
   (let* ((app (car group))
          (all (cdr group))
          (key (group-key app))
          (expanded? (and (member app (sidebar-expanded model)) #t))
-         (shown (take all (min (length all) (if expanded? max-rows preview-count))))
+         (wanted (take all (min (length all) (if expanded? max-rows preview-count))))
+         (rows (rows-of model app))
+         (came (motion-sync! rows
+                             (map (lambda (item) (cons (field item "id") item)) wanted)
+                             ((clock model))))
+         (entries (motion-list rows))
+         (row-gap (if expanded? 4 0))
+         (heights (map (lambda (entry) (row-height (motion-value entry) expanded?)) entries))
+         (lifts (motion-lifts! rows heights row-gap))
          (critical? (= (urgency-of all) 2))
          (pill-ink (theme-color (if critical? 'on-danger 'text-muted)))
          (pill (string-append key "-pill"))
          (small (theme-font-size 'smaller)))
+    (unswipe! model (map row-key came))
     (add! pill `(expand ,app))
-    (swiped
-     model key
+    ;; (HEIGHT . NODES)
+    (cons
+     (+ 24 (max image-size (fold (lambda (height sum) (+ sum row-gap height)) 26 heights)))
      (layout-row key '((gap . 12) (padding . #(12 12 12 12)) (shrink . 0))
        (layout-fill (string-append key "-bg") (theme-color 'surface-raised) #:input? #t)
        (avatar-nodes model key all images?)
        (apply layout-column (string-append key "-column")
-              `((grow . 1) (shrink . 1) (basis . 0) (gap . ,(if expanded? 4 0)))
+              `((grow . 1) (shrink . 1) (basis . 0) (gap . ,row-gap))
          (layout-row (string-append key "-header") '((gap . 8) (align . "center"))
            (layout-text (string-append key "-app") (clip (one-line app) 64) #:size small
                         #:color (theme-color 'text-muted) #:style '((grow . 1) (shrink . 1)))
@@ -397,18 +438,77 @@
                        (icon-label (string-append pill "-icon")
                                    (if expanded? "expand_less" "expand_more")
                                    (if expanded? "▴" "▾") 16 pill-ink '())))))
-         (map (lambda (item) (row-nodes model item expanded? add!)) shown))))))
+         (map (lambda (entry lift)
+                (let ((item (motion-value entry)))
+                  (placed model (row-key (motion-key entry))
+                          (row-nodes model item expanded? add!)
+                          (motion-phase entry) lift)))
+              entries lifts))))))
+
+;; The groups' nodes, closing up over what has left; #f when there are none.
+(define (list-nodes model snapshot groups add!)
+  (if (not snapshot)
+      ;; The first list after this appears in place, without sliding in.
+      (begin (set-group-motion! model (make-motion slide-ms))
+             (hash-clear! (row-motions model))
+             #f)
+      (let* ((motion (group-motion model))
+             (came (motion-sync! motion (map (lambda (group) (cons (car group) group)) groups)
+                                 ((clock model))))
+             (entries (motion-list motion)))
+        (unswipe! model (map group-key came))
+        (and (pair? entries)
+             (let* ((blocks
+                     (parameterize ((word-budget (vector 800)))
+                       (map (lambda (entry index)
+                              (group-nodes model (motion-value entry) (< index max-images) add!))
+                            entries (iota (length entries)))))
+                    (lifts (motion-lifts! motion (map car blocks) card-gap)))
+               (map (lambda (entry block lift)
+                      (placed model (group-key (motion-key entry)) (cdr block)
+                              (motion-phase entry) lift))
+                    entries blocks lifts))))))
+
+;; The scheme's colours have no "container low": halfway from the lowest to the container.
+(define (container-low)
+  (list->vector (map (lambda (a b) (/ (+ a b) 2))
+                     (vector->list (theme-color 'background))
+                     (vector->list (theme-color 'surface)))))
+
+;; The brass frame of Burl's OccultFrame: a line, a fainter one inside it and a
+;; diamond in each corner.
+(define (dock-frame-nodes)
+  (let ((brass (theme-color 'primary)))
+    (define (line key inset radius alpha)
+      `((key . ,key) (kind . "rect") (order . -1) (color . #(0.0 0.0 0.0 0.0))
+        (radius . ,radius) (border . ((width . 1) (color . ,(linear brass alpha))))
+        (layout . ((position . "absolute") (left . ,inset) (top . ,inset)
+                   (right . ,inset) (bottom . ,inset)))))
+    (define (diamond key horizontal vertical)
+      `((key . ,key) (kind . "path") (order . -1) (color . ,(linear brass 0.75))
+        (bounds . #(0 0 5 5))
+        (path . ((commands . #(#("M" 2.5 0) #("L" 5 2.5) #("L" 2.5 5) #("L" 0 2.5) #("Z")))
+                 (fill . #t)))
+        (layout . ((position . "absolute") (width . 5) (height . 5)
+                   (,horizontal . 16) (,vertical . 16)))))
+    (list (line "dock-line" 0 dock-radius 0.45)
+          (line "dock-inner-line" 6 (- dock-radius 6) 0.14)
+          (diamond "dock-mark-tl" 'left 'top) (diamond "dock-mark-tr" 'right 'top)
+          (diamond "dock-mark-bl" 'left 'bottom) (diamond "dock-mark-br" 'right 'bottom))))
+
+;; Images have square corners, so the grain stays this far inside the round ones.
+(define grain-inset 5)
 
 (define (parchment-nodes width height)
   (let ((root (burl-root)))
     (if (and root (file-exists? (string-append root "/assets/woodland/parchment-menu.png")))
-        (list `((key . "dock-grain") (kind . "image") (order . -1)
+        (list `((key . "dock-grain") (kind . "image") (order . -2)
                 (image . ((asset . "woodland/parchment-menu.png")))
                 (source . ,(let ((scale (min (/ 1536 width) (/ 1024 height))))
                              (vector 0 0 (* scale width) (* scale height))))
                 ;; Linear blending: QML's 0.035 grain is this faint.
                 (color . #(1.0 1.0 1.0 0.006))
-                (layout . ((position . "absolute") (left . 0) (top . 0)
+                (layout . ((position . "absolute") (left . ,grain-inset) (top . ,grain-inset)
                            (width . ,width) (height . ,height)))))
         '())))
 
@@ -420,16 +520,20 @@
          (count (fold (lambda (g n) (+ n (length (cdr g)))) 0 groups))
          (shown (take groups (min max-groups (length groups))))
          (brass (theme-color 'primary))
-         (height (max 120 (- (if (viewport model) (cdr (viewport model)) 1080) (* 2 card-gap))))
+         (height (max 120 (- (if (viewport model) (cdr (viewport model)) 1080)
+                             (if (foot model) (+ card-gap (foot model)) (* 2 card-gap)))))
          (message (cond ((not snapshot) "Notification server unavailable")
                         (else (status model))))
+         (blocks (list-nodes model snapshot shown add!))
          (nodes
           (layout-column "sidebar-card"
               `((width . ,card-width) (height . ,height) (padding . #(6 6 6 16)) (gap . 12))
-            (layout-fill "sidebar-bg" (theme-color 'surface) #:input? #t #:order -2)
+            ;; The host draws the drawer's background; this only takes drags.
+            (layout-fill "sidebar-bg" #(0.0 0.0 0.0 0.0) #:input? #t #:order -2)
             (layout-column "dock" '((grow . 1) (shrink . 1) (min_height . 0) (padding . 12) (gap . 12))
-              (layout-fill "dock-bg" (theme-color 'surface) #:order -2)
-              (parchment-nodes (- card-width 22) (- height 28))
+              (layout-fill "dock-bg" (container-low) #:order -3 #:radius dock-radius)
+              (parchment-nodes (- card-width 22 (* 2 grain-inset)) (- height 28 (* 2 grain-inset)))
+              (dock-frame-nodes)
               (layout-row "title" '((gap . 4) (padding . 4) (shrink . 0))
                 (and (> count 0)
                      (layout-text "title-count" (number->string count) #:color brass
@@ -443,17 +547,15 @@
               (groove "title-groove")
               (and message
                    (layout-text "status" message #:color (theme-color 'danger) #:overflow "wrap"))
-              (if (null? shown)
+              (if (not blocks)
                   (layout-column "empty" '((grow . 1) (justify . "center") (gap . 28))
                     (seal-nodes 84)
                     (layout-text "empty-text" "All up to date!"
                                  #:size (theme-font-size 'extra-large)
                                  #:color (theme-color 'text-muted)
                                  #:style '((self . "center"))))
-                  (apply layout-scroll "list" '((grow . 1) (shrink . 1) (min_height . 0) (gap . 8))
-                    (map (lambda (group index)
-                           (group-nodes model group (< index max-images) add!))
-                         shown (iota (length shown)))))
+                  (apply layout-scroll "list" `((grow . 1) (shrink . 1) (min_height . 0) (gap . ,card-gap))
+                         blocks))
               (and (> count 0)
                    (begin
                      (add! "clear-all" '(command ((type . "clear_all"))))
@@ -461,12 +563,7 @@
                                   '((position . "absolute") (right . 12) (bottom . 12))))))
             (groove "foot-groove"))))
     (set-actions! model actions)
-    (list->vector
-     (cons (append `((state . ,(if (opened? model) "in" "out"))
-                     (states . ((out . ((offset . ,(vector (+ card-width (* 2 card-gap)) 0))))))
-                     (transition_ms . ,slide-ms))
-                   (car nodes))
-           (cdr nodes)))))
+    (list->vector nodes)))
 
 ;;; Input
 
@@ -483,15 +580,27 @@
            #t))))
 
 (define (toggle! model app expand?)
-  (set-expanded! model (if expand?
-                           (lset-adjoin equal? (sidebar-expanded model) app)
-                           (delete app (sidebar-expanded model)))))
+  (unless (eq? expand? (and (member app (sidebar-expanded model)) #t))
+    ;; Rows shown or folded away do not animate as arrivals.
+    (hash-remove! (row-motions model) app)
+    (set-expanded! model (if expand?
+                             (cons app (sidebar-expanded model))
+                             (delete app (sidebar-expanded model))))))
+
+;; Ends what the last scene started; #t when it has to be drawn again.
+(define (sidebar-step! model)
+  (let ((now ((clock model))))
+    (fold (lambda (motion changed?) (or (motion-step! motion now) changed?))
+          #f
+          (cons (group-motion model)
+                (hash-map->list (lambda (_app motion) motion) (row-motions model))))))
 
 (define (sidebar-activate! model key send)
   (match (assoc-ref (actions model) key)
     (('command command) (command! model command send))
     (('expand app) (toggle! model app (not (member app (sidebar-expanded model)))) #t)
     (('copy text) ((copy! model) text) #t)
+    (('link url) (open-link! url))
     (_ #f)))
 
 ;; The group or notification a pointer-following node stands for.
@@ -565,6 +674,9 @@
                                (let ((item (car rest)))
                                  `((type . "dismiss") (id . ,(field item "id")))))))
                      (sent? (and command (command! model command send))))
+                (when sent?
+                  (set-exits! model (acons node (if (> dx 0) card-width (- card-width))
+                                           (exits model))))
                 (set-offset! model node (and sent? (if (> dx 0) card-width (- card-width))))
                 #t))
              (_ #f)))))))))
@@ -572,14 +684,15 @@
 ;;; Panel hooks
 
 (define-record-type <panel-state>
-  (make-panel-state ui control reader retry-at children minute)
+  (make-panel-state ui control reader retry-at children minute looked-at)
   panel-state?
   (ui panel-ui)
   (control control set-control!)
   (reader reader set-reader!)
   (retry-at retry-at set-retry-at!)
   (children children set-children!)
-  (minute minute set-minute!))
+  (minute minute set-minute!)
+  (looked-at looked-at set-looked-at!))
 
 (define (make-panel _name)
   (letrec ((state (make-panel-state
@@ -587,7 +700,7 @@
                     #:copy! (lambda (text)
                               (let ((pid (wl-copy! text)))
                                 (when pid (set-children! state (cons pid (children state)))))))
-                   #f #f 0 '() #f)))
+                   #f #f 0 '() #f 0)))
     state))
 
 (define (socket-path)
@@ -659,19 +772,37 @@
            (lambda _ (set-icons! model (acons name 'none (icons model))))))
        #f))))
 
-(define (panel-tick! state _now)
+;; How far up from the bottom of the output an open utilities panel reaches.
+(define (utilities-foot)
+  (let* ((reply (hypr-request "{\"command\":\"status\"}\n" #:line? #t #:timeout-ms 100
+                              #:path (string-append (or (getenv "XDG_RUNTIME_DIR") "")
+                                                    "/hearth/panel/utilities/control.sock")))
+         (status (and reply (false-if-exception (json-string->scm reply)))))
+    (match (list (field status "panel") (field status "size"))
+      ((#((? real?) (? real? y) (? real?) (? real?)) #((? real?) (? real? height)))
+       (max 0 (- height y)))
+      (_ #f))))
+
+(define (poll-foot! state now)
+  (and (>= (- now (looked-at state)) foot-interval-ms)
+       (let ((next (utilities-foot)))
+         (set-looked-at! state now)
+         (and (not (equal? next (foot (panel-ui state))))
+              (begin (set-foot! (panel-ui state) next) #t)))))
+
+(define (panel-tick! state now-ms)
   (let* ((model (panel-ui state))
-         ;; A viewport means the closed baseline is up, so the slide can start.
-         (slide? (and (not (opened? model)) (viewport model) #t))
+         (foot? (poll-foot! state now-ms))
          (received? (poll-server! state))
          (icon? (poll-icons! model))
+         (moved? (sidebar-step! model))
          (minute-now (quotient ((now model)) 60000))
          (aged? (not (eqv? minute-now (minute state)))))
-    (when slide? (set-opened! model #t))
     (set-minute! state minute-now)
+    (reap-links!)
     (set-children! state
                    (filter (lambda (pid) (zero? (car (waitpid pid WNOHANG)))) (children state)))
-    (or slide? received? icon? aged?)))
+    (or foot? received? icon? moved? aged?)))
 
 (define (panel-viewport! state width height)
   (set-viewport! (panel-ui state) (cons width height)))

@@ -363,8 +363,20 @@
           (layout . ,layout))
         (map (lambda (node) (acons 'parent key node)) children)))
 
-(define (fill-rect key bounds style)
-  `((key . ,key) (kind . "rect") (order . 0) (bounds . ,bounds) (color . ,(theme-color style))))
+;; A pill unless RADIUS says otherwise.
+(define* (fill-rect key bounds style #:optional (radius (/ (vector-ref bounds 3) 2)))
+  `((key . ,key) (kind . "rect") (order . 0) (bounds . ,bounds) (radius . ,radius)
+    (color . ,(theme-color style))))
+
+(define corner 8)
+
+;; Image nodes have no corner radius, so a ring of the colour behind covers the
+;; corners of the one at (0 0) sized W by H.
+(define (corner-mask key w h order)
+  `((key . ,key) (kind . "rect") (order . ,order)
+    (bounds . ,(vector -4 -4 (+ w 8) (+ h 8))) (radius . ,(+ corner 4))
+    (color . #(0 0 0 0))
+    (border . ((width . 4) (color . ,(theme-color 'surface-raised))))))
 
 ;; A square icon button.
 (define* (icon-button key glyph fallback enabled? #:key (style 'surface) (color 'text))
@@ -458,7 +470,7 @@
                 (let ((key (format #f "record-mode-~a" index)))
                   (group key '((height . 32) (shrink . 0)) (and live? (not (pending model)))
                          (fill-rect (string-append key "-bg") #(0 0 320 32)
-                                    (if (= index (mode model)) 'primary-soft 'surface))
+                                    (if (= index (mode model)) 'primary-soft 'surface) 10)
                          (glyph-node (string-append key "-glyph") (cadddr entry) ""
                                      #:bounds #(8 7 18 18))
                          `((key . ,(string-append key "-label")) (kind . "text") (order . 2)
@@ -483,20 +495,19 @@
           (recording-controls model live?)
           (recording-list model live?)))))
 
-(define cell-width 304)
-(define cell-height 171)
+(define cell-width 300)
+(define cell-height 169)
 
 ;; The brass ring on the previewed cell, fainter under the pointer.
 (define (selection-ring key alpha)
   (let ((color (theme-color 'primary)))
-    (map (lambda (side bounds)
-           `((key . ,(string-append key "-ring-" side)) (kind . "rect") (order . 4)
-             (bounds . ,bounds)
-             (color . ,(vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2)
-                               (* alpha (vector-ref color 3))))))
-         '("top" "bottom" "left" "right")
-         (list (vector 0 0 cell-width 2) (vector 0 (- cell-height 2) cell-width 2)
-               (vector 0 0 2 cell-height) (vector (- cell-width 2) 0 2 cell-height)))))
+    (list `((key . ,(string-append key "-ring")) (kind . "rect") (order . 4)
+            (bounds . ,(vector 0 0 cell-width cell-height)) (radius . ,corner)
+            (color . #(0 0 0 0))
+            (border . ((width . 2)
+                       (color . ,(vector (vector-ref color 0) (vector-ref color 1)
+                                         (vector-ref color 2)
+                                         (* alpha (vector-ref color 3))))))))))
 
 (define (shot-cell model item live?)
   (let* ((id (field item "id"))
@@ -511,7 +522,7 @@
                 (bounds . ,(vector left (- cell-height 32) 30 30)))
               (list `((key . ,(string-append button-key "-bg")) (kind . "rect") (order . 0)
                       (parent . ,button-key) (bounds . #(0 0 30 30))
-                      (color . ,(theme-color 'surface)))
+                      (radius . 15) (color . ,(theme-color 'surface)))
                     (acons 'parent button-key
                            (glyph-node (string-append button-key "-glyph") glyph fallback
                                        #:color (theme-color color) #:bounds #(6 6 18 18)))))))
@@ -521,7 +532,8 @@
      (map
       (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
       (append
-       (list (fill-rect (string-append key "-bg") (vector 0 0 cell-width cell-height) 'background)
+       (list (fill-rect (string-append key "-bg") (vector 0 0 cell-width cell-height) 'background
+                        corner)
              (if (string? thumb)
                  `((key . ,(string-append key "-thumb")) (kind . "image") (order . 1)
                    (image . ((asset . ,thumb))) (color . #(1.0 1.0 1.0 1.0))
@@ -530,6 +542,9 @@
                    (text . ,(field item "name")) (font_size . 12) (color . ,(muted))
                    (overflow . "ellipsis")
                    (bounds . ,(vector 8 76 (- cell-width 16) 18)))))
+       (if (string? thumb)
+           (list (corner-mask (string-append key "-mask") cell-width cell-height 2))
+           '())
        (if saved?
            (list (glyph-node (string-append key "-saved") "bookmark" "*"
                              #:color (theme-color 'primary)
@@ -591,7 +606,7 @@
   (with-order
    (layout-column key '((position . "absolute") (left . 0) (top . 0) (right . 0)
                         (bottom . 0) (align . "center") (justify . "center"))
-     (layout-fill (string-append key "-scrim") (theme-color 'scrim) #:input? #t)
+     (layout-fill (string-append key "-scrim") (theme-color 'scrim) #:input? #t #:radius 0)
      content)
    10))
 
@@ -627,7 +642,8 @@
                         `((key . "capture-view-image") (kind . "image") (order . 1)
                           (image . ((asset . ,(field shown "asset"))))
                           (color . #(1.0 1.0 1.0 1.0))
-                          (bounds . ,(vector 0 0 (car box) (cdr box)))))
+                          (bounds . ,(vector 0 0 (car box) (cdr box))))
+                        (corner-mask "capture-view-mask" (car box) (cdr box) 2))
                  (layout-text "capture-view-loading" "Loading…" #:color (muted)))
              (layout-row "capture-view-actions" '((gap . 6) (justify . "center"))
                (icon-button "view-prev" "chevron_left" "<" enabled?)

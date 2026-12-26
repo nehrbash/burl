@@ -141,3 +141,9 @@
   (check (equal? "delete_recording" (action)) "deletes the recording"))
 
 (display "Utilities UI tests passed\n")
+(let ((model (make-utilities-ui)))
+  (utilities-message! model "capture" (capture (cons '(thumb . "t") (shot "a" #f))))
+  (check (assq-ref (node model "shot-ring-a") 'radius) "a thumbnail's corners are masked")
+  (check (equal? "image" (assq-ref (node model "shot-thumb-a") 'kind)) "under the mask")
+  (check (equal? "center" (assq-ref (assq-ref (node model "copy-a-caption:at") 'layout) 'justify))
+         "button labels are centred"))

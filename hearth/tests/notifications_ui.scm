@@ -124,6 +124,13 @@
 (check (node "suppressed") "suppression is shown")
 (state (change (change snapshot 'revision 7) 'active #()))
 (state (change (change (change snapshot 'revision 8) 'active #()) 'history #()))
+(define (offset key) (ui-field (node key) "offset"))
+(define (alpha key) (vector-ref (ui-field (node key) "color") 3))
+(define (later) (+ (quotient (* 1000 (get-internal-real-time)) internal-time-units-per-second) 1000000))
+(check (equal? #(412 0) (offset "g0")) "a departed group slides out")
+(check (zero? (alpha "g0-app")) "fading")
+(check (notifications-tick! model (later)) "then is removed")
+(nodes)
 (check (equal? "All up to date!" (ui-field (node "empty-text") "text")) "empty state")
 
 (define observation (notifications-observation (wire (change snapshot 'active (vector record transient))) 5678))

@@ -8,6 +8,7 @@
   #:use-module (burl icons)
   #:use-module (burl frame)
   #:use-module (hearth controls)
+  #:use-module (hearth panel)
   #:use-module (hearth theme)
   #:use-module (json)
   #:use-module (ice-9 match)
@@ -17,9 +18,11 @@
   #:use-module (srfi srfi-13)
   #:export (window-list make-previews previews-pending? previews-request! previews-message!
             previews-image previews-settled? previews-worker-spec preview-budget
+            previews-stream! preview-source
             make-app-icons app-icons-tick! app-icon
             with-alpha glyph-node plain-button preview-card card-preview-box
             grid-columns grid-rows fit-size reveal-offset tab-step window-commands
+            modifier?
             make-switcher switcher-nodes switcher-activate! switcher-input! switcher-tick!
             switcher-message! switcher-start! switcher-viewport! switcher-closed?
             switcher-selected switcher-filter switcher-shown))
@@ -75,21 +78,29 @@
 ;;; Previews
 
 (define-record-type <previews>
-  (%make-previews images settled pending serial)
+  (%make-previews images settled pending serial failed selected selected-at other-at
+                  cursor retried-at)
   previews?
   (images images set-images!)
   (settled settled set-settled!)
   (pending previews-pending set-pending!)
-  (serial serial set-serial!))
+  (serial serial set-serial!)
+  ;; Keys whose last capture failed; a hidden window stalls the worker.
+  (failed failed set-failed!)
+  (selected streamed set-streamed!)
+  (selected-at selected-at set-selected-at!)
+  (other-at other-at set-other-at!)
+  (cursor cursor set-cursor!)
+  (retried-at retried-at set-retried-at!))
 
-(define (make-previews) (%make-previews '() '() #f 0))
+(define (make-previews) (%make-previews '() '() #f 0 '() #f #f #f 0 #f))
 (define (previews-pending? previews) (and (previews-pending previews) #t))
 
 (define (previews-worker-spec)
   (panel-worker "previews" "hearth-capture" #("--previews")))
 
 ;; The PNG bytes each of COUNT previews may take so the scene stays within the
-;; renderer's message limit.
+;; renderer's message limit, should the worker have to answer inline.
 (define (preview-budget count)
   (min 50000 (max 4096 (quotient 300000 (max 1 count)))))
 
@@ -113,32 +124,86 @@
                         (outputs . ,(list->vector outputs))
                         (width . ,width) (height . ,height)
                         (max_bytes . ,(or max-bytes
-                                          (preview-budget (+ (length windows) (length outputs)))))))
+                                          (preview-budget (+ (length windows) (length outputs)))))
+                        (assets . #t)))
                #t)
              (lambda _ (set-pending! previews #f) #f))))))
 
+(define selected-ms 100)
+(define other-ms 500)
+(define failed-ms 1000)
+(define retry-ms 3000)
+
+(define (due? at now interval) (or (not at) (>= (- now at) interval)))
+
+;; The live schedule: the SELECTED window at about ten frames a second, and one
+;; of OTHERS at a time, in turn, at a much slower rate.
+(define* (previews-stream! previews send! now #:key selected (others '()) width height max-bytes)
+  (unless (previews-pending previews)
+    (when (due? (retried-at previews) now retry-ms)
+      (set-retried-at! previews now)
+      (set-failed! previews '()))
+    (let* ((failed? (lambda (id) (member (cons "window" id) (failed previews))))
+           (first (and selected
+                       (or (not (equal? selected (streamed previews)))
+                           (due? (selected-at previews) now
+                                 (if (failed? selected) failed-ms selected-ms)))
+                       selected))
+           (candidates (remove (lambda (id) (or (equal? id selected) (failed? id))) others))
+           (second (and (pair? candidates)
+                        (due? (other-at previews) now other-ms)
+                        (list-ref candidates (modulo (cursor previews) (length candidates)))))
+           (ids (filter identity (list first second))))
+      (when (previews-request! previews send! #:windows ids #:width width #:height height
+                               #:max-bytes max-bytes)
+        (when first
+          (set-streamed! previews first)
+          (set-selected-at! previews now))
+        (when second
+          (set-cursor! previews (+ 1 (cursor previews)))
+          (set-other-at! previews now))))))
+
+;; The host's own notices carry symbol keys, worker replies string keys.
+(define (message-type message)
+  (or (field message "type") (and (pair? message) (assq-ref message 'type))))
+
 ;; #t when what is drawn changed.
 (define (previews-message! previews message)
-  (let ((type (field message "type")))
+  (let ((type (message-type message)))
     (cond
-     ((equal? type "unavailable") (set-pending! previews #f) #f)
+     ((equal? type "unavailable")
+      (set-pending! previews #f)
+      ;; The worker's files go with it, and the renderer rejects a missing one.
+      (let ((kept (remove (lambda (entry) (assq 'asset (cdr entry))) (images previews))))
+        (and (not (= (length kept) (length (images previews))))
+             (begin (set-images! previews kept) #t))))
      ((not (equal? (field message "request_id") (previews-pending previews))) #f)
      ((equal? type "done") (set-pending! previews #f) #t)
      ((equal? type "preview")
       (let ((key (cons (field message "kind") (field message "id")))
+            (asset (field message "asset"))
             (png (field message "png"))
             (width (field message "width"))
             (height (field message "height")))
         (unless (member key (settled previews))
           (set-settled! previews (cons key (settled previews))))
-        (and (string? png) (exact-integer? width) (exact-integer? height)
-             (let ((image `((width . ,width) (height . ,height) (png . ,png))))
+        (set-failed! previews (if (field message "error")
+                                  (lset-adjoin equal? (failed previews) key)
+                                  (delete key (failed previews))))
+        (and (or (string? asset) (string? png)) (exact-integer? width) (exact-integer? height)
+             (let ((image `((width . ,width) (height . ,height)
+                            ,(if (string? asset) (cons 'asset asset) (cons 'png png)))))
                (and (not (equal? image (assoc-ref (images previews) key)))
                     (begin
                       (set-images! previews
                                    (acons key image (alist-delete key (images previews))))
                       #t))))))
      (else #f))))
+
+;; A preview as an image node names it: an asset takes its size from the file.
+(define (preview-source image)
+  (let ((asset (assq 'asset image)))
+    (if asset (list asset) image)))
 
 (define (previews-image previews kind id)
   (assoc-ref (images previews) (cons kind id)))
@@ -274,7 +339,8 @@
        (cond
         (image
          (let ((size (fit-size (assq-ref image 'width) (assq-ref image 'height) shot-w shot-h)))
-           (list `((key . ,(part "-preview")) (kind . "image") (order . 2) (image . ,image)
+           (list `((key . ,(part "-preview")) (kind . "image") (order . 2)
+                   (image . ,(preview-source image))
                    (color . ,white)
                    (bounds . ,(vector (+ inset 8 (quotient (- shot-w (car size)) 2))
                                       (+ inset 8 (quotient (- shot-h (cdr size)) 2))
@@ -345,7 +411,7 @@
 
 (define-record-type <switcher>
   (%make-switcher windows selected filter focus viewport previews icons offset
-                  scrolls dispatch send refreshed closed? mailbox)
+                  scrolls dispatch send closed? mailbox)
   switcher?
   (windows windows set-windows!)
   (selected switcher-selected set-selected!)
@@ -358,7 +424,6 @@
   (scrolls scrolls set-scrolls!)
   (dispatch dispatch)
   (send send-proc set-send!)
-  (refreshed refreshed set-refreshed!)
   (closed? switcher-closed? set-closed!)
   (mailbox mailbox))
 
@@ -403,7 +468,7 @@
                     (if (> (length windows) 1) 1 0)
                     "" backdrop-key '(1280 . 720) (make-previews)
                     (if lookup (make-app-icons lookup) (make-app-icons))
-                    0 0 dispatch #f 0 #f mailbox)))
+                    0 0 dispatch #f #f mailbox)))
 
 (define (close! model)
   (when (mailbox model)
@@ -442,7 +507,6 @@
 
 (define (select! model index)
   (set-selected! model index)
-  (set-refreshed! model 0)
   (reveal! model)
   #t)
 
@@ -459,7 +523,8 @@
 (define (activate-current! model)
   (let ((window (current model)))
     (when window
-      ((dispatch model) (window-commands 'focus (assq-ref window 'address))))
+      (panel-after-release!
+       (lambda () ((dispatch model) (window-commands 'focus (assq-ref window 'address))))))
     (close! model)
     #t))
 
@@ -526,26 +591,42 @@
              (else #f))))))
      (else #f))))
 
-(define (request! model ids now)
-  (call-with-values (lambda () (geometry model))
-    (lambda (_columns cell height _view)
-      (let ((box (card-preview-box cell height)))
-        (when (and (send-proc model)
-                   (previews-request! (previews model) (send-proc model) #:windows ids
-                                      #:width (max 16 (car box)) #:height (max 16 (cdr box))
-                                      #:max-bytes (preview-budget (length (windows model)))))
-          (set-refreshed! model now))))))
-
 (define (switcher-start! model send!)
   (set-send! model send!)
   (when (mailbox model) (mailbox-open! (mailbox model)))
-  (request! model (map (lambda (w) (assq-ref w 'id)) (bounded (windows model) 24)) 1))
+  (call-with-values (lambda () (geometry model))
+    (lambda (_columns cell height _view)
+      (let ((box (card-preview-box cell height)))
+        (previews-request! (previews model) send!
+                           #:windows (map (lambda (w) (assq-ref w 'id))
+                                          (bounded (windows model) 24))
+                           #:width (max 16 (car box)) #:height (max 16 (cdr box))
+                           #:max-bytes (preview-budget (length (windows model))))))))
 
 (define (switcher-message! model message)
   (previews-message! (previews model) message))
 
-;; Only the selected card streams.
-(define refresh-ms 200)
+;; The ids of the cards in rows the grid currently shows.
+(define (visible-ids model columns height view)
+  (filter-map (lambda (window index)
+                (let ((top (* (quotient index columns) (+ height card-gap))))
+                  (and (> (+ top height) (offset model))
+                       (< top (+ (offset model) view))
+                       (assq-ref window 'id))))
+              (switcher-shown model)
+              (iota (length (switcher-shown model)))))
+
+(define (stream! model now)
+  (when (and (send-proc model) (not (switcher-closed? model)))
+    (call-with-values (lambda () (geometry model))
+      (lambda (columns cell height view)
+        (let ((box (card-preview-box cell height))
+              (window (current model)))
+          (previews-stream! (previews model) (send-proc model) now
+                            #:selected (and window (assq-ref window 'id))
+                            #:others (visible-ids model columns height view)
+                            #:width (max 16 (car box)) #:height (max 16 (cdr box))
+                            #:max-bytes (preview-budget (length (windows model)))))))))
 
 (define (obey! model command)
   (and (not (switcher-closed? model))
@@ -556,13 +637,10 @@
         (else #f))))
 
 (define (switcher-tick! model now)
-  (let* ((obeyed (and (mailbox model)
-                      (fold (lambda (command changed?) (or (obey! model command) changed?))
-                            #f (mailbox-take! (mailbox model)))))
-         (window (current model)))
-    (when (and window (not (previews-pending? (previews model)))
-               (>= (- now (refreshed model)) refresh-ms))
-      (request! model (list (assq-ref window 'id)) now))
+  (let ((obeyed (and (mailbox model)
+                     (fold (lambda (command changed?) (or (obey! model command) changed?))
+                           #f (mailbox-take! (mailbox model))))))
+    (stream! model now)
     (or (app-icons-tick! (icons model) (delete-duplicates (map (lambda (w) (assq-ref w 'class))
                                                               (windows model))))
         obeyed)))
@@ -638,7 +716,8 @@
 (define (panel-input! model message _channel _epoch _applied _sequence _send!)
   (switcher-input! model message))
 (define (panel-input-stale? _model message)
-  (and (member (field message "event") '("text" "keypress" "focus")) #t))
+  ;; A click must survive the preview patches still in flight.
+  (and (member (field message "event") '("text" "keypress" "focus" "activate")) #t))
 (define (panel-tick! model now) (switcher-tick! model now))
 (define (panel-closed? model) (switcher-closed? model))
 (define (panel-viewport! model width height) (switcher-viewport! model width height))

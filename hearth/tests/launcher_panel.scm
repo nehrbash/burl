@@ -185,7 +185,7 @@
   (graph-input! model "near" '("node" . #nil) '("near" . #("app:f" #nil "app:e" #nil)))
   (check (find-node model "twig-1") "quick grid without a current node"))
 
-(check (equal? (assq-ref (car (panel-worker-specs #f)) 'shutdown_grace_ms) 3000)
+(check (equal? (assq-ref (car ((assq-ref sky-room 'specs) #f)) 'shutdown_grace_ms) 3000)
        "the worker may finish an action after the panel closes")
 
 ;; Scopes
@@ -285,19 +285,19 @@
     (check (not (find-node model "file-status")) "stale reply ignored")))
 
 ;; Stale scenes
-(let ((model (make-panel "apps")))
+(let ((model ((assq-ref sky-room 'make))))
   (define (stale? event . fields)
-    (panel-input-stale? model `(("event" . ,event) ,@fields)))
+    (launcher-input-stale? model `(("event" . ,event) ,@fields)))
   (check (stale? "text") "typing survives")
   (check (stale? "graph") "graph events survive")
   (check (stale? "keypress" '("name" . "BackSpace")) "editing survives")
   (check (stale? "keypress" '("name" . "Return")) "a launching Enter survives")
   (check (not (stale? "keypress" '("name" . "Tab"))) "stale Tab refused")
   (check (not (stale? "activate")) "stale click refused")
-  (panel-capabilities! model '("shader"))
-  (panel-viewport! model 1000 800)
+  ((assq-ref sky-room 'capabilities) model '("shader"))
+  ((assq-ref sky-room 'viewport) model 1000 800)
   (check (find (lambda (n) (equal? (assq-ref n 'key) "moon"))
-               (vector->list (panel-nodes model)))
+               (vector->list (launcher-nodes model)))
          "shader sky once advertised"))
 
 (let ((model (start)))

@@ -2,6 +2,8 @@
   #:use-module (hearth ui)
   #:use-module (hearth hub-client)
   #:use-module (hearth config)
+  #:use-module (hearth theme)
+  #:use-module ((burl system-worker) #:select (load-burl-settings burl-setting))
   #:use-module (burl brightness)
   #:use-module (burl hover)
   #:use-module (burl hypr-ipc)
@@ -15,7 +17,7 @@
   #:use-module (srfi srfi-13)
   #:export (bar-nodes bar-envelope-state status-icons key-panel clock-text
             hover-target tasks-remaining-seconds workspace-ids workspace-classes
-            bar-add-tick-hook! bar-main run-bar))
+            bar-hidden? keyboard-layout bar-add-tick-hook! bar-main run-bar))
 
 ;; The woodland bar: a hub client drawing one output's workspaces, focus timer,
 ;; tray, clock and status glyphs. Hearth supplies the layer renderer; this
@@ -36,35 +38,37 @@
 
 (define (f x) (exact->inexact x))
 (define (box x y w h) (vector (f x) (f y) (f w) (f h)))
-(define (linear v)
-  (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4)))
-;; Colours are sRGB fractions, which text takes; fills are linear.
-(define* (srgb r g b #:optional (alpha 1.0))
-  (vector (/ r 255.0) (/ g 255.0) (/ b 255.0) alpha))
-(define (fill color)
-  (match color
-    (#(r g b alpha) (vector (linear r) (linear g) (linear b) alpha))))
+;; Wood and parchment are baked into the art, so schemes do not change them.
+(define* (wood r g b #:optional (alpha 1.0))
+  (theme-linear-color (vector (/ r 255.0) (/ g 255.0) (/ b 255.0) alpha)))
+(define (with-alpha color alpha)
+  (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
 
-(define backdrop (srgb 14 15 19))
-(define card-backing (srgb 47 33 23))
-(define parchment (srgb 243 231 201))
-(define parchment-edge (srgb 217 195 145))
-(define brass (srgb 199 174 123))
-(define break-ink (srgb 138 189 181))
-(define ivory (srgb 239 227 202))
-(define clock-ink (srgb 248 232 200))
-(define outline (srgb 72 74 81))
-(define alert (srgb 255 180 171))
-(define hover-wash (srgb 217 195 145 0.16))
+;; Read at each use, so a new scheme reaches the next scene.
+(define-syntax-rule (define-ink name expression)
+  (define-syntax name (identifier-syntax expression)))
+
+(define-ink card-backing (wood 47 33 23))
+(define-ink parchment (wood 243 231 201))
+(define-ink parchment-edge (wood 217 195 145))
+(define-ink clock-ink (wood 248 232 200))
+(define-ink backdrop (theme-color 'background))
+(define-ink brass (theme-color 'primary))
+(define-ink break-ink (theme-color 'accent))
+(define-ink ivory (theme-color 'text))
+(define-ink outline (with-alpha (theme-color 'text-muted) 0.35))
+(define-ink alert (theme-color 'danger))
+(define-ink hover-wash (with-alpha (theme-color 'primary) 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
-(define monitor-accents (list brass (srgb 174 189 203) (srgb 186 164 208)))
+(define-ink monitor-accents
+  (list (theme-color 'primary) (theme-color 'accent) (theme-color 'text-muted)))
 
 (define deck-columns 5)
 (define deck-rows 2)
 (define deck-size '(1619 . 971))
 
 (define (rect-node key x y w h color . extra)
-  `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,(fill color)) ,@extra))
+  `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,color) ,@extra))
 
 (define* (text-node key text x y w h size color #:key (overflow "clip"))
   `((key . ,key) (kind . "text") (bounds . ,(box x y w h)) (text . ,text)
@@ -105,7 +109,8 @@
     (states . ((hover . ((color . #(1.0 1.0 1.0 1.0))))))))
 
 (define (hit-node key x y w h)
-  (rect-node key x y w h clear '(input . #t) `(states . ((hover . ((color . ,(fill hover-wash))))))))
+  (rect-node key x y w h clear '(input . #t) `(radius . ,(f (min 10 (/ h 2))))
+             `(states . ((hover . ((color . ,hover-wash)))))))
 
 (define (image-value image)
   (map (lambda (name) (cons (string->symbol name) (field image name))) '("width" "height" "rgba")))
@@ -191,11 +196,19 @@
                    (and (eq? #t (field state "on_battery")) (<= fraction 0.2)))))
           (else (list "battery_full" #t #f)))))
 
+;; SETTINGS is what `load-burl-settings` returned.
+(define (bar-setting settings default . path)
+  (let ((value (burl-setting settings (cons "bar" path) default)))
+    (if (boolean? value) value default)))
+
 ;; (KEY PANEL ICON FILLED? ALERT?) per status glyph, top to bottom; ICON is a
-;; glyph name or a list holding a letter. A service without state contributes
-;; nothing rather than a guess. INDICATORS is what `hypr-indicators` returned.
-(define* (status-icons services now-ms #:optional (indicators '()))
+;; glyph name or a list holding short text. A service without state contributes
+;; nothing rather than a guess. INDICATORS is what `hypr-indicators` returned,
+;; with the keyboard's `layout` code added.
+(define* (status-icons services now-ms #:optional (indicators '()) (settings '()))
   (define (state name) (bar-envelope-state (assoc-ref services name) now-ms))
+  (define (shown? key default) (bar-setting settings default "status" key))
+  (define locks? (shown? "showLockStatus" #t))
   (let ((audio (state "audio")) (network (state "network")) (bluetooth (state "bluetooth"))
         (power (state "upower")) (syncthing (assoc-ref services "syncthing"))
         (system (state "burl-system")) (submap (assq-ref indicators 'submap)))
@@ -206,13 +219,18 @@
      (if submap
          (list (list "status:submap" #f (list (string-upcase (substring submap 0 1))) #f #f))
          '())
-     (if (assq-ref indicators 'caps)
+     (if (and locks? (assq-ref indicators 'caps))
          (list (list "status:caps" #f "keyboard_capslock_badge" #f #f)) '())
-     (if (assq-ref indicators 'num) (list (list "status:num" #f "looks_one" #f #f)) '())
-     (level "sink" volume-icon)
-     (level "source" microphone-icon)
-     (if network (list (list "status:network" "network" (network-icon network) #f #f)) '())
-     (if bluetooth
+     (if (and locks? (assq-ref indicators 'num))
+         (list (list "status:num" #f "looks_one" #f #f)) '())
+     (if (shown? "showAudio" #f) (level "sink" volume-icon) '())
+     (if (shown? "showMicrophone" #f) (level "source" microphone-icon) '())
+     (if (and (shown? "showKbLayout" #f) (assq-ref indicators 'layout))
+         (list (list "status:kblayout" "kblayout" (list (assq-ref indicators 'layout)) #f #f))
+         '())
+     (if (and network (shown? "showNetwork" #t))
+         (list (list "status:network" "network" (network-icon network) #f #f)) '())
+     (if (and bluetooth (shown? "showBluetooth" #t))
          (let ((connected (filter (lambda (d) (eq? #t (field d "connected")))
                                   (vector->items (field bluetooth "devices"))))
                (powered? (any (lambda (a) (eq? #t (field a "powered")))
@@ -239,7 +257,7 @@
          '())
      (if (pair? (vector->items (field system "disks")))
          (list (list "status:disks" "disks" "usb" #f #f)) '())
-     (if power (match (battery-glyph power system)
+     (if (and power (shown? "showBattery" #t)) (match (battery-glyph power system)
                  ((icon filled? alert?) (list (list "status:power" "power" icon filled? alert?))))
          '()))))
 
@@ -247,17 +265,28 @@
 (define (key-panel key)
   (assoc-ref '(("bar-owl" . "apps") ("focus" . "dashboard")
                ("status:sink" . "audio") ("status:source" . "audio") ("status:network" . "network")
+               ("status:kblayout" . "kblayout")
                ("status:bluetooth" . "bluetooth") ("status:device-0" . "bluetooth")
                ("status:device-1" . "bluetooth") ("status:device-2" . "bluetooth")
                ("status:syncthing" . "syncthing") ("status:disks" . "disks")
                ("status:power" . "power"))
              key))
 
+;; Whether the bar is off screen: it stays only while persistent and outside
+;; focus mode, and otherwise shows while REVEALED?.
+(define (bar-hidden? settings services now-ms revealed?)
+  (let ((session (bar-envelope-state (assoc-ref services "burl-session") now-ms)))
+    (and (not revealed?)
+         (or (not (bar-setting settings #t "persistent"))
+             (eq? #t (field session "focus"))))))
+
 ;; The popout resting on KEY opens, as (PANEL . ENVIRONMENT), or #f.
-(define (hover-target key services now-ms)
+(define* (hover-target key services now-ms #:optional (settings '()))
   (define (state name) (bar-envelope-state (assoc-ref services name) now-ms))
+  (define (popouts? name) (bar-setting settings #t "popouts" name))
   (match (string-split key #\:)
     (("focus") '("reminders"))
+    (((or "tray" "status") . _) (=> pass) (if (popouts? (if (string-prefix? "tray" key) "tray" "statusIcons")) (pass) #f))
     (("tray" index)
      (let* ((items (vector->items (field (state "tray") "items"))) (index (string->number index))
             (item (and (< index (length items)) (list-ref items index))))
@@ -355,22 +384,24 @@
            (append
             (list (asset-node (key "cradle") (if active? "BranchCradle-selected.png" "BranchCradle-idle.png")
                               (- x (* 8 s)) (- y (* 3 s)) (* 56 s) (* 72 s))
-                  (rect-node (key "backing") bx by (* 40 sc) (* 60 sc) card-backing)
+                  (rect-node (key "backing") bx by (* 40 sc) (* 60 sc) card-backing
+                             `(radius . ,(f (* 4 sc))))
                   (asset-node (key "deck") "deck.png" bx by (* 40 sc) (* 60 sc)
                               #:source (vector (* (remainder index deck-columns) cw)
                                                (* (quotient index deck-columns) ch) cw ch)))
             (if other
                 (list (rect-node (key "other-shade") (+ bx (* 36 sc)) (+ by (* 18 sc)) (* 3 sc) (* 24 sc)
-                                 (srgb 47 33 23 0.55))
+                                 (wood 47 33 23 0.55))
                       (rect-node (key "other") (+ bx (* 37 sc)) (+ by (* 19 sc)) (max 1 sc) (* 22 sc)
                                  (list-ref monitor-accents (modulo other (length monitor-accents)))))
                 '())
             (list (asset-node (key "mount") (if active? "BranchMount-selected.png" "BranchMount-idle.png")
                               (- bx (* 5 sc)) (- by (* 5 sc)) (* 50 sc) (* 70 sc))
                   (rect-node (key "tag") tag-x tag-y tag-w tag-h
-                             (if active? (srgb 33 23 40 0.87) (srgb 21 18 28 0.87))))
+                             (if active? (wood 33 23 40 0.87) (wood 21 18 28 0.87))
+                             `(radius . ,(f (* 3 sc)))))
             (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 sc)
-                          (if active? (srgb 255 240 190) (srgb 232 200 125))
+                          (if active? (wood 255 240 190) (wood 232 200 125))
                           #:family "DejaVu Sans" #:weight 700)
             (if (and active? (eq? #t (field me "focused")))
                 (list (asset-node (key "eye") "focused-eye.png"
@@ -401,7 +432,8 @@
                 (centred-text (key "count") (number->string (field workspace "windows"))
                               (+ sx (* 11 s)) (+ sy (* 11 s)) (* 10 s) parchment))))
          '())
-     (list (rect-node (key "hit") x y card-w (* s (slot-extent hypr id)) clear '(input . #t))))))
+     (list (rect-node (key "hit") x y card-w (* s (slot-extent hypr id)) clear '(input . #t)
+                      `(radius . ,(f (* 8 s))))))))
 
 (define (workspace-column hypr monitor classes icons cx top room width)
   (let ((ids (workspace-ids hypr monitor shown-workspaces)))
@@ -482,7 +514,7 @@
        (list (sprite-node (string-append key ":socket") 180 0 44 44 (- cx 22) (- y 22))
              `((key . ,(string-append key ":icon")) (kind . "image") (bounds . ,(box (- cx 10) (- y 10) 20 20))
                (image . ,(image-value (cdr entry))))
-             (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t)))))
+             (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t) '(radius . 18.0)))))
    (iota (length entries)) entries))
 
 (define (focus-nodes state now-ms cx top)
@@ -507,19 +539,30 @@
 ;;; Scene
 
 (define (unavailable-nodes width message)
-  (list (text-node "bar-unavailable" "Unavailable" 2 116 (- width 4) 24 8 (srgb 235 195 130)
+  (list (text-node "bar-unavailable" "Unavailable" 2 116 (- width 4) 24 8 (theme-color 'accent)
                    #:overflow "wrap")
-        (text-node "bar-message" message 4 142 (- width 8) 96 9 (srgb 226 214 191) #:overflow "wrap")))
+        (text-node "bar-message" message 4 142 (- width 8) 96 9 (theme-color 'text) #:overflow "wrap")))
+
+;; The strip left at the screen edge while the bar is hidden.
+(define (hidden-nodes width height edge strip)
+  (vector (rect-node "bar-reveal" (if (equal? edge "right") (- width strip) 0) 0 strip height
+                     backdrop '(input . #t))))
 
 ;; The node vector for one output. SERVICES maps a hub service name to its
 ;; latest body, CLASSES a workspace name to a window class, ICONS a window class
-;; to its image; CLOCK is a `clock-text` list.
+;; to its image; CLOCK is a `clock-text` list; SETTINGS is what
+;; `load-burl-settings` returned.
 (define* (bar-nodes #:key monitor width height services (classes '()) (icons '()) (indicators '())
-                    clock now-ms (edge "left"))
+                    clock now-ms (edge "left") (settings '()) revealed?)
+  (if (bar-hidden? settings services now-ms revealed?)
+      (hidden-nodes width height edge (burl-setting settings '("border" "thickness") 10))
+      (full-nodes monitor width height services classes icons indicators clock now-ms edge settings)))
+
+(define (full-nodes monitor width height services classes icons indicators clock now-ms edge settings)
   (let* ((state (lambda (name) (bar-envelope-state (assoc-ref services name) now-ms)))
          (hypr (state "hyprland"))
          (cx (+ (/ width 2) (if (equal? edge "right") -2 2)))
-         (status (status-icons services now-ms indicators))
+         (status (status-icons services now-ms indicators settings))
          (status-y (- height status-bottom (* status-step (max 0 (- (length status) 1)))))
          (clock-top (- status-y 53.5 clock-height))
          (tray (tray-entries (state "tray")))
@@ -534,7 +577,9 @@
                 (else #f))))
     (list->vector
      (append
-      (list (rect-node "bar-bg" 0 0 width height backdrop '(input . "wheel"))
+      ;; A bar that can hide must see the pointer over its gaps too.
+      (list (rect-node "bar-bg" 0 0 width height backdrop
+                       (cons 'input (if (bar-hidden? settings services now-ms #f) #t "wheel")))
             (asset-node "bar-trunk" "trunk-60x1440.png" 0 0 width height)
             (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
                         #:source (vector 0 140 313 480)
@@ -556,7 +601,22 @@
   (apply format (current-error-port) (string-append "bar: " fmt "\n") args))
 
 (define subscribed-services
-  '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "syncthing" "burl-tasks" "burl-system"))
+  '("hyprland" "audio" "network" "bluetooth" "tray" "upower" "syncthing" "burl-tasks" "burl-system"
+    "burl-session"))
+
+;; The focused keyboard's layout code from `j/devices`, or #f.
+(define (keyboard-layout devices)
+  (let* ((keyboards (vector->items (field devices "keyboards")))
+         (keyboard (or (find (lambda (k) (eq? #t (field k "main"))) keyboards)
+                       (and (pair? keyboards) (car keyboards))))
+         (codes (string-split (or (field keyboard "layout") "") #\,))
+         (index (field keyboard "active_layout_index")))
+    (and (exact-integer? index) (< -1 index (length codes))
+         (let ((code (string-trim-both (car (string-split (list-ref codes index) #\()))))
+           (and (not (string-null? code)) code)))))
+
+;; How long the pointer may be gone before a revealed bar hides again.
+(define reveal-linger-ms 300)
 
 (define (registered-panels root)
   (let ((path (string-append root "/panels.json")))
@@ -656,14 +716,23 @@
          (hover (make-hover)) (hover-y 0) (popout #f) (after-popout #f) (clicked #f)
          (brightness (make-brightness monitor))
          (width thickness) (height 1080) (connection #f) (dirty? #t) (pinged-at 0)
-         (retry-at 0) (viewport? #f))
+         (retry-at 0) (viewport? #f)
+         (settings (load-burl-settings)) (revealed? #f) (left-at #f))
     (define-values (request-icon! poll-icons!) (make-class-icons bin))
     (define (now) (panel-monotonic-ms))
     (define (scene)
       (set! drawn (bar-nodes #:monitor monitor #:width width #:height height #:services services
                              #:classes classes #:icons icons #:clock clock #:edge edge
-                             #:indicators indicators #:now-ms (panel-wall-ms)))
+                             #:indicators indicators #:now-ms (panel-wall-ms)
+                             #:settings settings #:revealed? revealed?))
       drawn)
+    ;; How much of the output the bar's surface should keep from windows.
+    (define (surface-data)
+      `((exclusive_zone . ,(if (bar-hidden? settings services (panel-wall-ms) #f)
+                               (burl-setting settings '("border" "thickness") 10)
+                               thickness))))
+    (define (target-of key)
+      (hover-target key services (panel-wall-ms) settings))
     (define (drawn-bounds key)
       (let ((node (find (lambda (n) (equal? key (assq-ref n 'key))) (vector->list drawn))))
         (and node (assq-ref node 'bounds))))
@@ -735,7 +804,7 @@
       (when (and clicked (not (memv clicked children)))
         (set! clicked #f)
         (hover-quiet! hover (now) 500))
-      (let ((target (lambda (key) (hover-target key services (panel-wall-ms)))))
+      (let ((target target-of))
         (case (hover-step! hover (now) target pointer-in-popout?)
           ((open)
            (let* ((key (hover-open hover)) (target (target key)) (anchor (anchor-for key))
@@ -772,6 +841,7 @@
       (let* ((tray (bar-envelope-state (assoc-ref services "tray") (panel-wall-ms)))
              (items (vector->items (field tray "items"))))
         (values tray (and index (< index (length items)) (list-ref items index)))))
+    ;; A click on the tray opens its menu even with hover popouts off.
     (define (open-tray-menu! key)
       (let ((target (hover-target key services (panel-wall-ms))))
         (when target (open-panel! key target))))
@@ -819,11 +889,21 @@
       (when (>= (abs scrolled) 1)
         (let ((direction (if (positive? scrolled) 1 -1)))
           (set! scrolled 0)
-          (cond ((in-workspaces?) (step-workspace! direction))
-                ((equal? key "status:sink") (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
-                ((equal? key "status:source") (step-volume! "@DEFAULT_AUDIO_SOURCE@" direction))
-                ((< y (/ height 2)) (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
-                (else (brightness-step! brightness (* direction (- level-step))))))))
+          (let ((on? (lambda (action) (bar-setting settings #t "scrollActions" action))))
+            (cond ((in-workspaces?) (when (on? "workspaces") (step-workspace! direction)))
+                  ((equal? key "status:sink") (step-volume! "@DEFAULT_AUDIO_SINK@" direction))
+                  ((equal? key "status:source") (step-volume! "@DEFAULT_AUDIO_SOURCE@" direction))
+                  ((< y (/ height 2))
+                   (when (on? "volume") (step-volume! "@DEFAULT_AUDIO_SINK@" direction)))
+                  ((on? "brightness")
+                   (brightness-step! brightness (* direction (- level-step)))))))))
+    (define (pointer-entered! key)
+      (set! left-at #f)
+      (when (and (equal? key "bar-reveal") (bar-setting settings #t "showOnHover"))
+        (set! revealed? #t) (set! dirty? #t)))
+    (define (conceal!)
+      (when (and revealed? left-at (not popout) (>= (- (now) left-at) reveal-linger-ms))
+        (set! revealed? #f) (set! dirty? #t)))
     (define (handle-ui-message! message)
       (when (getenv "BURL_BAR_TRACE")
         (log-line "ui ~a ~a" (field message "type") (or (field message "status") (field message "connected") "")))
@@ -844,8 +924,10 @@
         ;; Reported once, so it counts even when the scene has moved on.
         (let ((key (field message "key")))
           (if (equal? (field message "event") "hover_leave")
-              (hover-leave! hover key)
-              (begin (set! hover-y (field message "y")) (hover-enter! hover key (now))))))
+              (begin (set! left-at (now)) (hover-leave! hover key))
+              (begin (set! hover-y (field message "y"))
+                     (hover-enter! hover key (now))
+                     (pointer-entered! key)))))
        ((and (equal? (field message "type") "input")
              (equal? (field message "channel") channel)
              (equal? (field message "epoch") (ui-epoch connection))
@@ -863,12 +945,13 @@
     (define (disconnect-ui!)
       (when connection (ui-close! connection))
       (hover-leave! hover (hover-key hover))
+      (set! left-at (now))
       (set! connection #f) (set! retry-at (+ (now) 500)))
     (define (pump-ui!)
       (catch #t
         (lambda ()
           (when (and (not connection) (>= (now) retry-at))
-            (set! connection (make-ui-client socket channel (scene) '()))
+            (set! connection (make-ui-client socket channel (scene) (surface-data)))
             (ui-connect! connection) (set! dirty? #f) (set! pinged-at (now)))
           (when connection
             (let drain ()
@@ -880,7 +963,7 @@
               (ui-send! connection '((type . "ping"))) (set! pinged-at (now)))
             (when (and connection dirty? (= (ui-applied-seq connection) (ui-seq connection)))
               (set! dirty? #f)
-              (ui-sync! connection (scene)))))
+              (ui-sync! connection (scene) #:data (surface-data)))))
         (lambda (key . args)
           (when (memq key '(quit interrupt)) (apply throw key args))
           (log-line "renderer connection lost: ~a ~s" key args)
@@ -894,6 +977,8 @@
         (when (>= (- (now) windows-polled-at) windows-interval-ms)
           (set! windows-polled-at (now))
           (update-windows!)
+          (let ((next (load-burl-settings)))
+            (unless (equal? next settings) (set! settings next) (set! dirty? #t)))
           ;; Until the renderer reports a viewport the output's height is the bar's.
           (let* ((record (and (not viewport?) (monitor-record monitor)))
                  (size (and record (monitor-logical-size record))))
@@ -901,17 +986,21 @@
               (set! height (cdr size)) (set! dirty? #t))))
         (when (>= (- (now) indicators-polled-at) indicators-interval-ms)
           (set! indicators-polled-at (now))
-          (let ((next (or (hypr-indicators) '())))
+          (let* ((layout (and (bar-setting settings #f "status" "showKbLayout")
+                              (keyboard-layout (hypr-json "devices"))))
+                 (next (append (if layout `((layout . ,layout)) '()) (or (hypr-indicators) '()))))
             (unless (equal? next indicators) (set! indicators next) (set! dirty? #t))))
         (let ((text (clock-text (quotient wall 1000))))
           (unless (equal? text clock) (set! clock text) (set! dirty? #t)))
         (let ((seconds (quotient wall 1000)))
           (unless (eqv? seconds second) (set! second seconds)
                   (when (bar-envelope-state (assoc-ref services "burl-tasks") wall) (set! dirty? #t)))))
+      (when (theme-poll! (now)) (set! dirty? #t))
       (for-each (lambda (hook) (hook)) tick-hooks)
       (pump-ui!)
       (set! children (reap-children! children))
       (step-hover!)
+      (conceal!)
       (brightness-tick! brightness)
       (let* ((ports (filter-map identity
                                 (list (and connection (ui-port connection))

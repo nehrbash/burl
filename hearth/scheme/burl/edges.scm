@@ -1,15 +1,15 @@
 (define-module (burl edges)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (edges-config edges-ref edges-insets edges-zones
+  #:export (edges-config edges-ref edges-insets edges-zones zone-drawer
             make-edges edges-open edges-pending edges-over edges-pressed? edges-event))
 
 ;; When the screen-edge drawers open and close: the zones along an output's
 ;; edges and a pure state machine over pointer events. Actions returned by
 ;; `edges-event` are (open DRAWER HOVER?) and (close).
 
-;; A drawer's panel is its own surface, so the pointer crosses from the edge
-;; to it through events that briefly belong to neither.
+;; The pointer crosses from the edge to a drawer's panel through events that
+;; briefly belong to neither.
 (define linger-ms 150)
 (define dismissed-ms 500)
 ;; A panel process takes a moment to map, during which the pointer cannot be
@@ -19,6 +19,7 @@
 (define sidebar-width 430)
 (define utilities-width 430)
 (define dashboard-width 854)
+(define osd-height 344)
 (define small-duration-ms 200)
 (define spacing-extra-small 4)
 (define spacing-small 8)
@@ -54,6 +55,7 @@
     (dashboard-grow . ,(flag '("dashboard" "livingHoverGrow") #t))
     (dashboard-drag . ,(number '("dashboard" "dragThreshold") 50))
     (utilities-enabled . ,(flag '("utilities" "enabled") #t))
+    (osd-enabled . ,(flag '("osd" "enabled") #t))
     (dwell-ms . ,(* small-duration-ms
                     (number '("appearance" "anim" "durations" "scale") 1)))))
 
@@ -91,7 +93,10 @@
                   (edges-ref config 'sidebar-hover-height) width height))
        (and (edges-ref config 'utilities-enabled)
             (zone "edge-utilities" (- width right utilities-width rounding) (- height strip)
-                  (+ right utilities-width rounding) strip width height)))
+                  (+ right utilities-width rounding) strip width height))
+       (and (edges-ref config 'osd-enabled)
+            (zone "edge-osd" (- width min-thickness) (- (/ height 2) (/ osd-height 2))
+                  min-thickness osd-height width height)))
       (cond
        ((not (edges-ref config 'dashboard-enabled)) '())
        ((not (edges-ref config 'dashboard-living))

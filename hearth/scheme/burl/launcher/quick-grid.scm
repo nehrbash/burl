@@ -2,6 +2,7 @@
 (define-module (burl launcher quick-grid)
   #:use-module (srfi srfi-1)
   #:use-module (burl launcher model)
+  #:use-module (burl launcher palette)
   #:use-module (burl launcher preview-card)
   #:export (page-size page-count page-slice turn-page twig-place quick-grid-nodes
             centred-text))
@@ -41,17 +42,29 @@
             (+ 5 (* 43 (quotient index 2)))
             w)))
 
-(define (branches x0 y0 width count)
-  (append-map
-   (lambda (i)
-     (let* ((row (quotient i 2))
-            (x (+ x0 (* width (+ 0.5 (* (side i) (reach i))))))
-            (y (+ y0 22 (* 43 row)))
-            (middle (+ x0 (/ width 2)))
-            (points (list middle (+ y0 grid-height -14) middle (+ y 28) x (+ y 35) x y)))
-       (list (curve points (- 5 (* row 0.7)) (hex-linear "4a3425"))
-             (curve points 0.8 (hex-linear "d9c391" 0.45)))))
-   (iota count)))
+(define (branch i width)
+  (let* ((row (quotient i 2))
+         (x (* width (+ 0.5 (* (side i) (reach i)))))
+         (y (+ 22 (* 43 row)))
+         (middle (/ width 2)))
+    (list (vector "M" middle (- grid-height 14))
+          (vector "C" middle (+ y 28) x (+ y 35) x y))))
+
+;; Paths rather than curves, whose colours cannot fade: the bark of each row, then
+;; the light along every branch.
+(define (branch-nodes x y width count)
+  (define (strokes key indices thickness color)
+    `((key . ,key) (kind . "path") (bounds . ,(vector x y width grid-height))
+      (color . ,color)
+      (path . ((commands . ,(list->vector (append-map (lambda (i) (branch i width)) indices)))
+               (fill . #f) (stroke . ((width . ,thickness)))))))
+  (append
+   (map (lambda (row)
+          (strokes (format #f "grid-bark-~a" row)
+                   (filter (lambda (i) (< i count)) (list (* 2 row) (+ 1 (* 2 row))))
+                   (- 5 (* row 0.7)) (hex-linear "4a3425")))
+        (iota (quotient (+ count 1) 2)))
+   (list (strokes "grid-light" (iota count) 0.8 (hex-linear "d9c391" 0.45)))))
 
 ;; CHOICES are the labels of this page. BOTTOM is the grid's lower edge.
 (define (quick-grid-nodes choices count page title viewport-width bottom)
@@ -59,31 +72,31 @@
          (x0 (/ (- viewport-width width) 2))
          (y0 (- bottom grid-height))
          (middle (/ viewport-width 2))
-         (parchment (hex-srgb "f3e7c9")))
+         (parchment (hex-linear "f3e7c9")))
     (append
      (list (centred-text "grid-title" middle (- y0 28) (min 500 width) title 18 parchment
-                         (cons viewport-width bottom) #:family "DejaVu Serif")
-           `((key . "grid-branches") (kind . "curves")
-             (bounds . ,(vector x0 y0 width grid-height))
-             (curves . ,(list->vector (branches 0 0 width (length choices))))))
+                         (cons viewport-width bottom) #:family "DejaVu Serif"))
+     (branch-nodes x0 y0 width (length choices))
      (append-map
       (lambda (label i)
         (call-with-values (lambda () (twig-place i width))
           (lambda (tx ty tw)
             (let ((x (+ x0 tx)) (y (+ y0 ty)))
               (list
-               (rect-node (format #f "twig-~a" i) x y tw 34 (hex-linear "1b1e26" 0.96)
-                          #:radius 17 #:border (cons 1 (hex-linear "96928b")) #:input? #t
+               (rect-node (format #f "twig-~a" i) x y tw 34 (ui 'surface 0.96)
+                          #:radius 17 #:border (cons 1 (scheme-ink "outline" "96928b"))
+                          #:input? #t
                           #:extra
                           `((states
                              . ((hover
-                                 . ((color . ,(hex-linear "303540" 0.96))
+                                 . ((color . ,(scheme-ink "surfaceContainerHighest"
+                                                          "303540" 0.96))
                                     (border . ((width . 1)
-                                               (color . ,(hex-linear "c7ae7b"))))))))))
+                                               (color . ,(ui 'primary))))))))))
                (text-node (format #f "twig-~a-key" i) (+ x 12) (+ y 10) 36 14
-                          (format #f "Alt+~a" (+ i 1)) 11 (hex-srgb "c7ae7b"))
+                          (format #f "Alt+~a" (+ i 1)) 11 (ui 'primary))
                (text-node (format #f "twig-~a-label" i) (+ x 58) (+ y 9) (max 1 (- tw 70)) 16
-                          label 12 (hex-srgb "efe3ca")))))))
+                          label 12 (ui 'text)))))))
       choices (iota (length choices)))
      (list (rect-node "grid-pager" (- middle 120) (- bottom 24) 240 24 (vector 0 0 0 0)
                       #:extra '((input . "wheel")))

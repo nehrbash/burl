@@ -4,17 +4,19 @@
   #:use-module (hearth theme)
   #:use-module (burl edges)
   #:use-module (burl hypr-ipc)
+  #:use-module ((burl osd) #:select (osd-reveal-send!))
   #:use-module (burl panel-kit)
   #:use-module (json)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
-  #:export (frame-nodes sprout-nodes drawers-nodes drawers-anchor drawer-panel
-            drawers-perform fullscreen-on? load-shell-config input-event parse-arguments
+  #:export (frame-node sprout-nodes drawers-nodes drawers-anchor drawer-panel
+            drawers-perform fullscreen-on? bar-reserved load-shell-config input-event parse-arguments
             drawers-data status-inside? panel-lock-free? replace-step drawers-main))
 
 ;; The rounded border around one output and its edge drawers. Run on a
-;; full-output overlay that takes input only over the edge zones:
-;;   hearth run DIR/scheme/burl/drawers.scm --surface overlay --channel drawers
+;; full-output overlay that takes input only over the edge zones and hosts the
+;; output's panels, whose backgrounds merge into the border:
+;;   hearth run DIR/scheme/burl/drawers.scm --surface overlay --host --channel drawers
 ;;     --monitor OUT --config DIR -- OUT [BAR-EDGE BAR-THICKNESS]
 ;; A layer surface started with `-- exclude` draws nothing and only reserves
 ;; its edge, so tiled windows stay inside the border.
@@ -24,9 +26,8 @@
 (define fullscreen-interval-ms 500)
 (define pointer-interval-ms 100)
 (define replace-limit-ms 1500)
-(define shadow-rings '((1.5 . 0.20) (4.5 . 0.13) (7.5 . 0.08) (10.5 . 0.045) (13.5 . 0.02)))
-(define kappa 0.5523)
-(define sprout-rings 14)
+(define smoothing 20)
+(define shadow '((color . #(0.0 0.0 0.0 0.45)) (size . 15)))
 
 (define (f x) (exact->inexact x))
 (define (box x y w h) (vector (f x) (f y) (f w) (f h)))
@@ -38,104 +39,49 @@
 
 ;;; Frame
 
-(define (strip key x y w h color)
-  (and (> w 0) (> h 0)
-       `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,color))))
-
-;; The wedge between a square corner at (X, Y) and its quarter circle, which
-;; extends SX, SY (each 1 or -1) into the opening.
-(define (corner key x y sx sy radius color)
-  (let* ((r (f radius))
-         (at-x (lambda (v) (if (> sx 0) v (- r v))))
-         (at-y (lambda (v) (if (> sy 0) v (- r v))))
-         (k (* r (- 1 kappa))))
-    `((key . ,key) (kind . "path") (color . ,color)
-      (bounds . ,(box (if (> sx 0) x (- x r)) (if (> sy 0) y (- y r)) r r))
-      (path . ((fill . #t)
-               (commands . ,(vector (vector "M" (at-x 0.0) (at-y 0.0))
-                                    (vector "L" (at-x r) (at-y 0.0))
-                                    (vector "C" (at-x k) (at-y 0.0) (at-x 0.0) (at-y k)
-                                            (at-x 0.0) (at-y r))
-                                    (vector "Z"))))))))
-
-(define (rounded-commands w h r)
-  (let ((w (f w)) (h (f h)) (r (f r)) (k (* (f r) (- 1 kappa))))
-    (vector (vector "M" r 0.0) (vector "L" (- w r) 0.0)
-            (vector "C" (- w k) 0.0 w k w r) (vector "L" w (- h r))
-            (vector "C" w (- h k) (- w k) h (- w r) h) (vector "L" r h)
-            (vector "C" k h 0.0 (- h k) 0.0 (- h r)) (vector "L" 0.0 r)
-            (vector "C" 0.0 k k 0.0 r 0.0) (vector "Z"))))
-
-;; The bar draws its own edge, so the strips and corners start beside it.
-(define (frame-nodes config width height)
+;; The border and every hosted panel are one blob, so a panel grows out of the
+;; edge it is attached to. The bar draws its own edge, so the blob starts beside it.
+(define frame-reach 50)
+(define* (frame-node config width height #:key (border? #t))
   (match (edges-insets config)
     ((left top right bottom)
-     (let* ((color (theme-color 'surface))
-            (bar (edges-ref config 'bar-edge))
+     (let* ((bar (edges-ref config 'bar-edge))
             (size (edges-ref config 'bar-thickness))
             (ox (if (equal? bar "left") size 0))
             (oy (if (equal? bar "top") size 0))
             (ow (- width ox (if (equal? bar "right") size 0)))
             (oh (- height oy (if (equal? bar "bottom") size 0)))
-            (ix left) (iy top)
-            (iw (max 0 (- width left right))) (ih (max 0 (- height top bottom)))
-            (radius (min (edges-ref config 'rounding) (/ iw 2) (/ ih 2))))
-       (filter
-        identity
-        (append
-         (map (match-lambda
-                ((inset . opacity)
-                 (let ((w (- iw (* 2 inset))) (h (- ih (* 2 inset))))
-                   (and (> w 0) (> h 0)
-                        `((key . ,(format #f "frame-shadow-~a" (inexact->exact (floor inset))))
-                          (kind . "path") (color . ,(vector 0.0 0.0 0.0 opacity))
-                          (bounds . ,(box (+ ix inset) (+ iy inset) w h))
-                          (path . ((commands . ,(rounded-commands w h (max 0 (- radius inset))))
-                                   (fill . #f) (stroke . ((width . 3))))))))))
-              shadow-rings)
-         (list
-          (and (not (equal? bar "top")) (strip "frame-top" ox oy ow (- iy oy) color))
-          (and (not (equal? bar "bottom"))
-               (strip "frame-bottom" ox (+ iy ih) ow (- (+ oy oh) iy ih) color))
-          (and (not (equal? bar "left")) (strip "frame-left" ox iy (- ix ox) ih color))
-          (and (not (equal? bar "right"))
-               (strip "frame-right" (+ ix iw) iy (- (+ ox ow) ix iw) ih color)))
-         (if (> radius 0)
-             (list (corner "frame-corner-tl" ix iy 1 1 radius color)
-                   (corner "frame-corner-tr" (+ ix iw) iy -1 1 radius color)
-                   (corner "frame-corner-bl" ix (+ iy ih) 1 -1 radius color)
-                   (corner "frame-corner-br" (+ ix iw) (+ iy ih) -1 -1 radius color))
-             '())))))))
+            (iw (max 0 (- width left right))) (ih (max 0 (- height top bottom))))
+       `((key . "frame") (kind . "blob") (bounds . ,(box ox oy ow oh))
+         (color . ,(theme-color 'surface)) (smoothing . ,smoothing) (shadow . ,shadow)
+         ,@(if border?
+               `((frame . ((inner . ,(box left top iw ih))
+                           (outer . ,(box (- frame-reach) (- frame-reach)
+                                          (+ width (* 2 frame-reach)) (+ height (* 2 frame-reach))))
+                           (radius . ,(f (min (edges-ref config 'rounding) (/ iw 2) (/ ih 2)))))))
+               '()))))))
 
 ;;; The dormant sprout
 
-(define (circle-commands radius)
-  (rounded-commands (* 2 radius) (* 2 radius) radius))
-
 ;; A soft bloom at the bottom edge that brightens as the pointer nears the seed.
 (define (sprout-nodes config width height over)
-  (let ((core (find (lambda (z) (equal? (car z) "edge-sprout-core"))
-                    (edges-zones config width height))))
-    (if (not core)
-        '()
-        (match core
-          ((_ x _ w _)
-           (let* ((cx (+ x (/ w 2)))
-                  (cy (- height (cadddr (edges-insets config))))
-                  (trunk (/ w 3.2))
-                  (glow (cond ((equal? over "edge-sprout-core") 1.0)
-                              ((equal? over "edge-sprout-halo") 0.4)
-                              (else 0.0)))
-                  (tone (theme-color 'primary)))
-             ;; Many faint discs stand in for a radial gradient.
-             (map (lambda (index)
-                    (let ((r (* 4 trunk (- 1 (/ index (+ sprout-rings 1))))))
-                      `((key . ,(format #f "sprout-~a" index)) (kind . "path")
-                        (bounds . ,(box (- cx r) (- cy r) (* 2 r) (* 2 r)))
-                        (color . ,(alpha tone (* glow 0.028)))
-                        (transition_ms . 200)
-                        (path . ((commands . ,(circle-commands r)) (fill . #t))))))
-                  (iota sprout-rings))))))))
+  (match (find (lambda (z) (equal? (car z) "edge-sprout-core"))
+               (edges-zones config width height))
+    (#f '())
+    ((_ x _ w _)
+     (let* ((cx (+ x (/ w 2)))
+            (cy (- height (cadddr (edges-insets config))))
+            (radius (* 4 (/ w 3.2)))
+            (strength (cond ((equal? over "edge-sprout-core") 1.0)
+                            ((equal? over "edge-sprout-halo") 0.4)
+                            (else 0.0)))
+            (stop (lambda (at opacity) (vector at (vector 1.0 1.0 1.0 opacity)))))
+       `(((key . "sprout") (kind . "rect") (order . -1)
+          (bounds . ,(box (- cx (* 1.6 radius)) (- cy radius) (* 3.2 radius) (* 2 radius)))
+          (color . ,(alpha (theme-color 'primary) strength)) (transition_ms . 200)
+          (gradient . ((kind . "radial")
+                       (stops . ,(vector (stop 0.0 0.32) (stop 0.35 0.16)
+                                         (stop 0.7 0.04) (stop 1.0 0.0)))))))))))
 
 (define (zone-node zone)
   (match zone
@@ -143,15 +89,14 @@
      `((key . ,name) (kind . "rect") (bounds . ,(box x y w h)) (color . #(0.0 0.0 0.0 0.0))
        (order . 2) (input . #t)))))
 
-;; Under a fullscreen window nothing is drawn or takes input; the one blank
-;; node keeps the scene non-empty.
+;; Under a fullscreen window only the backgrounds of panels opened over it are drawn.
 (define (drawers-nodes config width height over fullscreen?)
   (list->vector
    (if fullscreen?
-       `(((key . "frame-off") (kind . "group") (bounds . ,(box 0 0 0 0))))
-       (append (frame-nodes config width height)
-               (sprout-nodes config width height over)
-               (map zone-node (edges-zones config width height))))))
+       (list (frame-node config width height #:border? #f))
+       (cons (frame-node config width height)
+             (append (sprout-nodes config width height over)
+                     (map zone-node (edges-zones config width height)))))))
 
 ;; A press on an edge zone must not move the keyboard here: Escape would then
 ;; end the whole controller.
@@ -169,7 +114,7 @@
      (let ((at (lambda (edge x y)
                  (cons* monitor edge (map (lambda (v) (number->string (f v))) (list x y 0 0))))))
        (case drawer
-         ((sidebar) (at "right" width 0))
+         ((sidebar) (at "right" (- width right) top))
          ((utilities) (at "bottom" (- width right) (- height bottom)))
          ((dashboard)
           (if (edges-ref config 'dashboard-living)
@@ -201,6 +146,17 @@
     (and id
          (any (lambda (w) (and (equal? id (field w "id")) (eq? #t (field w "hasfullscreen"))))
               (items workspaces)))))
+
+;; How much of the output the bar takes: a hidden bar keeps only the border. An absent
+;; bar reserves nothing and is about to appear.
+(define (bar-reserved edge thickness monitor monitors)
+  (let* ((me (find (lambda (m) (equal? monitor (field m "name")))
+                   (if (vector? monitors) (vector->list monitors) '())))
+         (reserved (field me "reserved"))
+         (size (and (vector? reserved) (= 4 (vector-length reserved))
+                    (vector-ref reserved (list-index (lambda (side) (equal? side edge))
+                                                     '("left" "top" "right" "bottom"))))))
+    (if (and (real? size) (> size 0)) (min size thickness) thickness)))
 
 (define (load-shell-config path)
   (or (and path (file-exists? path)
@@ -257,17 +213,23 @@
     (or (eq? #t (field status "pointer"))
         (eq? #t (field status "suspended")))))
 
-(define (panel-file name)
-  (string-append (or (getenv "XDG_RUNTIME_DIR") "") "/hearth/panel/" name))
+;; The sidebar and utilities may be open beside other panels, so each has its own
+;; lock and control socket; `exclusive` in panels.json must agree.
+(define (panel-file drawer name)
+  (string-append (or (getenv "XDG_RUNTIME_DIR") "") "/hearth/panel/"
+                 (if (memq drawer '(sidebar utilities))
+                     (string-append (drawer-panel drawer) "/")
+                     "")
+                 name))
 
-(define (panel-request command)
+(define (panel-request drawer command)
   (hypr-request (string-append "{\"command\":\"" command "\"}\n")
-                #:path (panel-file "control.sock") #:timeout-ms 100 #:line? #t))
+                #:path (panel-file drawer "control.sock") #:timeout-ms 100 #:line? #t))
 
-(define (pointer-in-popout?) (status-inside? (panel-request "status")))
+(define (pointer-in-popout? drawer) (status-inside? (panel-request drawer "status")))
 
 ;; `hearth panel` holds this lock for as long as its panel is up.
-(define* (panel-lock-free? #:optional (path (panel-file "lock")))
+(define (panel-lock-free? path)
   (or (not (file-exists? path))
       (catch 'system-error
         (lambda ()
@@ -282,58 +244,48 @@
 (define (replace-step free? now deadline)
   (cond (free? 'launch) ((< now deadline) 'wait) (else 'give-up)))
 
-(define (run-drawers socket bin root monitor config)
-  (let ((state (make-edges)) (child #f) (connection #f) (retry-at 0)
-        (width 1920) (height 1080) (keys '()) (dirty? #t)
-        (fullscreen? #f) (polled-at 0) (inside? #f) (pointed-at 0)
-        (waiting #f))             ; (DRAWER . DEADLINE) while the child is `waiting`
+;; One drawer's state machine and panel process, as a procedure taking (event EVENT),
+;; (tick HELD?), (stop), (open?) or (over). START! takes DRAWER and HOVER? and returns a
+;; process or #f. HELD? keeps the drawer open without the pointer.
+(define (make-runner drawer config start!)
+  (let ((state (make-edges)) (child #f) (inside? #f) (pointed-at 0)
+        (waiting #f))             ; the deadline while the child is `waiting`
     (define (now) (panel-monotonic-ms))
-    (define (scene) (drawers-nodes config width height (edges-over state) fullscreen?))
-    (define (start! drawer hover?)
-      (catch #t
-        (lambda ()
-          (spawn (string-append bin "/hearth")
-                 `("hearth" "panel" ,(drawer-panel drawer)
-                   "--anchor" ,@(drawers-anchor config monitor drawer width height)
-                   ,@(if hover? '("--hover") '()) "--config" ,root)
-                 #:input (open-input-file "/dev/null")))
-        (lambda (key . args) (log-line "cannot open ~a: ~a ~s" drawer key args) #f)))
+    (define (free?) (panel-lock-free? (panel-file drawer "lock")))
     ;; `hearth panel` only dismisses a panel that is already up, so that one
     ;; has to be gone before the new one starts.
     (define (launch! drawer hover?)
-      (if (or hover? (panel-lock-free?))
+      (if (or hover? (free?))
           (start! drawer hover?)
           (begin
-            (panel-request "hide")
-            (set! waiting (cons drawer (+ (now) replace-limit-ms)))
+            (panel-request drawer "hide")
+            (set! waiting (+ (now) replace-limit-ms))
             'waiting)))
     (define (kill! pid)
       (if (eq? pid 'waiting)
           (set! waiting #f)
           (false-if-exception (kill pid SIGTERM))))
     (define (event! event)
-      (let ((over (edges-over state)))
-        (call-with-values (lambda () (edges-event config state event (now)))
-          (lambda (next actions)
-            (set! state next)
-            (unless (equal? over (edges-over state)) (set! dirty? #t))
-            (call-with-values (lambda () (drawers-perform actions child launch! kill!))
-              (lambda (process failed?)
-                (set! child process)
-                (when failed? (event! '(exited)))))))))
+      (call-with-values (lambda () (edges-event config state event (now)))
+        (lambda (next actions)
+          (set! state next)
+          (call-with-values (lambda () (drawers-perform actions child launch! kill!))
+            (lambda (process failed?)
+              (set! child process)
+              (when failed? (event! '(exited))))))))
     (define (gone!)
       (set! child #f)
       (set! inside? #f)
       (event! '(exited)))
     (define (replace!)
       (when waiting
-        (case (replace-step (panel-lock-free?) (now) (cdr waiting))
+        (case (replace-step (free?) (now) waiting)
           ((launch)
-           (let ((pid (start! (car waiting) #f)))
+           (let ((pid (start! drawer #f)))
              (set! waiting #f)
              (if pid (set! child pid) (gone!))))
           ((give-up)
-           (log-line "the previous panel did not leave")
+           (log-line "the panel before ~a did not leave" drawer)
            (set! waiting #f)))))
     (define (reap!)
       (cond
@@ -343,16 +295,81 @@
                (lambda () (not (zero? (car (waitpid child WNOHANG)))))
                (lambda _ #t)))
         (gone!))))
+    (define (hovering?) (and child (edges-open state) (cdr (edges-open state))))
+    (define (tick! held?)
+      (replace!)
+      (reap!)
+      (when (and (hovering?) (>= (- (now) pointed-at) pointer-interval-ms))
+        (set! pointed-at (now))
+        (set! inside? (pointer-in-popout? drawer)))
+      (event! `(tick ,(or held? inside?))))
+    (lambda (operation . arguments)
+      (case operation
+        ((event) (event! (car arguments)))
+        ((tick) (tick! (car arguments)))
+        ((open?) (and (edges-open state) #t))
+        ((over) (edges-over state))
+        ;; Nothing else would close a panel that only follows the pointer.
+        ((stop) (when (hovering?) (kill! child)))))))
+
+(define (run-drawers socket bin root monitor config)
+  (let ((connection #f) (retry-at 0)
+        (width 1920) (height 1080) (keys '()) (dirty? #t)
+        (bar-thickness (edges-ref config 'bar-thickness))
+        (fullscreen? #f) (polled-at 0) (pressed #f) (beside? #f))
+    (define (now) (panel-monotonic-ms))
+    (define (start! drawer hover?)
+      (catch #t
+        (lambda ()
+          (spawn (string-append bin "/hearth")
+                 `("hearth" "panel" ,(drawer-panel drawer)
+                   "--anchor" ,@(drawers-anchor config monitor drawer width height)
+                   ,@(if hover? '("--hover") '()) "--config" ,root)
+                 #:input (open-input-file "/dev/null")))
+        (lambda (key . args) (log-line "cannot open ~a: ~a ~s" drawer key args) #f)))
+    (define runners
+      (map (lambda (drawer) (cons drawer (make-runner drawer config start!)))
+           '(sidebar utilities dashboard)))
+    (define (runner drawer) (assq-ref runners drawer))
+    (define (over) ((runner 'dashboard) 'over))
+    (define (scene) (drawers-nodes config width height (over) fullscreen?))
+    ;; An event belongs to the drawer whose zone it names; a drag follows its press.
+    (define (event! event)
+      (let* ((before (over))
+             (target (match event
+                       (((or 'enter 'leave 'press) zone . _) (let ((drawer (zone-drawer zone))) (and drawer (runner drawer))))
+                       (_ pressed))))
+        (when (eq? 'press (car event)) (set! pressed target))
+        (match event
+          ((and ((or 'enter 'leave) "edge-osd" . _) (kind . _))
+           (osd-reveal-send! monitor (eq? kind 'enter)))
+          (_ #f))
+        (when target (target 'event event))
+        (when (eq? 'release (car event)) (set! pressed #f))
+        (unless (equal? before (over)) (set! dirty? #t))))
+    ;; Utilities sit under an open sidebar for as long as it is open.
+    (define (pair-utilities!)
+      (let ((sidebar? ((runner 'sidebar) 'open?)))
+        (when (and sidebar? (not beside?) (edges-ref config 'utilities-enabled))
+          ((runner 'utilities) 'event '(enter "edge-utilities"))
+          ((runner 'utilities) 'event '(leave "edge-utilities")))
+        (set! beside? sidebar?)))
     (define (poll-fullscreen!)
       (when (>= (- (now) polled-at) fullscreen-interval-ms)
         (set! polled-at (now))
         (let ((monitors (hypr-json "monitors")) (workspaces (hypr-json "workspaces")))
+          (when monitors
+            (let ((size (bar-reserved (edges-ref config 'bar-edge) bar-thickness monitor monitors)))
+              (unless (equal? size (edges-ref config 'bar-thickness))
+                (set! config (acons 'bar-thickness size config))
+                (set! dirty? #t))))
           (when (and monitors workspaces)
             (let ((next (fullscreen-on? monitor monitors workspaces)))
               (unless (eq? next fullscreen?)
                 (set! fullscreen? next)
                 (set! dirty? #t)
-                (when next (event! '(reset)))))))))
+                (when next
+                  (for-each (lambda (entry) ((cdr entry) 'event '(reset))) runners))))))))
     (define (handle! message)
       (match (field message "type")
         ("viewport"
@@ -401,20 +418,16 @@
       (lambda ()
         (let loop ()
           (poll-fullscreen!)
+          (when (theme-poll! (now)) (set! dirty? #t))
           (pump!)
-          (replace!)
-          (reap!)
-          (when (and child (edges-open state) (cdr (edges-open state))
-                     (>= (- (now) pointed-at) pointer-interval-ms))
-            (set! pointed-at (now))
-            (set! inside? (pointer-in-popout?)))
-          (event! `(tick ,inside?))
+          (pair-utilities!)
+          (for-each (lambda (entry)
+                      ((cdr entry) 'tick (and (eq? 'utilities (car entry)) beside?)))
+                    runners)
           (select (if (and connection (ui-port connection)) (list (ui-port connection)) '())
                   '() '() 0 30000)
           (loop)))
-      ;; Nothing else would close a popout that only follows the pointer.
-      (lambda ()
-        (when (and child (edges-open state) (cdr (edges-open state))) (kill! child))))))
+      (lambda () (for-each (lambda (entry) ((cdr entry) 'stop)) runners)))))
 
 (define (drawers-main args)
   (setvbuf (current-error-port) 'line)

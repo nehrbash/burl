@@ -3,6 +3,8 @@
   #:use-module (srfi srfi-1)
   #:export (woodland-frame-nodes burl-frame install-frame!))
 
+(define panel-radius 28)
+
 (define (rounded-rectangle width height inset radius)
   (let ((lo inset) (right (- width inset)) (bottom (- height inset)))
     (vector (vector "M" (+ lo radius) lo)
@@ -93,4 +95,6 @@
           (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))
         (laid-out-frame-nodes root-key)))
 
-(define (install-frame!) (theme-frame-set! burl-frame))
+(define (install-frame!)
+  (theme-frame-set! burl-frame)
+  (theme-merge-set! "frame" panel-radius))

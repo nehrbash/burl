@@ -1,6 +1,7 @@
 (define-module (burl panels power)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl popout-kit)
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
@@ -111,45 +112,44 @@
            (set-action-error! model #f)
            #t))))
 
+(define profile-icons
+  '(("power-saver" . "energy_savings_leaf") ("balanced" . "balance") ("performance" . "rocket_launch")))
+
 (define (power-ui-nodes model)
-  (let* ((muted (theme-color 'text-muted))
-         (current (current-profile model))
+  (let* ((current (current-profile model))
          (degraded (let ((reason (field (power-info model) "degraded")))
                      (and (string? reason) reason)))
          (button
           (lambda (entry)
             (let ((name (car entry)))
-              (layout-button (string-append "power-profile-" name) (cdr entry)
-                             (and (not (pending model)) (member name (advertised model)) #t)
-                             (if (equal? name current) 'primary 'surface-raised)
-                             #:layout '((grow . 1)))))))
-    (list->vector
-     (cons
-      `((key . "power-focus") (parent . "power-panel") (kind . "rect")
-        (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-      (layout-column "power-panel" '((width . 420) (padding . 20) (gap . 12))
-        (layout-text "power-title" "Power" #:size (theme-font-size 'extra-large))
-        (apply layout-column "power-battery" '((gap . 4))
-               (map (lambda (line index)
-                      (layout-text (format #f "power-battery-~a" index) line
-                                   #:size (theme-font-size 'larger)))
-                    (battery-lines model) (iota (length (battery-lines model)))))
-        (layout-text "power-status"
-                     (or (status model)
-                         (format #f "Power profile: ~a"
-                                 (or (assoc-ref profile-labels current) "Unknown")))
-                     #:color muted)
-        (and degraded
-             (layout-column "power-degraded" '((gap . 4) (padding . #(10 14 10 14)))
-               (layout-fill "power-degraded-bg" (theme-color 'danger))
-               (layout-text "power-degraded-title" "Performance degraded"
-                            #:color (theme-color 'on-danger))
-               (layout-text "power-degraded-reason" (string-append "Reason: " degraded)
-                            #:color (theme-color 'on-danger) #:overflow "wrap")))
-        (apply layout-row "power-profiles" '((gap . 8)) (map button profile-labels))
-        (and (action-error model)
-             (layout-text "power-error" (action-error model) #:overflow "wrap"
-                          #:color (theme-color 'danger))))))))
+              (pk-icon-button (string-append "power-profile-" name) (assoc-ref profile-icons name)
+                              #:enabled? (and (not (pending model)) (member name (advertised model)) #t)
+                              #:checked? (equal? name current) #:size 40 #:icon-size 22)))))
+    (pk-popout "power" 260
+      (list
+       (apply layout-column "power-battery" '((gap . 4))
+              (map (lambda (line index)
+                     (layout-text (format #f "power-battery-~a" index) line))
+                   (battery-lines model) (iota (length (battery-lines model)))))
+       (and degraded
+            (layout-column "power-degraded" '((gap . 4) (padding . #(10 14 10 14)))
+              (layout-fill "power-degraded-bg" (theme-color 'danger))
+              (layout-text "power-degraded-title" "Performance degraded"
+                           #:color (theme-color 'on-danger))
+              (layout-text "power-degraded-reason" (string-append "Reason: " degraded)
+                           #:color (theme-color 'on-danger) #:overflow "wrap")))
+       (apply layout-row "power-profiles"
+              '((justify . "between") (align . "center") (self . "center") (gap . 24) (padding . 4))
+              (layout-fill "power-profiles-bg" (theme-color 'surface-raised) #:radius 999)
+              (map button profile-labels))
+       (pk-caption "power-status"
+                   (or (status model)
+                       (format #f "Power profile: ~a" (or (assoc-ref profile-labels current) "Unknown")))
+                   #:style '((self . "center")))
+       (and (action-error model)
+            (pk-caption "power-error" (action-error model) #:overflow "wrap"
+                        #:color (theme-color 'danger))))
+      #:gap 12)))
 
 ;;; Panel hooks for (hearth panel-host)
 

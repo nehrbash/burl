@@ -32,8 +32,11 @@
    (vector "--app-name" "burl"
            "--polish-state" (string-append (home-directory "XDG_STATE_HOME" "/.local/state")
                                            "/burl/screenshot-polish.json")
-           "--recordings" (string-append (home-directory "XDG_PICTURES_DIR" "/Pictures")
-                                         "/Recordings"))))
+           "--recordings" (let ((chosen (or (getenv "BURL_RECORDINGS_DIR") "")))
+                             (if (string-null? chosen)
+                                 (string-append (home-directory "XDG_VIDEOS_DIR" "/Videos")
+                                                "/Recordings")
+                                 chosen)))))
 
 ;;; Geometry: rectangles are #(x y width height) in output-local logical pixels.
 

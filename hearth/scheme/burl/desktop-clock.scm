@@ -1,4 +1,5 @@
 (define-module (burl desktop-clock)
+  #:use-module (burl scheme-watch)
   #:use-module (burl system-worker)
   #:use-module (burl tokens)
   #:use-module (hearth ui)
@@ -14,6 +15,7 @@
 (define edge-margin 32)
 (define reload-ms 1000)
 (define ping-ms 250)
+(define fade-ms 400)
 
 (define positions
   '("top-left" "top-center" "top-right" "middle-left" "middle-center" "middle-right"
@@ -101,7 +103,8 @@
                       (color . ,(vector 0.0 0.0 0.0 (assq-ref options 'shadow-opacity)))
                       (layout . ((position . "absolute") (left . 0) (top . ,(px 3)))))))
             (add! `((key . ,(string-append key "-text")) (parent . ,key) ,@style
-                    (color . ,color) (layout . ((shrink . 0)))))))
+                    (color . ,color) (transitions . ((color . ,fade-ms)))
+                    (layout . ((shrink . 0)))))))
         (match parts
           ((hour minute meridiem month day weekday)
            (group! "clock" #f
@@ -111,6 +114,7 @@
            (when (assq-ref options 'background)
              (add! `((key . "clock-plate") (parent . "clock") (kind . "rect") (order . -1)
                      (color . ,(faded (theme-color 'surface) (assq-ref options 'background-opacity)))
+                     (transitions . ((color . ,fade-ms)))
                      (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0)
                                 (bottom . 0))))))
            (group! "clock-time" "clock" `((direction . "row") (align . "center") (gap . ,(px 8))))
@@ -125,7 +129,8 @@
                    `((self . "stretch") (width . ,(px 4))
                      (padding . ,(vector (px 16) 0 (px 16) 0))))
            (add! `((key . "clock-rule") (parent . "clock-rule-box") (kind . "rect")
-                   (color . ,(faded primary 0.8)) (layout . ((grow . 1)))))
+                   (color . ,(faded primary 0.8)) (transitions . ((color . ,fade-ms)))
+                   (layout . ((grow . 1)))))
            (group! "clock-date" "clock" '((direction . "column")))
            (text! "clock-month" "clock-date" month 21 secondary #:weight 700 #:spacing 4)
            (text! "clock-day" "clock-date" day 37 primary #:weight 500 #:spacing 2)
@@ -185,9 +190,10 @@
 (define (run-desktop-clock socket)
   (let ((options (clock-options (load-burl-settings)))
         (parts #f)
+        (watch (make-scheme-watch))
         (loaded 0))
     (define (step! now)
-      (let ((changed? #f))
+      (let ((changed? (scheme-watch-poll! watch now)))
         (when (>= (- now loaded) reload-ms)
           (set! loaded now)
           (let ((next (clock-options (load-burl-settings))))

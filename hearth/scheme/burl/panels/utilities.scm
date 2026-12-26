@@ -6,7 +6,8 @@
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
                           elapsed-text recording-title))
-  #:use-module ((burl toasts) #:select (rounded-path hit-rect))
+  #:use-module ((burl region) #:select (capture-worker-spec))
+  #:use-module ((burl toasts) #:select (hit-rect))
   #:use-module (hearth theme)
   #:use-module (hearth ui)
   #:use-module (srfi srfi-1)
@@ -31,6 +32,7 @@
     ("breakReminders" "Break reminders" "timer" "timer_off")
     ("clockInReminders" "Clock-in reminders" "work" "work_off")
     ("dnd" "Do not disturb" "do_not_disturb_on" "do_not_disturb_off")
+    ("vpn" "VPN" "key" "key")
     ("keepAwake" "Keep awake" "coffee" "coffee")
     ("focusMode" "Focus mode" "center_focus_strong" "center_focus_strong")))
 
@@ -208,9 +210,8 @@
 (define root "utilities-panel")
 
 (define (shape key x y w h radius color . extra)
-  `((key . ,key) (parent . ,root) (kind . "path") (bounds . ,(vector x y w h))
-    (color . ,(theme-color color))
-    (path . ((commands . ,(rounded-path w h radius)) (fill . #t)))
+  `((key . ,key) (parent . ,root) (kind . "rect") (bounds . ,(vector x y w h))
+    (color . ,(theme-color color)) (radius . ,radius)
     ,@extra))
 
 (define* (label key text x y w h size color #:optional (family #f))
@@ -218,30 +219,41 @@
     (font_size . ,size) (color . ,(theme-color color)) (overflow . "ellipsis")
     ,@(if family `((font_family . ,family)) '())))
 
+;; TEXT in the middle of the box; the renderer measures it.
+(define* (centred key text x y w h size color #:optional family)
+  (let ((box (string-append key ":at")))
+    (list `((key . ,box) (parent . ,root) (kind . "group")
+            (layout . ((position . "absolute") (left . ,x) (top . ,y) (width . ,w) (height . ,h)
+                       (direction . "row") (justify . "center") (align . "center"))))
+          `((key . ,key) (parent . ,box) (kind . "text") (text . ,text) (font_size . ,size)
+            (color . ,(theme-color color)) (overflow . "ellipsis")
+            (layout . ((shrink . 1) (min_width . 0)))
+            ,@(if family `((font_family . ,family)) '())))))
+
 ;; A glyph the font subset lacks falls back to plain characters.
 (define (symbol-label key name fallback cx cy size color)
   (let ((icon (false-if-exception (icon-text name))))
-    (label key (or icon fallback) (- cx (/ size 2)) (- cy (quotient (+ size 8) 2)) (+ size 2)
-           (+ size 8) size color (and icon (icon-family #f)))))
+    (centred key (or icon fallback) (- cx size) (- cy size) (* 2 size) (* 2 size) size color
+             (and icon (icon-family #f)))))
 
 (define (hit key x y w h)
   (hit-rect key root x y w h '(input_role . "button")))
 
 (define (text-button model key caption x y w h background color)
   (let ((hovered? (equal? key (hovered model))))
-    (list (shape (string-append key "-face") x y w h 12
-                 (if hovered? 'primary-soft background))
-          (hit key x y w h)
-          (label (string-append key "-caption") caption (+ x 8) (+ y (quotient (- h 18) 2))
-                 (- w 10) 18 13 (if hovered? 'text color)))))
+    (cons* (shape (string-append key "-face") x y w h (quotient h 2)
+                  (if hovered? 'primary-soft background))
+           (hit key x y w h)
+           (centred (string-append key "-caption") caption (+ x 6) y (- w 12) h 13
+                    (if hovered? 'text color)))))
 
 (define* (icon-button model key name fallback x y side #:key (background 'surface) (color 'text))
   (let ((hovered? (equal? key (hovered model))))
-    (list (shape (string-append key "-face") x y side side (quotient side 2)
-                 (if hovered? 'primary-soft background))
-          (hit key x y side side)
-          (symbol-label (string-append key "-icon") name fallback (+ x (quotient side 2))
-                        (+ y (quotient side 2)) 18 (if hovered? 'text color)))))
+    (cons* (shape (string-append key "-face") x y side side (quotient side 2)
+                  (if hovered? 'primary-soft background))
+           (hit key x y side side)
+           (symbol-label (string-append key "-icon") name fallback (+ x (quotient side 2))
+                         (+ y (quotient side 2)) 18 (if hovered? 'text color)))))
 
 ;; A card with a bark rim.
 (define (card name y height)
@@ -258,9 +270,10 @@
      height
      (append
       (card "awake" y height)
+      (cons (shape "awake-disc" (+ x 14) (+ y 16) 44 44 22 (if on? 'primary 'surface))
+            (symbol-label "awake-icon" "coffee" "☕" (+ x 36) (+ y 38) 22
+                          (if on? 'on-primary 'text)))
       (list
-       (shape "awake-disc" (+ x 14) (+ y 16) 44 44 22 (if on? 'primary 'surface))
-       (symbol-label "awake-icon" "coffee" "☕" (+ x 36) (+ y 38) 22 (if on? 'on-primary 'text))
        (label "awake-title" "Keep Awake" (+ x 70) (+ y 17) 220 22 15 'text)
        (label "awake-detail"
               (cond ((not (state model)) "Session service unavailable")
@@ -310,9 +323,9 @@
        (append
         (text-button model key "" x top w 30
                      (if (= index (mode model)) 'primary-soft 'surface) 'text)
-        (list (symbol-label (string-append key "-glyph") (cadddr entry) "•"
-                            (+ x 18) (+ top 15) 16 'text)
-              (label (string-append key "-label") (cadr entry) (+ x 36) (+ top 6) (- w 44) 18
+        (symbol-label (string-append key "-glyph") (cadddr entry) "•"
+                      (+ x 18) (+ top 15) 16 'text)
+        (list (label (string-append key "-label") (cadr entry) (+ x 36) (+ top 6) (- w 44) 18
                      13 'text)))))
    record-modes (iota (length record-modes))))
 
@@ -388,10 +401,10 @@
      height
      (append
       (card "record" y height)
-      (list (shape "record-disc" x (+ y 14) 36 36 18 (if (running? model) 'primary 'surface))
-            (symbol-label "record-icon" "screen_record" "●" (+ x 18) (+ y 32) 20
-                          (if (running? model) 'on-primary 'text))
-            (label "record-title" "Screen Recorder" (+ x 46) (+ y 12) (- w 214) 22 15 'text)
+      (list (shape "record-disc" x (+ y 14) 36 36 18 (if (running? model) 'primary 'surface)))
+      (symbol-label "record-icon" "screen_record" "●" (+ x 18) (+ y 32) 20
+                    (if (running? model) 'on-primary 'text))
+      (list (label "record-title" "Screen Recorder" (+ x 46) (+ y 12) (- w 214) 22 15 'text)
             (label "record-state" (recorder-status model) (+ x 46) (+ y 34) (- w 214) 20 13
                    'text-muted))
       (split-button model x (+ y 13) w)
@@ -410,12 +423,17 @@
          (key (lambda (prefix) (string-append prefix id)))
          (confirm? (equal? (confirm model) (cons 'shot id))))
     (append
-     (list (if (string? thumb)
-               `((key . ,(key "shot-thumb-")) (parent . ,root) (kind . "image")
-                 (image . ((asset . ,thumb))) (color . #(1.0 1.0 1.0 1.0))
-                 (bounds . ,(vector x y 72 44)))
-               (shape (key "shot-thumb-") x y 72 44 8 'surface))
-           (label (key "shot-name-")
+     (if (string? thumb)
+         `(((key . ,(key "shot-thumb-")) (parent . ,root) (kind . "image")
+            (image . ((asset . ,thumb))) (color . #(1.0 1.0 1.0 1.0))
+            (bounds . ,(vector x y 72 44)))
+           ;; Image nodes have no corner radius, so a ring of the card's colour
+           ;; covers their corners.
+           ((key . ,(key "shot-ring-")) (parent . ,root) (kind . "rect")
+            (bounds . ,(vector (- x 4) (- y 4) 80 52)) (radius . 12) (color . #(0 0 0 0))
+            (border . ((width . 4) (color . ,(theme-color 'surface-raised))))))
+         (list (shape (key "shot-thumb-") x y 72 44 8 'surface)))
+     (list (label (key "shot-name-")
                   (let ((name (or (field shot "name") "")))
                     (if confirm? (string-append "Delete " name "?") name))
                   text-x y (- inner 28 80) 18 13 'text))
@@ -495,9 +513,9 @@
              (cond ((not (equal? key (hovered model))) background)
                    (on? 'accent)
                    (else 'primary-soft)))
-      (hit key x y w button-height)
-      (symbol-label (string-append key "-icon") (if on? (cadr face) (caddr face))
-                    (string (string-ref (car face) 0)) cx cy 22 ink))
+      (hit key x y w button-height))
+     (symbol-label (string-append key "-icon") (if on? (cadr face) (caddr face))
+                   (string (string-ref (car face) 0)) cx cy 22 ink)
      (if (and (eq? value #f) (equal? (cadr face) (caddr face)))
          (list (stroke-line (string-append key "-cut") (- cx 10) (- cy 10) background 5)
                (stroke-line (string-append key "-slash") (- cx 10) (- cy 10) ink 2))
@@ -576,7 +594,7 @@
       `((key . ,root) (kind . "group") (bounds . ,(vector 0 0 width (car drawn)))
         (layout . ((width . ,width) (height . ,(car drawn)))))
       `((key . "utilities-focus") (parent . ,root) (kind . "rect") (bounds . #(0 0 1 1))
-        (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
+        (color . #(0.0 0.0 0.0 0.0)) (input . #t) (autofocus . #t))
       (cdr drawn)))))
 
 ;;; Panel hooks for (hearth panel-host)
@@ -597,7 +615,7 @@
       (arguments . #("bridge")))))
 
 (define (panel-worker-specs _model)
-  (list (session-worker-spec) (panel-worker "capture" "hearth-capture" #())))
+  (list (session-worker-spec) (capture-worker-spec)))
 
 (define (panel-message! model worker message _send!)
   (utilities-message! model worker

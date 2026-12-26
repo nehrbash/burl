@@ -198,6 +198,14 @@
 (check (= (- (kit-width) 48)
           (assq-ref (assq-ref (find-node monitor-nodes "display/display-canvas") 'layout) 'width))
        "canvas fits the page column")
+((monitors 'page-activate!) monitors-model "display/vrr-policy" send!)
+(define edited ((monitors 'page-nodes) monitors-model))
+(check-tree "display" edited)
+(check (equal? "VRR: fullscreen video/game"
+               (text-of edited "display/vrr-policy-text"))
+       "VRR steps to the next policy")
+(check (any (lambda (node) (string-suffix? "-preview" (assq-ref node 'key))) edited)
+       "and is applied like other edits")
 
 ;;; Panel additions
 

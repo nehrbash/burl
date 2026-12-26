@@ -1,4 +1,4 @@
-(use-modules (burl system-worker) (json) (srfi srfi-1))
+(use-modules (burl system-worker) (burl hyprland-plugins) (json) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 (define (field object key) (assoc-ref object key))
 
@@ -170,5 +170,26 @@
   (check (equal? "available" (field envelope "status")) "status")
   (check (equal? 5 (field envelope "observed_at_ms")) "timestamp")
   (check (equal? "balanced" (field (field (field envelope "state") "power") "profile")) "state"))
+
+;; Bluetooth at startup
+(define (startup adapters seen auto?)
+  (call-with-values (lambda () (bluetooth-startup adapters seen auto?)) list))
+(check (equal? '(("hci0") ()) (startup '("hci0") '() #t)) "a new adapter is powered")
+(check (equal? '(() ("hci0")) (startup '("hci0") '("hci0") #t)) "only once")
+(check (equal? '(("hci1") ()) (startup '("hci1") '("hci0") #t)) "a replaced adapter too")
+(check (equal? '(() ()) (startup '("hci0") '("hci0") #f)) "nothing when off, and on again powers it")
+(check (member "/org/bluez/hci1" (bluetooth-power-command "hci1")) "the adapter is addressed")
+
+;; Plugins in performance mode
+(let* ((installed (parse-manifest "a = \"/x/Alpha.so\", b = \"/x/beta.so\""))
+       (choices '(("alpha" . (("enabled" . #t) ("disableInPerformance" . #t)))
+                  ("beta" . (("enabled" . #t))))))
+  (check (equal? '(("hyprctl" "plugin" "unload" "/x/Alpha.so"))
+                 (performance-commands installed choices #t))
+         "only marked plugins are dropped")
+  (check (equal? '(("hyprctl" "plugin" "load" "/x/Alpha.so") ("hyprctl" "reload"))
+                 (performance-commands installed choices #f))
+         "and restored")
+  (check (null? (performance-commands installed '() #t)) "no choices, no calls"))
 
 (display "System worker tests passed\n")

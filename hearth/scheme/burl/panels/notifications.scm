@@ -1,10 +1,13 @@
 (define-module (burl panels notifications)
   #:declarative? #f
   #:use-module (burl job)
+  #:use-module (burl list-motion)
+  #:use-module (burl notification-markup)
   #:use-module (burl osd)
   #:use-module (burl panel-kit)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
+  #:use-module (hearth theme)
   #:use-module (json)
   #:use-module (services)
   #:use-module (ice-9 match)
@@ -19,9 +22,9 @@
             notification-reader run-notifications-ui notifications-snapshot notifications-open-control
             make-commander commander-add! commander-next! commander-reply! commander-reset!
             gesture-start gesture-move gesture-dx gesture-dy gesture-moved? gesture-end
-            fold-duplicates plain-text time-text notification-glyph-name
-            note-card make-art art-poll! notification-copier notification-icon-lookup copy-text!
-            reap-copies!))
+            fold-duplicates time-text notification-glyph-name
+            note-card note-height make-art art-poll! notification-copier notification-icon-lookup
+            copy-text! reap-copies! body-nodes word-budget))
 
 ;;; Snapshot
 
@@ -82,21 +85,6 @@
   snapshot)
 
 ;;; Text
-
-(define entities
-  '(("&lt;" . "<") ("&gt;" . ">") ("&quot;" . "\"") ("&apos;" . "'") ("&amp;" . "&")))
-
-;; BODY without markup, at most LIMIT characters; newlines kept.
-(define (plain-text body limit)
-  (let* ((text (if (string? body) body ""))
-         (text (if (> (string-length text) 4096) (substring text 0 4096) text))
-         (text (regexp-substitute/global #f "</?[a-zA-Z][^<>]*>" text 'pre 'post))
-         (text (fold (lambda (entity text)
-                       (regexp-substitute/global #f (car entity) text 'pre (cdr entity) 'post))
-                     text entities)))
-    (if (> (string-length text) limit)
-        (string-append (substring text 0 (- limit 1)) "…")
-        text)))
 
 (define (time-text created now)
   (let ((minutes (quotient (max 0 (- now created)) 60000)))
@@ -306,69 +294,28 @@
 
 ;;; Cards
 
-(define ink (srgb 239 227 202))
-(define ink-soft (srgb 200 195 185))
-(define brass (srgb 199 174 123))
-(define surface (srgb 27 30 38))
-(define surface-high (srgb 37 41 51))
-(define surface-highest (srgb 48 53 64))
-(define container (srgb 61 71 91))
-(define on-container (srgb 171 181 206))
-(define danger (srgb 255 180 171))
-(define on-danger (srgb 105 0 5))
+(define (ink) (theme-color 'text))
+(define (ink-soft) (theme-color 'text-muted))
+(define* (brass #:optional (alpha 1))
+  (let ((color (theme-color 'primary)))
+    (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha)))
 (define clear (vector 0.0 0.0 0.0 0.0))
 
 (define (absolute key color radius . insets)
-  `((key . ,key) (kind . "rect") (order . -10) (color . ,(linear-fill color))
+  `((key . ,key) (kind . "rect") (order . -10) (color . ,color)
+    ,@(if (zero? radius) '() `((radius . ,radius)))
     (layout . ((position . "absolute") ,@insets))))
-
-(define (corner key radius horizontal vertical order color stroke)
-  (let* ((flip (lambda (x y) (list (if (eq? horizontal 'right) (- radius x) x)
-                                   (if (eq? vertical 'bottom) (- radius y) y))))
-         (k (* radius 0.4477))
-         (point (lambda (tag . points) (apply vector tag (append-map (lambda (p) (apply flip p)) points))))
-         (arc (list (point "M" (list 0 radius))
-                    (point "C" (list 0 k) (list k 0) (list radius 0)))))
-    `((key . ,key) (kind . "path") (order . ,order) (color . ,(linear-fill color))
-      (bounds . ,(vector 0 0 radius radius))
-      (path . ((commands . ,(list->vector
-                             (if stroke
-                                 arc
-                                 (append arc (list (point "L" (list radius radius)) #("Z"))))))
-               ,@(if stroke '((fill . #f) (stroke . ((width . 1)))) '((fill . #t)))))
-      (layout . ((position . "absolute") (width . ,radius) (height . ,radius)
-                 (,horizontal . 0) (,vertical . 0))))))
-
-(define corners '(("tl" left top) ("tr" right top) ("bl" left bottom) ("br" right bottom)))
 
 ;; A rounded fill, and optionally a hairline, behind a group whose size only the
 ;; renderer knows.
 (define* (rounded-back key color radius #:key edge)
-  (append
-   (list (absolute (string-append key "-bg-h") color radius
-                   '(left . 0) '(right . 0) `(top . ,radius) `(bottom . ,radius))
-         (absolute (string-append key "-bg-v") color radius
-                   `(left . ,radius) `(right . ,radius) '(top . 0) '(bottom . 0)))
-   (map (match-lambda
-          ((suffix h v) (corner (string-append key "-bg-" suffix) radius h v -10 color #f)))
-        corners)
-   (if edge
-       (append
-        (map (match-lambda
-               ((suffix h v) (corner (string-append key "-edge-" suffix) radius h v -9 edge #t)))
-             corners)
-        (map (lambda (side)
-               (if (memq side '(top bottom))
-                   (absolute (format #f "~a-edge-~a" key side) edge radius
-                             `(left . ,radius) `(right . ,radius) `(,side . 0) '(height . 1))
-                   (absolute (format #f "~a-edge-~a" key side) edge radius
-                             `(top . ,radius) `(bottom . ,radius) `(,side . 0) '(width . 1))))
-             '(top bottom left right)))
-       '())))
+  (list (append (absolute (string-append key "-bg") color radius
+                          '(left . 0) '(top . 0) '(right . 0) '(bottom . 0))
+                (if edge `((border . ((width . 1) (color . ,edge)))) '()))))
 
 (define (circle key x y size color parent)
-  (path-node key (vector x y size size) (circle-commands size) color
-             #:extra `((parent . ,parent))))
+  `((key . ,key) (kind . "rect") (parent . ,parent) (bounds . ,(vector x y size size))
+    (radius . ,(/ size 2)) (color . ,color)))
 
 (define (image-node key image x y w h parent)
   `((key . ,key) (kind . "image") (parent . ,parent) (order . 1) (bounds . ,(vector x y w h))
@@ -378,8 +325,9 @@
 ;; else the icon, else a glyph.
 (define (art-nodes key art record size images?)
   (let* ((urgent? (eqv? 2 (field record "urgency")))
-         (back (cond (urgent? danger) ((eqv? 0 (field record "urgency")) surface-highest) (else container)))
-         (front (cond (urgent? on-danger) ((eqv? 0 (field record "urgency")) ink) (else on-container)))
+         (low? (eqv? 0 (field record "urgency")))
+         (back (theme-color (cond (urgent? 'danger) (low? 'surface-raised) (else 'primary-soft))))
+         (front (theme-color (if urgent? 'on-danger 'text)))
          (picture (and images? (art-picture art record)))
          (icon (and images? (art-icon art record)))
          (inner (quotient (* 3 size) 5))
@@ -424,6 +372,8 @@
 (define (action-row key record actionable? copied?)
   (let* ((actions (if actionable? (vector->list (field record "actions")) '()))
          (actions (take actions (min 4 (length actions)))))
+    ;; An urgent card is itself primary-soft.
+    (define style (if (eqv? 2 (field record "urgency")) 'surface 'primary-soft))
     (define table
       (append (list (list (string-append key "-close") 'close)
                     (list (string-append key "-copy") 'copy))
@@ -432,35 +382,73 @@
                    actions (iota (length actions)))))
     (cons (apply layout-row (string-append key "-actions") '((gap . 4) (wrap . #t))
                  (append
-                  (list (icon-button (string-append key "-close") "close" "×"))
+                  (list (icon-button (string-append key "-close") "close" "×" #:style style))
                   (map (lambda (action k)
-                         (layout-button (format #f "~a-act-~a" key k) (action-label action) #t 'primary-soft
+                         (layout-button (format #f "~a-act-~a" key k) (action-label action) #t style
                                         #:layout '((grow . 1) (padding . #(4 10 4 10)))))
                        actions (iota (length actions)))
                   (list (icon-button (string-append key "-copy")
                                      (if copied? "inventory" "content_copy")
-                                     (if copied? "Copied" "Copy")))))
+                                     (if copied? "Copied" "Copy") #:style style))))
           table)))
 
 (define (hit key)
   (layout-fill (string-append key "-hit") clear #:input? #t))
 
+;; #(N): how many more words one scene may split into nodes, to stay inside the
+;; protocol's node limit.
+(define word-budget (make-parameter #f))
+
+;; Body text NODES and the (KEY VERB URL) entries of its links.
+(define (body-nodes key body size color)
+  (let* ((budget (word-budget))
+         (built (markup-nodes key (markup-lines body 4096) #:size size #:color color
+                              #:words (if budget (min 200 (vector-ref budget 0)) 200))))
+    (when (and budget (pair? (cdr (car built))))
+      (vector-set! budget 0 (max 0 (- (vector-ref budget 0) (length (car built))))))
+    (cons (car built)
+          (map (match-lambda ((node url) (list node 'link url))) (cdr built)))))
+
+(define card-width 400)
+
+;; About how tall `note-card` comes out, for closing a list up.
+(define (note-height record expanded? count)
+  (let* ((body (markup-plain (field record "body") 1024))
+         (summary (short (field record "summary") 160))
+         (lines (lambda (text width size line) (* line (text-lines text width size))))
+         (content
+          (if expanded?
+              (+ 17 4
+                 (max 26 (lines summary 170 14 19))
+                 (if (string-null? body) 0 (+ 4 (lines body 314 12 17)))
+                 4 28)
+              (+ 26 (if (string-null? body) 0 (+ 4 17))))))
+    (+ 24 (max 42 content))))
+
 ;; One popup card. Returns (NODES . TABLE), TABLE listing (KEY VERB . ARGS).
-(define* (note-card key record art #:key expanded? (count 1) (offset 0) (ease 270) copied?
-                    (images? #t) (now (now-ms)))
+;; An AWAY? card is faded out; LIFT holds it where it was before the list moved.
+(define* (note-card key record art #:key expanded? (count 1) (offset 0) (lift 0) away?
+                    (ease 270) copied? (images? #t) (now (now-ms)))
   (let* ((urgent? (eqv? 2 (field record "urgency")))
          (summary (short (if (> count 1)
                              (format #f "~a  ×~a" (field record "summary") count)
                              (field record "summary"))
                          160))
-         (body (plain-text (field record "body") 1024))
+         (preview (markup-plain (field record "body") 1024))
          (when-text (string-append "• " (time-text (field record "created_at_ms") now)))
          (row (and expanded? (action-row key record (field record "actionable") copied?)))
+         (body (cond ((string-null? preview) (cons #f '()))
+                     (expanded? (body-nodes (string-append key "-body") (field record "body")
+                                            12 (ink-soft)))
+                     (else (cons (text (string-append key "-body") (short preview 160) 12 (ink-soft))
+                                 '()))))
          (chevron (string-append key "-chevron"))
          (nodes
           (layout-column key `((padding . #(12 12 12 20)))
-                  (rounded-back key (if urgent? container surface) 16 #:edge (vector 0.78 0.682 0.482 0.45))
-                  (list (absolute (string-append key "-mark") (if urgent? danger brass) 0
+                  (rounded-back key (theme-color (if urgent? 'primary-soft 'surface)) 17
+                                #:edge (brass 0.45))
+                  (list (absolute (string-append key "-mark")
+                                  (if urgent? (theme-color 'danger) (brass)) 1
                                   '(left . 12) '(top . 12) '(bottom . 12) '(width . 2)))
                   (hit key)
                   (layout-row
@@ -469,25 +457,27 @@
                    (layout-column
                     (string-append key "-content") '((grow . 1) (shrink . 1) (min_width . 0) (gap . 4))
                     (and expanded?
-                         (text (string-append key "-app") (short (field record "app_name") 64) 12 ink-soft))
+                         (text (string-append key "-app") (short (field record "app_name") 64) 12 (ink-soft)))
                     (layout-row
                      (string-append key "-head") '((gap . 8) (align . "center"))
-                     (text (string-append key "-summary") summary 14 ink
+                     (text (string-append key "-summary") summary 14 (ink)
                            #:overflow (if expanded? "wrap" "ellipsis")
                            #:style '((shrink . 1) (min_width . 0)))
-                     (text (string-append key "-time") when-text 12 ink-soft #:style '((shrink . 0)))
+                     (text (string-append key "-time") when-text 12 (ink-soft) #:style '((shrink . 0)))
                      (list `((key . ,(string-append key "-gap")) (kind . "group") (layout . ((grow . 1)))))
-                     (icon-button chevron (if expanded? "expand_less" "expand_more") (if expanded? "▴" "▾")))
-                    (and (not (string-null? body))
-                         (text (string-append key "-body")
-                               (if expanded? body (short body 160)) 12 ink-soft
-                               #:overflow (if expanded? "wrap" "ellipsis")))
+                     (icon-button chevron (if expanded? "expand_less" "expand_more") (if expanded? "▴" "▾")
+                                  #:style (if urgent? 'surface 'primary-soft)))
+                    (car body)
                     (and row (car row))))))
+         (nodes (faded nodes away? ease))
          (root (car nodes)))
-    (cons (cons (append `((offset . ,(vector offset 0)) (transitions . ((offset . ,ease)))) root)
+    (cons (cons (append `((offset . ,(vector offset lift))
+                          (transitions . ((offset . ,(if (zero? lift) ease 0)))))
+                        root)
                 (cdr nodes))
           (append (list (list (string-append key "-hit") 'card)
                         (list chevron 'toggle))
+                  (cdr body)
                   (if row (cdr row) '())))))
 
 ;;; Notification centre
@@ -498,10 +488,11 @@
 (define max-groups 30)
 (define max-expanded-items 40)
 (define copied-ms 3000)
+(define group-slide-ms 220)
 
 (define-record-type <notifications-ui>
   (%make-model settings snapshot connected commander art expanded hidden gesture copied
-               status buttons view-version apps minute)
+               status buttons view-version apps minute motion)
   notifications-ui?
   (settings settings)
   (snapshot snapshot set-snapshot!) (connected connected? set-connected!)
@@ -520,11 +511,13 @@
   (view-version view-version set-view-version!)
   ;; application name -> serial, for keys within the protocol's bound
   (apps apps)
-  (minute minute set-minute!))
+  (minute minute set-minute!)
+  (motion group-motion set-group-motion!))
 
 (define* (make-notifications-ui #:key (settings (read-shell-settings)))
   (%make-model settings #f #f (make-commander) (make-art) '() '() #f #f
-               "Waiting for notification server" '() 0 (make-hash-table) 0))
+               "Waiting for notification server" '() 0 (make-hash-table) 0
+               (make-motion group-slide-ms)))
 
 (define (notifications-snapshot model) (and (connected? model) (snapshot model)))
 (define (notifications-data model) `((sensitive . #t) (service . "notifications") (connected . ,(connected? model))))
@@ -605,37 +598,44 @@
          (active? (any (lambda (r) (eqv? id (field r "id"))) (records model "active")))
          (row (and open? (action-row key record (and active? (field record "actionable"))
                                      (eqv? id (and=> (copied model) car)))))
+         (body (and open?
+                    (body-nodes (string-append key "-body")
+                                (if (string-null? (markup-plain (field record "body") 1024))
+                                    "No body here! :/"
+                                    (field record "body"))
+                                12 (ink-soft))))
          (nodes
           (if open?
               (layout-column
                key '((padding . 12) (gap . 6))
-               (rounded-back key (if urgent? container surface-highest) 12)
+               (rounded-back key (theme-color (if urgent? 'primary-soft 'surface)) 12)
                (hit key)
                (layout-row
                 (string-append key "-head") '((gap . 8) (align . "start"))
-                (text (string-append key "-summary") summary 13 ink #:overflow "wrap"
+                (text (string-append key "-summary") summary 13 (ink) #:overflow "wrap"
                       #:style '((grow . 1) (shrink . 1) (min_width . 0)))
-                (text (string-append key "-time") (time-text (field record "created_at_ms") (now-ms)) 12 ink-soft
+                (text (string-append key "-time") (time-text (field record "created_at_ms") (now-ms)) 12 (ink-soft)
                       #:style '((shrink . 0))))
-               (let ((body (plain-text (field record "body") 1024)))
-                 (text (string-append key "-body") (if (string-null? body) "No body here! :/" body) 12 ink-soft
-                       #:overflow "wrap"))
+               (car body)
                (car row))
               (layout-row
                key '((gap . 8))
                (hit key)
-               (text (string-append key "-summary") (short summary 60) 13 (if urgent? danger ink)
+               (text (string-append key "-summary") (short summary 60) 13
+                     (if urgent? (theme-color 'danger) (ink))
                      #:style '((shrink . 0) (max_width . "60%")))
-               (text (string-append key "-body") (short (plain-text (field record "body") 200) 120) 13 ink-soft
+               (text (string-append key "-body") (short (markup-plain (field record "body") 200) 120) 13 (ink-soft)
                      #:style '((grow . 1) (shrink . 1) (min_width . 0)))))))
     (cons (with-root nodes (slide model key))
           (cons (list (string-append key "-hit") 'item id)
                 (if row
-                    (map (match-lambda
-                           ((button 'close) (list button 'dismiss id))
-                           ((button 'copy) (list button 'copy id))
-                           ((button 'invoke action) (list button 'invoke id action)))
-                         (cdr row))
+                    (append
+                     (cdr body)
+                     (map (match-lambda
+                            ((button 'close) (list button 'dismiss id))
+                            ((button 'copy) (list button 'copy id))
+                            ((button 'invoke action) (list button 'invoke id action)))
+                          (cdr row)))
                     '())))))
 
 (define (group-block model app items open? shown images?)
@@ -649,7 +649,7 @@
          (nodes
           (layout-column
            key '((padding . 12))
-           (rounded-back key surface-high 16)
+           (rounded-back key (theme-color 'surface-raised) 16)
            (hit key)
            (layout-row
             (string-append key "-row") '((gap . 12))
@@ -658,10 +658,10 @@
                    `((grow . 1) (shrink . 1) (min_width . 0) (gap . ,(if open? 6 2)))
                    (layout-row
                     (string-append key "-head") '((gap . 8) (align . "center"))
-                    (text (string-append key "-app") (short app 64) 12 ink-soft
+                    (text (string-append key "-app") (short app 64) 12 (ink-soft)
                           #:style '((grow . 1) (shrink . 1) (min_width . 0)))
                     (text (string-append key "-time")
-                          (time-text (field (car items) "created_at_ms") (now-ms)) 12 ink-soft)
+                          (time-text (field (car items) "created_at_ms") (now-ms)) 12 (ink-soft))
                     (layout-button chevron count #t (if urgent? 'danger 'primary-soft)
                                    #:text-size 12 #:layout '((padding . #(2 10 2 10)))))
                    (map car blocks))))))
@@ -674,18 +674,72 @@
   (define (at angle r)
     (list (+ 42 (* r (cos angle))) (+ 42 (* r (sin angle)))))
   (define (ring suffix size width)
-    (path-node (string-append key suffix)
-               (vector (- 42 (/ size 2)) (- 42 (/ size 2)) size size) (circle-commands size)
-               (srgb 199 174 123 0.6) #:stroke width #:extra `((parent . ,key))))
+    (line suffix (vector (- 42 (/ size 2)) (- 42 (/ size 2)) size size) (circle-commands size) width))
+  ;; `path-node` converts from sRGB, and theme colours are linear already.
+  (define (line suffix bounds commands width)
+    (acons 'color (brass 0.6)
+           (path-node (string-append key suffix) bounds commands #(0 0 0 0)
+                      #:stroke width #:extra `((parent . ,key)))))
   (cons `((key . ,key) (kind . "group") (layout . ((width . 84) (height . 84) (self . "center") (shrink . 0))))
         (append
          (list (ring "-outer" 80 1.5) (ring "-middle" 56 1) (ring "-inner" 18 1.5))
          (map (lambda (i)
                 (let ((angle (* i (/ (acos -1) 6))))
-                  (path-node (format #f "~a-ray-~a" key i) (vector 0 0 84 84)
-                             (vector (apply vector "M" (at angle 30)) (apply vector "L" (at angle 37)))
-                             (srgb 199 174 123 0.6) #:stroke 1 #:extra `((parent . ,key)))))
+                  (line (format #f "-ray-~a" i) (vector 0 0 84 84)
+                        (vector (apply vector "M" (at angle 30)) (apply vector "L" (at angle 37)))
+                        1)))
               (iota 12)))))
+
+;; About how tall a group comes out, for closing the list up.
+(define (group-height records open?)
+  (define (item-height record)
+    (if open?
+        (let ((body (markup-plain (field record "body") 1024)))
+          (+ 6 24 (* 18 (text-lines (short (field record "summary") 160) 260 13)) 6
+             (* 17 (text-lines (if (string-null? body) "-" body) 312 12)) 6 28))
+        (+ 2 18)))
+  (+ 24 (max 42 (fold (lambda (record sum) (+ sum (item-height record))) 22 records))))
+
+;; The nodes of GROUPS, closing up over those that left, and their table.
+(define (group-list model groups preview)
+  (if (not (snapshot model))
+      (begin (set-group-motion! model (make-motion group-slide-ms))
+             (values '() '()))
+      (let ((motion (group-motion model))
+            (table '())
+            (budget max-expanded-items)
+            (images 0))
+        (motion-sync! motion groups (panel-monotonic-ms))
+        (let* ((blocks
+                (parameterize ((word-budget (vector 800)))
+                  (map (lambda (entry)
+                         (match (cons (motion-key entry) (motion-value entry))
+                           ((app . records)
+                            (let* ((open? (and (member app (expanded model)) #t))
+                                   (shown (min (if open? budget preview) (length records))))
+                              (when open? (set! budget (- budget shown)))
+                              (set! images (+ images 1))
+                              (let ((block (group-block model app records open? shown
+                                                        (<= images max-scene-images))))
+                                (set! table (append table (cdr block)))
+                                (cons (group-height (take records shown) open?) (car block)))))))
+                       (motion-list motion))))
+               (lifts (motion-lifts! motion (map car blocks) 8)))
+          (values (map (lambda (entry block lift)
+                         (placed model (app-key model (motion-key entry)) (cdr block)
+                                 (motion-phase entry) lift))
+                       (motion-list motion) blocks lifts)
+                  table)))))
+
+(define (placed model key nodes phase lift)
+  (let* ((x (case phase
+              ((leaving entering) group-width)
+              (else (dragged model key))))
+         (ease (if (or (gesture model) (not (zero? lift))) 0 group-slide-ms))
+         (nodes (faded nodes (not (eq? phase 'shown)) group-slide-ms))
+         (root (alist-delete 'offset (alist-delete 'transitions (car nodes)))))
+    (cons (append `((offset . ,(vector x lift)) (transitions . ((offset . ,ease)))) root)
+          (cdr nodes))))
 
 (define (notifications-nodes model)
   (let* ((state (snapshot model))
@@ -695,20 +749,10 @@
          (groups (take groups (min max-groups (length groups))))
          (preview (setting (settings model) 3 "notifs" "groupPreviewNum"))
          (table '())
-         (budget max-expanded-items)
-         (images 0)
-         (blocks
-          (map (lambda (group)
-                 (match group
-                   ((app . records)
-                    (let* ((open? (and (member app (expanded model)) #t))
-                           (shown (if open? (min budget (length records)) preview)))
-                      (when open? (set! budget (- budget shown)))
-                      (set! images (+ images 1))
-                      (let ((block (group-block model app records open? shown (<= images max-scene-images))))
-                        (set! table (append table (cdr block)))
-                        (car block))))))
-               groups)))
+         (blocks (call-with-values (lambda () (group-list model groups preview))
+                   (lambda (blocks entries)
+                     (set! table entries)
+                     blocks))))
     (define (command key caption action style)
       ;; A change of state must cancel a press captured on an old command.
       (let ((key (format #f "v~a-~a" (view-version model) key)))
@@ -722,20 +766,20 @@
              "notifications-panel" `((width . ,center-width) (max_height . 760) (padding . 12) (gap . 8))
              (layout-row
               "title" '((gap . 6) (align . "center"))
-              (and (> count 0) (text "title-count" (number->string count) 15 brass))
+              (and (> count 0) (text "title-count" (number->string count) 15 (brass)))
               (text "title-text"
                     (cond ((zero? count) "Notifications") ((= count 1) "notification") (else "notifications"))
-                    15 brass #:style '((grow . 1)))
+                    15 (brass) #:style '((grow . 1)))
               (command "dnd" (if (and state (field state "dnd")) "DND on" "DND off")
                        (list 'dnd (not (and state (field state "dnd"))))
                        (if (and state (field state "dnd")) 'primary 'primary-soft))
               (command "pause" (if (and state (field state "fullscreen_manual")) "Paused" "Pause")
                        (list 'pause (not (and state (field state "fullscreen_manual"))))
                        (if (and state (field state "fullscreen_manual")) 'primary 'primary-soft)))
-             (list `((key . "groove") (kind . "rect") (color . ,(linear-fill (srgb 199 174 123 0.3)))
+             (list `((key . "groove") (kind . "rect") (color . ,(brass 0.3))
                      (layout . ((height . 1) (shrink . 0)))))
              (and (not (string-null? (status model)))
-                  (text "status" (status model) 12 ink-soft))
+                  (text "status" (status model) 12 (ink-soft)))
              ;; The same rule the toasts follow.
              (and state
                   (or (field state "fullscreen_manual")
@@ -745,12 +789,12 @@
                         (if (equal? (field state "fullscreen_source") "unavailable")
                             "Popups paused (safe fallback: compositor unavailable)"
                             "Popups paused")
-                        12 ink-soft))
+                        12 (ink-soft)))
              (if (null? blocks)
                  (layout-column
                   "empty" '((gap . 24) (padding . 40) (align . "center"))
                   (seal "seal")
-                  (text "empty-text" "All up to date!" 18 ink-soft))
+                  (text "empty-text" "All up to date!" 18 (ink-soft)))
                  (apply layout-scroll "notifications-list" '((gap . 8) (shrink . 1) (min_height . 0))
                         blocks))
              (and (> count 0)
@@ -793,6 +837,7 @@
     (('dnd value) (request! model `((type . "set_dnd") (value . ,value)) send))
     (('pause value) (request! model `((type . "set_fullscreen") (value . ,value)) send))
     (('clear-all) (request! model '((type . "clear_all")) send))
+    (('link url) (open-link! url))
     (_ #f)))
 
 (define (target-app model target)
@@ -850,13 +895,15 @@
 ;; #t when the view changed with time.
 (define (notifications-tick! model now)
   (reap-copies!)
+  (reap-links!)
   (let ((icon? (art-poll! (art model)))
+        (moved? (motion-step! (group-motion model) now))
         (expired? (and (copied model) (>= now (cdr (copied model)))))
         (minute-now (quotient (now-ms) 60000)))
     (when expired? (set-copied! model #f))
     (let ((turned? (not (= minute-now (minute model)))))
       (set-minute! model minute-now)
-      (or icon? expired? turned?))))
+      (or icon? moved? expired? turned?))))
 
 ;;; Published observation
 

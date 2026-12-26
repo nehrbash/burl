@@ -3,6 +3,8 @@
 (define-module (burl panels launcher)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module ((burl hypr-ipc) #:select (hypr-dispatch!))
+  #:use-module ((hearth panel) #:select (panel-after-release!))
   #:use-module (burl icons)
   #:use-module (burl tokens)
   #:use-module (burl launcher model)
@@ -13,6 +15,8 @@
   #:use-module (burl launcher quick-grid)
   #:use-module (burl launcher actions-sheet)
   #:use-module (burl launcher scene)
+  #:use-module (burl launcher palette)
+  #:use-module (burl launcher world)
   #:autoload (burl launcher query) (parse-query query-mode query-text query-segments
                                     segment-kinds segment-category segment-term
                                     complete-query kind-keyword)
@@ -29,7 +33,10 @@
   #:export (make-launcher-ui launcher-query launcher-selection launcher-history
             launcher-status launcher-nodes launcher-input! launcher-activate!
             launcher-message! launcher-start! launcher-tick! launcher-closing?
-            launcher-closed? default-dependencies))
+            launcher-closed? launcher-input-stale? default-dependencies)
+  #:re-export (panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
+               panel-input! panel-start! panel-tick! panel-closed? panel-viewport!
+               panel-input-stale? panel-capabilities!))
 
 (define rescore-delay 80)
 (define rebuild-delay 120)
@@ -864,7 +871,11 @@
 (define (result! m message)
   (when (equal? (ref message "request_id") (get m 'activation))
     (put! m 'activation #f)
-    (let ((text (ref message "set_text")))
+    (let ((text (ref message "set_text"))
+          (focus (items (ref message "focus"))))
+      (when (and (equal? (ref message "status") "applied") (= 2 (length focus))
+                 (every string? focus))
+        (panel-after-release! (lambda () (hypr-dispatch! (list focus)))))
       (cond ((not (equal? (ref message "status") "applied"))
              (put! m 'closing-at #f)
              (put! m 'status (text-or (ref message "error") "The action failed")))
@@ -936,10 +947,11 @@
   (false-if-exception (icon-text name)))
 
 (define (wire m)
-  (or (get m 'wire)
-      (let ((wire (model-wire (get m 'model) glyph (get m 'images))))
-        (put! m 'wire wire)
-        wire)))
+  (let ((stamp (palette-stamp)))
+    (unless (and (get m 'wire) (equal? stamp (get m 'wire-stamp)))
+      (put! m 'wire (model-wire (get m 'model) glyph (get m 'images)))
+      (put! m 'wire-stamp stamp))
+    (get m 'wire)))
 
 (define (graph-wire m)
   (let ((model (get m 'model)))
@@ -1046,48 +1058,27 @@
                                          "Delete this clipboard entry?"
                                          "Clear clipboard history?"))))))))
 
-;;; Panel hooks for (hearth panel-host)
+;;; The launcher's room of the world, and the panel that opens in it
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
-        panel-input! panel-start! panel-tick! panel-closed? panel-viewport!
-        panel-input-stale? panel-capabilities!)
+(export make-panel sky-room)
 
-(define (make-panel name)
+(define (make-sky name)
   (let ((m (make-launcher-ui name #:path (context-path) #:output (getenv "HEARTH_OUTPUT"))))
     (layout-async-set! #t)
     (layout-set! (layout-native-provider (string-append (panel-bin-directory) "/hearth")))
     (put! m 'provider (lambda (text width) (layout-carets text width 18)))
     m))
 
-(define (panel-start! m send!) (launcher-start! m send!))
-(define (panel-nodes m) (launcher-nodes m))
-(define (panel-data _m) '((sensitive . #t) (surface . "desktop-launcher")))
-
-(define (panel-worker-specs _m)
+(define (sky-specs _m)
   (list `((name . "launcher")
           (program . ,(string-append (burl-root) "/libexec/launcher-worker"))
           (arguments . #())
           (shutdown_grace_ms . ,worker-grace-ms))))
 
-(define (panel-message! m _worker message send!)
-  (put! m 'send send!)
-  (launcher-message! m message))
-
-(define (panel-activate! m key send!)
-  (put! m 'send send!)
-  (launcher-activate! m key)
-  #t)
-
-(define (panel-input! m message channel _epoch _applied _sequence send!)
-  (and (panel-desktop-input? message channel)
-       (begin (put! m 'send send!)
-              (launcher-input! m message)
-              #t)))
-
 ;; Typing, graph events and a launching Enter survive a scene in flight: Enter
 ;; first applies the typed query. Tab, clicks and an Enter that answers a sheet
 ;; or confirmation must not, because they act on what is on screen.
-(define (panel-input-stale? m message)
+(define (launcher-input-stale? m message)
   (match (ref message "event")
     ((or "graph" "text") #t)
     ("keypress"
@@ -1100,17 +1091,41 @@
                        (and node (equal? (ref node "kind") "clip"))))))))
     (_ #f)))
 
-(define (panel-tick! m _now)
+(define (sky-tick! m _now)
   (let* ((laid-out (layout-results!))
          (changed (launcher-tick! m)))
     (or laid-out changed)))
 
-(define (panel-closed? m) (launcher-closed? m))
-
-(define (panel-viewport! m width height)
+(define (sky-viewport! m width height)
   (put! m 'width width)
   (put! m 'height height)
   (when (and (get m 'model) (filtering? m)) (fit! m)))
 
-(define (panel-capabilities! m capabilities)
+(define (sky-capabilities! m capabilities)
   (put! m 'shaders? (and (member "shader" capabilities) #t)))
+
+(define sky-room
+  `((make . ,(lambda () (make-sky "apps")))
+    (data . ,(lambda (_m) '((sensitive . #t) (surface . "desktop-launcher"))))
+    (specs . ,sky-specs)
+    (start . ,launcher-start!)
+    (nodes . ,launcher-nodes)
+    (message . ,(lambda (m _worker message send!)
+                  (put! m 'send send!)
+                  (launcher-message! m message)))
+    (activate . ,(lambda (m key send!)
+                   (put! m 'send send!)
+                   (launcher-activate! m key)
+                   #t))
+    (input . ,(lambda (m message _channel _epoch _applied _sequence send!)
+                (put! m 'send send!)
+                (launcher-input! m message)
+                #t))
+    (stale? . ,launcher-input-stale?)
+    (tick . ,sky-tick!)
+    (closing? . ,launcher-closing?)
+    (closed? . ,launcher-closed?)
+    (viewport . ,sky-viewport!)
+    (capabilities . ,sky-capabilities!)))
+
+(define (make-panel name) (make-world 'sky (make-sky name) #:hooks sky-room))

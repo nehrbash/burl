@@ -3,6 +3,7 @@
   #:use-module (burl panel-kit)
   #:use-module ((burl media-worker) #:select (image-type base64-encode))
   #:use-module ((burl panels weather) #:select (weather-icon-name))
+  #:use-module (burl launcher world)
   #:use-module (burl tokens)
   #:use-module (burl tree)
   #:use-module (hearth controls)
@@ -18,7 +19,11 @@
   #:export (make-dashboard dashboard-nodes dashboard-activate! dashboard-input!
             dashboard-tick! dashboard-message! dashboard-viewport! dashboard-start!
             dashboard-worker-specs dashboard-closed? dashboard-open-section
-            dashboard-focus dashboard-picker-directory session-actions uptime-text))
+            dashboard-focus dashboard-picker-directory session-actions uptime-text
+            dashboard-input-stale? dashboard-arrive! dashboard-leave!)
+  #:re-export (panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
+               panel-input! panel-input-stale? panel-tick! panel-closed? panel-start!
+               panel-viewport! panel-capabilities!))
 
 ;; The living-tree dashboard: a full-output overlay whose orbs open book pages,
 ;; each composed from another panel module's hooks.
@@ -112,7 +117,7 @@
 (define-record-type <dashboard>
   (%make-dashboard config routes pages size now born open shown flight-start closing?
                    focus hover hold ember minute phase weather avatar picker jobs
-                   send serial closed? children pending-reboot environment)
+                   send serial closed? children pending-reboot environment leaving refocus)
   dashboard?
   (config config)
   (routes routes)
@@ -139,7 +144,10 @@
   (closed? dashboard-closed? set-closed!)
   (children children set-children!)
   (pending-reboot pending-reboot set-pending-reboot!)
-  (environment environment))
+  (environment environment)
+  ;; (SECTION . START) of the book flying home as another opens.
+  (leaving leaving set-leaving!)
+  (refocus refocus set-refocus!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -293,7 +301,7 @@
    config routes
    (filter-map (lambda (entry) (load-page loader (cdr entry))) page-names)
    '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f 0 #f #f #f '() #f 0 #f '() #f
-   (append environment (default-environment))))
+   (append environment (default-environment)) #f #f))
 
 (define (page-for model section)
   (let ((name (assoc-ref page-names section)))
@@ -380,6 +388,10 @@
     (when page
       (page-call page 'panel-visible! #f visible? (page-send model page)))))
 
+;; The renderer focuses a node only as it becomes the initial focus, so the flag
+;; swaps nodes whenever the focused one may leave the scene.
+(define (reclaim-focus! model) (set-refocus! model (not (refocus model))))
+
 (define (open-section! model id)
   (cond
     ((equal? id "settings")
@@ -390,6 +402,9 @@
      (unless (equal? id (dashboard-open-section model))
        (visibility! model (dashboard-open-section model) #f)
        (set-picker! model #f)
+       (set-leaving! model (and (dashboard-open-section model) (>= (flight model) 1)
+                                (cons (dashboard-open-section model) (now model))))
+       (reclaim-focus! model)
        (set-open! model id)
        (set-shown! model id)
        (set-closing! model #f)
@@ -404,6 +419,8 @@
   (when (dashboard-open-section model)
     (visibility! model (dashboard-open-section model) #f)
     (set-picker! model #f)
+    (set-leaving! model #f)
+    (reclaim-focus! model)
     (set-open! model #f)
     (set-closing! model #t)
     (set-flight-start! model #f))
@@ -625,12 +642,37 @@
              (iota (length (session-actions (config model))))))))))
 
 (define (backdrop-nodes model width height)
-  (let ((appear (if (born model) 1.0 0.0)))
+  (define (focus-node key focused?)
+    (rect-node key 0 0 1 1 #(0 0 0 0)
+               #:extra `((input . #t) ,@(if focused? '((autofocus . #t)) '()))))
+  (append
+   (image-node "tree-room" 0 0 width height "woodland/tree/room.png")
+   (rect-node "tree-ground" 0 (* 0.84 height) width (* 0.16 height) #(0 0 0 0)
+              #:extra '((input . #t)))
+   (focus-node "tree-focus" (not (refocus model)))
+   (focus-node "tree-focus-other" (refocus model))))
+
+(define (raise-by amount nodes)
+  (map (lambda (node)
+         (acons 'order (+ amount (or (assq-ref node 'order) 0)) (alist-delete 'order node)))
+       nodes))
+
+(define close-size 44)
+
+(define (close-nodes width height)
+  (let* ((gap (theme-spacing 'large))
+         (compact? (or (< width 800) (< height 500)))
+         (x (if compact? (- width close-size gap) (/ (- width close-size) 2)))
+         (y (if compact? gap (- height close-size gap)))
+         (bark (lambda (alpha) (rgba '(47 33 23) alpha)))
+         (rim (lambda (alpha) `(border . ((width . 1) (color . ,(parchment alpha)))))))
     (append
-     (image-node "tree-room" 0 0 width height "woodland/tree/room.png" #:alpha appear
-                 #:extra '((transitions . ((color . 650)))))
-     (rect-node "tree-dismiss" 0 0 width height #(0 0 0 0) #:extra '((input . #t)))
-     (rect-node "tree-focus" 0 0 1 1 #(0 0 0 0) #:extra '((input . #t) (autofocus . #t))))))
+     (rect-node "tree-close" x y close-size close-size (bark 0.4)
+                #:extra `((input . #t) (input_role . "button") (radius . ,(/ close-size 2))
+                          (order . 2) ,(rim 0.12) (transition_ms . 180)
+                          (states . ((hover . ((color . ,(bark 0.85)) ,(rim 0.3)))))))
+     (raise-by 2 (glyph-node "tree-close-mark" x y close-size close-size "close" 20
+                             (parchment 1))))))
 
 (define (tree-nodes model ax ay aw ah)
   (append-map
@@ -810,10 +852,11 @@
           (list `((key . "user-avatar") (kind . "image") (bounds . #(0 2 128 128))
                   (image . ,face)))
           (glyph-node "user-avatar" 0 2 128 128 "person_add" 56 (color 'text-muted)))
-      (box-node "user-face" 0 2 128 128 #:extra '((input . #t) (input_role . "button")))
-      (rect-node "user-face-tint" 0 0 128 128 #(0 0 0 0) #:parent "user-face"
-                 #:extra `((states . ((hover . ((color . ,(faded (color 'primary) 0.18))))))))
-      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.2))
+      (rect-node "user-face" 0 2 128 128 (faded (color 'primary) 0)
+                 #:extra `((input . #t) (input_role . "button") (radius . 64) (order . 1)
+                           (states . ((hover . ((color . ,(faded (color 'primary) 0.18))))))))
+      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.2)
+                 #:extra '((radius . 15)))
       (glyph-node "user-wm-icon" 146 11 24 24 "select_window" 18 (color 'accent))
       (text-node "user-wm" 176 14 156 20 (string-append (env model 'desktop) "...")
                  (font 'normal) (color 'text))
@@ -904,7 +947,7 @@
                      (assoc-ref (vector-ref (picker model) 3) (third entry)))))
     (layout-column key '((width . 150) (height . 134) (shrink . 0))
       (rect-node (string-append key "-bg") 0 0 150 134 (color 'surface-raised)
-                 #:extra `((input . #t) (input_role . "button")
+                 #:extra `((input . #t) (input_role . "button") (radius . 12)
                            (states . ((hover . ((color . ,(color 'primary-soft))))))))
       (if (pair? image)
           (list `((key . ,(string-append key "-image")) (kind . "image")
@@ -959,6 +1002,27 @@
   (or (and=> (assoc section (targets model)) (lambda (t) (cons (second t) (third t))))
       (cons (/ width 2) (/ height 2))))
 
+(define leave-ms 260)
+
+(define (leaving-progress model)
+  (if (leaving model)
+      (clamp (/ (- (now model) (cdr (leaving model))) leave-ms) 0 1)
+      1))
+
+;; The page of the section left behind, shrinking into its orb.  Its page-turn
+;; sheet is not loaded again: two would pass the image budget.
+(define (leaving-nodes model width height)
+  (let ((progress (leaving-progress model)))
+    (if (>= progress 1)
+        '()
+        (match (book-flight-rect (book-ref (book-geometry width height) 'book)
+                                 (orb-position model (car (leaving model)) width height)
+                                 (* 0.35 (- 1 progress)))
+          ((x y w h)
+           (raise-by 9 (image-node "book-leaving" x y w h
+                                   (format #f "woodland/tree/book-~a.png" (car (leaving model)))
+                                   #:alpha (exact->inexact (- 1 (* progress progress))))))))))
+
 (define (book-nodes model width height)
   (let ((section (shown model)))
     (if (not section)
@@ -1012,13 +1076,11 @@
                     '("⋔" "◇" "⋈" "ϟ" "⊹" "⋔" "◇" "⋈") (iota 8))
         (centered-text "book-folio" x (- (+ y h) 26) w 16 "·  I  ·" (font 'small)
                        (faded accent 0.48))
-        (box-node "book-close" (- (+ x w) 52) (- y 5) 26 39
-                  #:extra '((input . #t) (input_role . "button")))
-        (rect-node "book-close-ribbon" (- (+ x w) 52) (- y 5) 26 39 (faded accent 0.45)
-                   #:parent "book-close"
-                   #:extra `((states . ((hover . ((color . ,accent)))))))
+        (rect-node "book-close" (- (+ x w) 52) (- y 5) 26 39 (faded accent 0.45)
+                   #:extra `((input . #t) (input_role . "button")
+                             (states . ((hover . ((color . ,accent)))))))
         (centered-text "book-close-mark" (- (+ x w) 52) (- y 5) 26 39 "×" (font 'large)
-                       (parchment 1) #:parent "book-close")
+                       (parchment 1))
         (with-bounds
          (apply layout-scroll "book-content" '((gap . 12))
                 (cond ((picker model) (picker-page model))
@@ -1046,13 +1108,15 @@
                           (root-nodes model action index ax ay aw ah))
                         actions (iota (length actions)))
             (ember-nodes model ax ay aw ah)
+            (close-nodes width height)
+            (leaving-nodes model width height)
             (book-nodes model width height)))))))))
 
 ;;; Input
 
 (define (activate-own! model key)
   (cond
-    ((member key '("tree-dismiss" "tree-trunk")) (close! model) #t)
+    ((member key '("tree-ground" "tree-close")) (close! model) #t)
     ((string-prefix? "orb-" key) (toggle-section! model (substring key 4)))
     ((string-prefix? "tab-" key) (open-section! model (substring key 4)))
     ((equal? key "dash-open-tasks") (open-tasks! model "tasks"))
@@ -1253,6 +1317,9 @@
           (set-closing! model #f)
           (mark! #t))))
     (mark! (hold-tick! model))
+    (when (and (leaving model) (>= (leaving-progress model) 1))
+      (set-leaving! model #f)
+      (mark! #t))
     (when (ember model)
       (match (ember model)
         ((target . start)
@@ -1281,28 +1348,53 @@
 (define (minute-of model) (minute model))
 (define (current-phase model) (phase model))
 
-;;; Panel hooks for (hearth panel-host)
+;;; The dashboard's room of the world, and the panel that opens in it
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
-        panel-input! panel-input-stale? panel-tick! panel-closed? panel-start! panel-viewport!)
+(export make-panel tree-room)
 
-(define (make-panel _name) (make-dashboard))
-(define (panel-nodes model) (dashboard-nodes model))
-(define (panel-data model) '((sensitive . #t) (service . "dashboard")))
-(define (panel-worker-specs model) (dashboard-worker-specs model))
-(define (panel-start! model send!) (dashboard-start! model send!))
-(define (panel-viewport! model width height) (dashboard-viewport! model width height))
-(define (panel-message! model worker message _send!) (dashboard-message! model worker message))
-(define (panel-activate! model key _send!) (dashboard-activate! model key))
-(define (panel-input! model message channel epoch applied sequence _send!)
-  (dashboard-input! model message channel epoch applied sequence))
+;; The camera pans to a tree that has already grown.
+(define (dashboard-arrive! model time)
+  (set-now! model time)
+  (set-born! model (- time grow-ms)))
+
+;; Out of sight the book folds at once and its page stops sampling.
+(define (dashboard-leave! model)
+  (visibility! model (dashboard-open-section model) #f)
+  (set-picker! model #f)
+  (set-hold! model #f)
+  (set-hover! model #f)
+  (set-leaving! model #f)
+  (set-open! model #f)
+  (set-shown! model #f)
+  (set-closing! model #f)
+  (set-flight-start! model #f))
+
 ;; Keys are stable across the animation frames that make pointer input stale.
-(define (panel-input-stale? model message)
+(define (dashboard-input-stale? model message)
   (match (split-page-key (field message 'key))
     ((name . inner)
      (and (page-call (page-named model name) 'panel-input-stale? #f
                      (acons "key" inner (alist-delete "key" message)))
           #t))
     (#f #t)))
-(define (panel-tick! model time) (dashboard-tick! model time))
-(define (panel-closed? model) (dashboard-closed? model))
+
+(define tree-room
+  `((make . ,(lambda () (make-dashboard)))
+    (data . ,(lambda (_model) '((sensitive . #t) (service . "dashboard"))))
+    (specs . ,dashboard-worker-specs)
+    (start . ,dashboard-start!)
+    (nodes . ,dashboard-nodes)
+    (message . ,(lambda (model worker message _send!)
+                  (dashboard-message! model worker message)))
+    (activate . ,(lambda (model key _send!) (dashboard-activate! model key)))
+    (input . ,(lambda (model message channel epoch applied sequence _send!)
+                (dashboard-input! model message channel epoch applied sequence)))
+    (stale? . ,dashboard-input-stale?)
+    (idle? . ,(lambda (model) (not (dashboard-open-section model))))
+    (tick . ,dashboard-tick!)
+    (closed? . ,dashboard-closed?)
+    (arrive . ,dashboard-arrive!)
+    (leave . ,dashboard-leave!)
+    (viewport . ,dashboard-viewport!)))
+
+(define (make-panel _name) (make-world 'tree (make-dashboard) #:hooks tree-room))

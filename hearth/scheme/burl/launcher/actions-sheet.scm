@@ -1,7 +1,7 @@
 ;; ActionsOverlay.qml: the parchment-framed list above the search bar.
 (define-module (burl launcher actions-sheet)
   #:use-module (srfi srfi-1)
-  #:use-module (burl launcher model)
+  #:use-module (burl launcher palette)
   #:use-module (burl launcher preview-card)
   #:export (sheet-reveal sheet-scroll move-row sheet-nodes))
 
@@ -36,14 +36,14 @@
              (start (sheet-scroll top 0 count))
              (slot-of (- selected start)))
         (append
-         (list (rect-node "sheet" x y width height (hex-linear "1f2028") #:radius 25
+         (list (rect-node "sheet" x y width height (ui 'surface) #:radius 25
                           #:border (cons 4 (hex-linear "4a3425"))
                           #:extra '((input . "block"))))
          ;; One node moved by its offset, so the renderer animates between rows.
          (if (< -1 slot-of shown)
              (list (rect-node "sheet-highlight" (+ x padding) (+ y padding)
                               (- width (* 2 padding)) (min row-height (- height padding))
-                              (hex-linear "c7ae7b" 0.12) #:radius 16
+                              (ui 'primary (veil 0.12)) #:radius 16
                               #:extra `((offset . ,(vector 0 (* slot-of (+ row-height row-gap))))
                                         (transition_ms . 350))))
              '())
@@ -60,14 +60,15 @@
                                 (vector 0 0 0 0) #:radius 16 #:input? #t
                                 #:extra `((states
                                            . ((hover
-                                               . ((color . ,(hex-linear "efe3ca" 0.08)))))))))
+                                               . ((color . ,(ui 'text (veil 0.08))))))))))
                (if icon
                    (list (text-node (key "-icon") (+ rx 20) (+ ry 16) 28 28 icon 24
-                                    (hex-srgb "c7ae7b") #:overflow "clip"
+                                    (ui 'primary) #:overflow "clip"
                                     #:family "Burl Icons"))
                    '())
                (list (text-node (key "-name") (+ rx 56) (+ ry 9) (- rw 76) 20
-                                (or (assq-ref row 'name) "") 14 (hex-srgb "efe3ca"))
+                                (or (assq-ref row 'name) "") 14 (ui 'text))
                      (text-node (key "-desc") (+ rx 56) (+ ry 31) (- rw 76) 17
-                                (or (assq-ref row 'desc) "") 12 (hex-srgb "96928b"))))))
+                                (or (assq-ref row 'desc) "") 12
+                                (scheme-ink "outline" "96928b"))))))
           (take (drop rows start) shown) (iota shown))))))

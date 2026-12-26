@@ -4,6 +4,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module (burl launcher model)
+  #:use-module (burl launcher palette)
   #:export (preview-nodes preview-ring clip-text text-node rect-node curve))
 
 (define pill-width 360)
@@ -78,19 +79,19 @@
                 "    "))
          (title-height (if (> (* 10 (string-length title)) text-width) 49 25))
          (rows (append
-                (if (string-null? kind) '() (list (list "kind" kind 12 17 (hex-srgb "c7ae7b"))))
-                (list (list "title" title 18 title-height (hex-srgb "efe3ca")))
+                (if (string-null? kind) '() (list (list "kind" kind 12 17 (ui 'primary))))
+                (list (list "title" title 18 title-height (ui 'text)))
                 (map (lambda (detail i)
                        (list (format #f "detail-~a" i) detail 12
-                             (detail-height detail text-width) (hex-srgb "c8c3b9")))
+                             (detail-height detail text-width) (ui 'text-muted)))
                      details (iota (length details)))
                 (if (string-null? hint) '()
-                    (list (list "hint" hint 12 17 (hex-srgb "c8c3b9"))))))
+                    (list (list "hint" hint 12 17 (ui 'text-muted))))))
          (content (+ (fold + 0 (map cadddr rows)) (* 5 (- (length rows) 1))))
          (height (max 140 disc (+ content 48)))
          (top (/ height -2))
          (radius (/ height 2))
-         (gold (lambda (alpha) (hex-linear "c7ae7b" alpha)))
+         (gold (lambda (alpha) (ui 'primary alpha)))
          (text-left (+ left disc 18))
          (right (+ left width))
          (arc (- right radius))
@@ -113,7 +114,7 @@
       (lambda (node) (scaled node zoom))
       (append
        (list
-           (rect-node "preview-pill" left top width height (hex-linear "1b1e26")
+           (rect-node "preview-pill" left top width height (ui 'surface)
                       #:parent "preview" #:radius radius #:border (cons 1.5 (gold 1.0)))
            (rect-node "preview-inner" (+ left 5) (+ top 5) (- width 10) (- height 10)
                       (vector 0 0 0 0) #:parent "preview" #:radius (- radius 5)
@@ -146,5 +147,5 @@
 ;; The pick's disc again, above the pill, inside its ticked ring.
 (define (preview-ring id)
   `((key . "preview-disc") (kind . "graph_node") (graph . "graph") (node . ,id)
-    (ring . ((gap . 12) (width . 1) (color . ,(hex-linear "c7ae7b" 0.65)) (ticks . 32)
+    (ring . ((gap . 12) (width . 1) (color . ,(ui 'primary 0.65)) (ticks . 32)
              (major_every . 4) (major . ,(vector 3 8 0.8)) (minor . ,(vector 1 4 0.4))))))

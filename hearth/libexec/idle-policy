@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs hearth-idle with the idle settings of shell.json: idle-policy [HEARTH-IDLE]
+root=$(cd "$(dirname "$0")/.." && pwd)
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"
+PATH="${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
+export GUILE_LOAD_PATH PATH
+hearth_idle=${1:-${HEARTH_BIN:+$HEARTH_BIN/hearth-idle}}
+[ -n "$hearth_idle" ] || hearth_idle=$(command -v hearth-idle)
+exec guile --no-auto-compile -c '((@ (burl idle-policy) idle-main) (cdr (command-line)))' \
+    "$hearth_idle" "$root/libexec/session-worker"

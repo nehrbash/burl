@@ -5,6 +5,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (burl launcher model)
+  #:use-module (burl launcher palette)
   #:export (score-nodes sort-matches match-depths placements ring-radius fit-zoom
             graph-state
             make-nav nav? nav-pick nav-selected nav-history nav-current
@@ -22,6 +23,9 @@
 (define elevation-depth 3)
 (define max-history 100)
 (define label-limit 12)
+;; Below what `veil' gives, because a glow is seen by its faint rim.
+(define current-glow 0.2)
+(define hover-glow 0.12)
 
 (define (clamp value low high) (max low (min high value)))
 
@@ -173,11 +177,9 @@
 
 ;;; The `graph' node
 
-(define edge-colour
-  ;; mix(outline, parchmentEdge, 0.30)
-  "ada184")
+(define (edge-colour) (mix-hex (scheme-hex "outline" "96928b") "d9c391" 0.30))
 
-(define (stroke width hex alpha) (vector width (hex-linear hex alpha)))
+(define (edge-stroke width alpha) (vector width (hex-linear (edge-colour) alpha)))
 
 (define* (node-class #:key (radius (vector 1 0)) (opacity 1) (attract 0) (z 0) (glow 'null)
                      (border 'null) (image-opacity 1) (rank 4) (pickable? #t))
@@ -190,7 +192,7 @@
         (dim (lambda* (radius opacity z rank attract)
                (node-class #:radius radius #:opacity opacity #:z z #:rank rank #:attract attract
                            #:image-opacity 0.25 #:pickable? #f))))
-    (vector (node-class #:z 50 #:rank 0 #:glow 0.4 #:border (stroke 1.5 "efe3ca" 1.0))
+    (vector (node-class #:z 50 #:rank 0 #:glow hover-glow #:border (vector 1.5 (ui 'text)))
             (dim (vector 0.45 20.9) 0.85 45 1 attract)
             (dim (vector 0.70 11.4) 0.70 40 2 attract)
             (dim (vector 0.90 3.8) 0.55 35 3 attract)
@@ -232,22 +234,22 @@
                                (others_cap . ,max-radius)))))
       (mode . ,(if filtering? "rank" "focus"))
       (focus . ((dim . 0.42)
-                (incident . ,(stroke 1.5 edge-colour 0.65))
-                (other . ,(stroke 0.8 edge-colour 0.07))
-                (idle . ,(stroke 1 edge-colour 0.15))))
-      (ranks . ,(vector (stroke 1.6 edge-colour 0.75) (stroke 1.2 edge-colour 0.30)
-                        (stroke 1.2 edge-colour 0.30) (stroke 1.2 edge-colour 0.30)
-                        (stroke 0.8 edge-colour 0.065)))
-      (links . ((width . 1.6) (color . ,(hex-linear "c7ae7b" 0.9))))
-      (borders . ((current . ,(stroke 3 "c7ae7b" 1.0)) (hover . ,(stroke 1.5 "efe3ca" 1.0))))
-      (glow . ((image . "woodland/launcher/node-glow.png") (scale . 3.4) (current . 0.55)
-               (hover . 0.4)))
+                (incident . ,(edge-stroke 1.5 0.65))
+                (other . ,(edge-stroke 0.8 0.07))
+                (idle . ,(edge-stroke 1 0.15))))
+      (ranks . ,(vector (edge-stroke 1.6 0.75) (edge-stroke 1.2 0.30)
+                        (edge-stroke 1.2 0.30) (edge-stroke 1.2 0.30)
+                        (edge-stroke 0.8 0.065)))
+      (links . ((width . 1.6) (color . ,(ui 'primary 0.9))))
+      (borders . ((current . ,(vector 3 (ui 'primary))) (hover . ,(vector 1.5 (ui 'text)))))
+      (glow . ((image . "woodland/launcher/node-glow.png") (scale . 3.4)
+               (current . ,current-glow) (hover . ,hover-glow)))
       (labels . ((nodes . ,(list->vector
                             (if filtering?
                                 (delete current (take matches (min label-limit (length matches))))
                                 '())))
                  (width . 260) (size . 14) (hover_size . 16) (gap . 8)
-                 (color . ,(hex-linear "efe3ca")) (outline . ,(hex-linear "111319"))
+                 (color . ,(ui 'text)) (outline . ,(scheme-ink "surface" "111319"))
                  (font_family . "Burl Sans")))
       (orbit . #t)
       (motion . #t)

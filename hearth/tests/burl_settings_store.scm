@@ -70,6 +70,13 @@
   (check (eq? 'symlink (stat:type (lstat link))) "link kept")
   (check (equal? (json-ref (read-json-document target) '("a") #f) 1) "target written"))
 
+(let* ((path (string-append directory "/video.json"))
+       (at (lambda (name) (json-ref (read-json-document path) (list "background" "video" name) #f))))
+  (write-text path "{\"background\":{\"video\":{\"path\":\"/v.mp4\",\"speed\":0.5,\"previousStill\":\"/s.png\"}}}")
+  (clear-video-wallpaper! (make-store path))
+  (check (equal? '("" "" 0.5) (map at '("path" "previousStill" "speed")))
+         "a still ends the video and keeps its settings"))
+
 (define (wait program)
   (let loop ((left 500))
     (or (poll-program program)

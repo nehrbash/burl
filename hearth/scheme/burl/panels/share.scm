@@ -93,7 +93,7 @@
 
 (define-record-type <share-ui>
   (%make-share-ui windows screens selected remember focus reply previews icons viewport
-                  offset scrolls send waiting refreshed)
+                  offset scrolls send waiting)
   share-ui?
   (windows share-ui-windows)
   (screens share-ui-screens)
@@ -108,8 +108,7 @@
   (scrolls scrolls set-scrolls!)
   (send send-proc set-send!)
   ;; The time the scene may show without screen previews, or #f once shown.
-  (waiting waiting set-waiting!)
-  (refreshed refreshed set-refreshed!))
+  (waiting waiting set-waiting!))
 
 (define backdrop-key "share-backdrop")
 
@@ -123,7 +122,7 @@
                     (map (lambda (name) (cons name (screen-detail monitors name))) screens)
                     (or focused 0) (and remember? #t) backdrop-key #f (make-previews)
                     (if lookup (make-app-icons lookup) (make-app-icons))
-                    '(1280 . 720) 0 0 #f #f 0)))
+                    '(1280 . 720) 0 0 #f #f)))
 
 (define (share-closed? model) (and (share-reply model) #t))
 
@@ -188,7 +187,6 @@
 (define (select! model index)
   (and (not (= index (share-selected model)))
        (begin (set-selected! model index)
-              (set-refreshed! model 0)
               (reveal! model)
               #t)))
 
@@ -261,6 +259,7 @@
                ((equal? name "Return") (share-activate! model "share-confirm"))
                ((equal? name "Left") (step! model -1))
                ((equal? name "Right") (step! model 1))
+               ((equal? name "Tab") (step! model (if (modifier? message "shift") -1 1)))
                ((equal? name "Up") (vertical! model #f))
                ((equal? name "Down") (vertical! model #t))
                (else #f))))
@@ -282,17 +281,6 @@
 (define (screen-sources model)
   (map car (share-ui-screens model)))
 
-(define (request! model outputs windows now)
-  (call-with-values (lambda () (geometry model))
-    (lambda (_columns cell height _view)
-      (let ((box (card-preview-box cell height)))
-        (when (and (send-proc model)
-                   (previews-request! (previews model) (send-proc model)
-                                      #:outputs outputs #:windows windows
-                                      #:width (max 16 (car box)) #:height (max 16 (cdr box))
-                                      #:max-bytes (preview-budget (entry-count model))))
-          (set-refreshed! model now))))))
-
 (define wait-ms 600)
 
 ;; The first frames are taken before the picker covers the screens.
@@ -300,19 +288,43 @@
   (set-send! model send!)
   (when (pair? (share-ui-screens model))
     (set-waiting! model (+ now wait-ms)))
-  (request! model (screen-sources model)
-            (map (lambda (w) (assq-ref w 'id)) (share-ui-windows model))
-            now))
+  (call-with-values (lambda () (geometry model))
+    (lambda (_columns cell height _view)
+      (let ((box (card-preview-box cell height)))
+        (previews-request! (previews model) send!
+                           #:outputs (screen-sources model)
+                           #:windows (map (lambda (w) (assq-ref w 'id)) (share-ui-windows model))
+                           #:width (max 16 (car box)) #:height (max 16 (cdr box))
+                           #:max-bytes (preview-budget (entry-count model)))))))
 
 (define (share-message! model message)
   (previews-message! (previews model) message))
-
-(define refresh-ms 200)
 
 (define (selected-window model)
   (let ((index (- (share-selected model) (screen-count model))))
     (and (>= index 0) (< index (length (share-ui-windows model)))
          (list-ref (share-ui-windows model) index))))
+
+;; A screen stream would show the picker inside itself, so only windows live.
+(define (stream! model now)
+  (when (and (send-proc model) (not (share-closed? model)))
+    (call-with-values (lambda () (geometry model))
+      (lambda (columns cell height view)
+        (let ((box (card-preview-box cell height))
+              (window (selected-window model)))
+          (previews-stream!
+           (previews model) (send-proc model) now
+           #:selected (and window (assq-ref window 'id))
+           #:others (filter-map
+                     (lambda (window index)
+                       (let ((top (* (quotient index columns) (+ height card-gap))))
+                         (and (> (+ top height) (offset model))
+                              (< top (+ (offset model) view))
+                              (assq-ref window 'id))))
+                     (share-ui-windows model)
+                     (iota (length (share-ui-windows model))))
+           #:width (max 16 (car box)) #:height (max 16 (cdr box))
+           #:max-bytes (preview-budget (entry-count model))))))))
 
 (define (share-tick! model now)
   (let ((shown (and (waiting model)
@@ -325,11 +337,7 @@
                  (icons model)
                  (delete-duplicates (map (lambda (w) (assq-ref w 'class))
                                          (share-ui-windows model))))))
-    (when (and (not (waiting model)) (not (previews-pending? (previews model)))
-               (>= (- now (refreshed model)) refresh-ms))
-      ;; A screen stream would show the picker inside itself, so only windows live.
-      (let ((window (selected-window model)))
-        (when window (request! model '() (list (assq-ref window 'id)) now))))
+    (unless (waiting model) (stream! model now))
     (or shown icons?)))
 
 (define (share-viewport! model width height)
@@ -379,6 +387,8 @@
   (let* ((width (car (viewport model)))
          (height (cdr (viewport model)))
          (backdrop `((key . ,backdrop-key) (kind . "rect") (input . #t) (autofocus . #t)
+                     ;; Until the cards are drawn there is nothing for Tab to move to.
+                     ,@(if (waiting model) '((capture_keys . #("Tab"))) '())
                      (bounds . ,(vector 0 0 width height))
                      (color . ,(with-alpha (theme-color 'background)
                                            (if (waiting model) 0.0 0.62))))))
@@ -467,7 +477,7 @@
 (define (panel-input! model message channel _epoch _applied _sequence _send!)
   (and (equal? channel "desktop") (chosen! model (share-input! model message))))
 (define (panel-input-stale? _model message)
-  (and (member (field message "event") '("text" "keypress" "focus" "hover_enter")) #t))
+  (and (member (field message "event") '("text" "keypress" "focus" "hover_enter" "activate")) #t))
 (define (panel-tick! model now) (share-tick! model now))
 (define (panel-closed? model) (share-closed? model))
 (define (panel-viewport! model width height) (share-viewport! model width height))

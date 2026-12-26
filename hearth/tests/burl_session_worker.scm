@@ -100,6 +100,52 @@
 
 ;;; Mouse acceleration
 
+;;; VPN
+
+(define vpn-settings
+  (settings "{\"utilities\":{\"quickToggles\":[{\"id\":\"vpn\",\"enabled\":true}],\"vpn\":{\"provider\":[\"netbird\",{\"name\":\"netbird\",\"enabled\":true,\"connectCmd\":[\"nb\",\"up\"]}]}}}"))
+(check (equal? '("vpn") (assq-ref vpn-settings 'toggles)) "a configured VPN has a toggle")
+(check (null? (assq-ref (settings "{\"utilities\":{\"quickToggles\":[{\"id\":\"vpn\"}]}}") 'toggles))
+       "hidden without an enabled provider")
+(check (equal? '("nb" "up") (assq-ref (assq-ref vpn-settings 'vpn) 'connect)) "argv from settings")
+(check (equal? '("netbird" "down") (assq-ref (assq-ref vpn-settings 'vpn) 'disconnect))
+       "else the provider's own")
+
+(define up "{\"management\":{\"connected\":true},\"signal\":{\"connected\":true}}")
+(check (equal? "connected" (vpn-state "netbird" "wt0" up)) "netbird up")
+(check (equal? "needs-auth"
+               (vpn-state "netbird" "wt0" "{\"management\":{\"connected\":false,\"error\":\"login expired\"}}"))
+       "netbird wants a login")
+(check (equal? "disconnected" (vpn-state "netbird" "wt0" #f)) "a failed status command")
+(check (equal? "connected" (vpn-state "tailscale" "tailscale0" "{\"BackendState\":\"Running\"}"))
+       "tailscale")
+(check (equal? "disconnected" (vpn-state "warp" "" "Status update: Disconnected")) "warp off")
+(check (equal? "connected" (vpn-state "wireguard" "wg0" "1: lo: <UP>\n3: wg0: <UP>")) "wireguard")
+(check (equal? "disconnected" (vpn-state "wireguard" "wg0" "3: xwg0: <UP>")) "not another link")
+
+(let ((s (make-session fx vpn-settings)))
+  (check (eq? 'null (toggle s "vpn")) "unknown before the first reading")
+  (clear!)
+  (set! run-output "{}")
+  (set! clock 0)
+  (session-tick! s)
+  (check (equal? '((("netbird" "status" "--json"))) (logged 'run)) "polls")
+  (check (eq? #f (toggle s "vpn")) "off")
+  (check (null? (titles s)) "the first reading is silent")
+  (clear!)
+  (session-tick! s)
+  (check (null? (logged 'run)) "not on every tick")
+  (act! s '("action" . "toggle") '("id" . "vpn"))
+  (check (equal? '((("nb" "up"))) (logged 'run)) "connects")
+  (set! run-output up)
+  (session-tick! s)
+  (check (eq? #t (toggle s "vpn")) "reread at once")
+  (check (equal? '("VPN connected") (titles s)) "and announced")
+  (clear!)
+  (act! s '("action" . "toggle") '("id" . "vpn"))
+  (check (equal? '((("netbird" "down"))) (logged 'run)) "disconnects")
+  (set! run-output ""))
+
 (let ((s (make-session fx defaults)))
   (session-mouse! s #t)
   (clear!)

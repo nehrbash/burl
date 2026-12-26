@@ -2,6 +2,7 @@
   #:declarative? #f
   #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module (burl popout-kit)
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
@@ -115,71 +116,37 @@
               (format #f "~a~a" (quotient tenths 10) (car units))
               (format #f "~a.~a~a" (quotient tenths 10) (remainder tenths 10) (car units)))))))
 
-;; FALLBACK is shown in the text font when the icon font lacks the glyph.
-(define (glyph-text key name fallback color)
-  (let ((glyph (false-if-exception (icon-text name))))
-    (list `((key . ,key) (kind . "text") (order . 1) (text . ,(or glyph fallback))
-            ,@(if glyph `((font_family . ,(icon-family #f))) '())
-            (font_size . ,(if glyph 20 (theme-font-size 'normal))) (color . ,color)
-            (layout . ((shrink . 0)))))))
-
 (define (card model disk)
   (let* ((id (device disk))
          (key (lambda (part) (string-append "disks-" part "-" id)))
          (busy? (ejecting? model))
-         (this? (any (lambda (entry) (equal? (take (cdr entry) 2) (list "eject" id)))
-                     (pending model)))
-         (muted (theme-color 'text-muted))
          (failed (assoc id (errors model)))
          (failure (and failed (cddr failed)))
          (fstype (text-field disk "fstype")))
     (layout-column (key "card") '((gap . 4))
       (layout-row (key "row") '((align . "center") (gap . 8))
-        (cons
-         `((key . ,(key "open")) (kind . "group") (input . #t) (input_role . "button")
-           (layout . ((direction . "row") (align . "center") (gap . 12)
-                      (padding . #(8 8 8 8)) (grow . 1))))
-         (map (lambda (node)
-                (if (assq 'parent node) node (acons 'parent (key "open") node)))
-              (append
-               (layout-fill (key "open-bg") (theme-color 'surface)
-                            #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
-               (glyph-text (key "icon") "usb" "USB" (theme-color 'text))
-               (layout-column (key "text") '((grow . 1) (gap . 0))
-                 (layout-text (key "label") (text-field disk "label")
-                              #:size (theme-font-size 'larger))
-                 (layout-text (key "detail")
-                              (string-append (if (string-null? fstype) "unknown" fstype) " · "
-                                             (size-text (field disk "size")))
-                              #:size (theme-font-size 'small) #:color muted)))))
-        (cons
-         `((key . ,(key "eject")) (kind . "group") (order . 3) (input . ,(not busy?))
-           (input_role . "button") (transitions . ((offset . 80)))
-           (states . ((hover . ((offset . #(0 -1)))) (pressed . ((offset . #(0 1))))))
-           (layout . ((direction . "row") (align . "center") (justify . "center")
-                      (padding . #(8 10 8 10)) (shrink . 0))))
-         (map (lambda (node) (acons 'parent (key "eject") node))
-              (append
-               (layout-fill (key "eject-bg") (theme-color 'primary-soft)
-                            #:states `((focus . ((color . ,(theme-color 'accent))))))
-               (glyph-text (key "eject-icon") "eject" (if this? "Ejecting…" "Eject")
-                           (theme-color (if busy? 'text-muted 'text)))))))
+        (layout-row (key "body") '((align . "center") (gap . 12) (padding . #(6 8 6 8))
+                                   (grow . 1) (shrink . 1))
+          (pk-icon (key "icon") "usb" #:size 20)
+          (layout-column (key "text") '((grow . 1) (shrink . 1))
+            (layout-text (key "label") (text-field disk "label"))
+            (pk-caption (key "detail")
+                        (string-append (if (string-null? fstype) "unknown" fstype) " · "
+                                       (size-text (field disk "size")))))
+          (pk-layer (key "open") #:radius 12))
+        (pk-icon-button (key "eject") "eject" #:tonal? #t #:enabled? (not busy?)))
       (and failure
-           (layout-text (key "error") failure #:overflow "wrap" #:color (theme-color 'danger))))))
+           (pk-caption (key "error") failure #:overflow "wrap" #:color (theme-color 'danger))))))
 
 (define (disks-ui-nodes model)
-  (list->vector
-   (cons
-    `((key . "disks-focus") (parent . "disks-panel") (kind . "rect")
-      (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-    (layout-column "disks-panel" '((width . 300) (padding . 16) (gap . 8))
-      (layout-text "disks-title" "Removable media" #:size (theme-font-size 'larger))
-      (let ((failure (unlisted-failure model)))
-        (layout-text "disks-status" (or failure (status model)) #:overflow "wrap"
-                     #:size (theme-font-size 'small)
-                     #:color (theme-color (if failure 'danger 'text-muted))))
-      (apply layout-column "disks-list" '((gap . 8))
-             (map (lambda (disk) (card model disk)) (disks model)))))))
+  (pk-popout "disks" 300
+    (list
+     (pk-title "disks-title" "Removable media")
+     (let ((failure (unlisted-failure model)))
+       (pk-caption "disks-status" (or failure (status model)) #:overflow "wrap"
+                   #:color (theme-color (if failure 'danger 'text-muted))))
+     (apply layout-column "disks-list" '((gap . 6))
+            (map (lambda (disk) (card model disk)) (disks model))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

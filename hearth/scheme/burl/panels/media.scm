@@ -373,9 +373,9 @@
   (let* ((key (generation-key model name))
          (nodes (layout-row key `((width . ,width) (height . ,height) (shrink . 0)
                                   (align . "center") (justify . "center"))
-                  (list (path-node (string-append key "-bg") width height
-                                   (rounded width height radius)
-                                   (if enabled? fill (with-alpha fill 0.4))))
+                  (list `((key . ,(string-append key "-bg")) (kind . "rect")
+                          (bounds . ,(vector 0 0 width height)) (radius . ,radius)
+                          (color . ,(if enabled? fill (with-alpha fill 0.4)))))
                   (glyph (string-append key "-icon") icon 20
                          (if enabled? ink (with-alpha ink 0.45))))))
     (when enabled? (register! model key action))

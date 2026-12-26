@@ -19,7 +19,7 @@
 
 (define-record-type <windowinfo>
   (%make-windowinfo address client monitor active-workspace expanded viewport previews
-                    query dispatch send requested queried)
+                    query dispatch send queried)
   windowinfo?
   (address address)
   (client client set-client!)
@@ -31,7 +31,6 @@
   (query query)
   (dispatch dispatch)
   (send send-proc set-send!)
-  (requested requested set-requested!)
   (queried queried set-queried!))
 
 ;; QUERY answers `j/` requests the way hypr-json does.
@@ -58,7 +57,7 @@
 (define* (make-windowinfo address #:key (query hypr-json) (dispatch hypr-dispatch!))
   (let* ((address (or address (field (query "activewindow") "address")))
          (model (%make-windowinfo address #f #f 1 #f '(1920 . 1080) (make-previews)
-                                  query dispatch #f 0 0)))
+                                  query dispatch #f 0)))
     (refresh! model)
     model))
 
@@ -163,32 +162,29 @@
                                      (max 100 (- width details-width 120)))))))
     (values panel-height preview-width preview-height)))
 
-(define (request! model now)
+(define (stream! model now)
   (call-with-values (lambda () (geometry model))
     (lambda (_panel width height)
-      (when (and (send-proc model) (client model)
-                 (previews-request! (previews model) (send-proc model)
-                                    #:windows (list (identifier model))
-                                    #:width (max 16 (min 1024 width))
-                                    #:height (max 16 (min 1024 height))
-                                    #:max-bytes 90000))
-        (set-requested! model now)))))
+      (when (and (send-proc model) (client model))
+        (previews-stream! (previews model) (send-proc model) now
+                          #:selected (identifier model)
+                          #:width (max 16 (min 1024 width))
+                          #:height (max 16 (min 1024 height))
+                          #:max-bytes 90000)))))
 
 (define (windowinfo-start! model send!)
   (set-send! model send!)
-  (request! model 1))
+  (stream! model 1))
 
 (define (windowinfo-message! model message)
   (previews-message! (previews model) message))
 
-(define preview-ms 200)
 (define query-ms 500)
 
 (define (windowinfo-tick! model now)
   (let ((changed? (and (>= (- now (queried model)) query-ms)
                        (begin (set-queried! model now) (refresh! model)))))
-    (when (>= (- now (requested model)) preview-ms)
-      (request! model now))
+    (stream! model now)
     changed?))
 
 (define (windowinfo-viewport! model width height)
@@ -214,7 +210,7 @@
          (image
           (let ((size (fit-size (assq-ref image 'width) (assq-ref image 'height)
                                 width (- height 40))))
-            (list (car (layout-image "winfo-preview-image" image
+            (list (car (layout-image "winfo-preview-image" (preview-source image)
                                      #:style `((width . ,(car size)) (height . ,(cdr size))
                                                (self . "center")))))))
          ((not (client model))
@@ -301,7 +297,9 @@
 ;;; Panel hooks for (hearth panel-host)
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
-        panel-start! panel-tick! panel-viewport!)
+        panel-start! panel-tick! panel-viewport! panel-input-stale?)
+;; A click must survive the preview patches still in flight.
+(define (panel-input-stale? _model message) (equal? (field message "event") "activate"))
 (define (make-panel _name) (make-windowinfo (getenv "HEARTH_WINDOWINFO")))
 (define (panel-nodes model) (windowinfo-nodes model))
 (define (panel-data _model) '((sensitive . #t) (surface . "windowinfo")))

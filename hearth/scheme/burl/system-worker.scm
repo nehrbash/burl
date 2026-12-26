@@ -1,14 +1,19 @@
 (define-module (burl system-worker)
+  #:use-module (burl hyprland-plugins)
+  #:use-module ((burl settings store) #:select (write-file-atomically))
   #:use-module (json)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 binary-ports)
+  #:use-module (ice-9 ftw)
   #:use-module (ice-9 match)
+  #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (parse-profile-list parse-lsblk system-state system-envelope
             parse-action-line action-command perform-action system-action-line
             load-burl-settings burl-setting session-command session-plan
+            bluetooth-startup bluetooth-power-command
             system-worker-spec run-system-worker))
 
 ;; Hub worker for the `burl-system` service: power profiles, mounted removable
@@ -377,6 +382,51 @@
            #t)
           (else #f))))
 
+;;; Bluetooth at startup
+
+(define bluetooth-poll-ms 2000)
+(define bluetooth-attempts 5)
+
+(define (bluetooth-adapters)
+  (filter (lambda (name)
+            (and (string-prefix? "hci" name) (string-every char-numeric? name 3)))
+          (or (scandir "/sys/class/bluetooth") '())))
+
+;; Adapters still to power: with AUTO?, those not yet in SEEN.  Also returns
+;; SEEN less what is gone, so a replugged adapter is powered again.
+(define (bluetooth-startup adapters seen auto?)
+  (if auto?
+      (values (remove (lambda (name) (member name seen)) adapters)
+              (filter (lambda (name) (member name adapters)) seen))
+      (values '() '())))
+
+(define (bluetooth-power-command adapter)
+  (list "dbus-send" "--system" "--print-reply" "--dest=org.bluez"
+        (string-append "/org/bluez/" adapter) "org.freedesktop.DBus.Properties.Set"
+        "string:org.bluez.Adapter1" "string:Powered" "variant:boolean:true"))
+
+;;; Plugins dropped in performance mode
+
+(define (read-text path)
+  (false-if-exception (call-with-input-file path get-string-all)))
+
+;; The calls a change to PERFORMANCE? asks for, after recording it for the next
+;; compositor start.
+(define (performance-plugin-commands settings performance?)
+  (let* ((home (or (getenv "HOME") ""))
+         (manifest (read-text (or (getenv "BURL_HYPRLAND_PLUGIN_MANIFEST")
+                                  (string-append home "/.config/hypr-plugins.lua"))))
+         (choices (burl-setting settings '("hyprlandPlugins") '()))
+         (commands (if manifest
+                       (performance-commands (parse-manifest manifest) choices performance?)
+                       '())))
+    (when (pair? commands)
+      (let ((path (string-append home "/.config/hypr/plugins-generated.lua"))
+            (text (loader-settings choices performance?)))
+        (unless (equal? text (read-text path))
+          (false-if-exception (write-file-atomically path text)))))
+    commands))
+
 ;;; Run loop
 
 (define-record-type <source>
@@ -411,7 +461,13 @@
         (monitor-due 0)
         (pending #vu8())
         (last-state #f)
-        (last-emit 0))
+        (last-emit 0)
+        (bluetooth-due 0)
+        (bluetooth-seen '())
+        (bluetooth-tries '())
+        (performance #f)
+        (plugin-queue '())
+        (plugin-busy? #f))
     (define (emit! value)
       (display (scm->json-string value) out)
       (newline out)
@@ -465,6 +521,44 @@
                   (when (source-redo source)
                     (set-source-redo! source #f)
                     (set-source-due! source 0))))))
+    (define (power-adapter! adapter)
+      (set! bluetooth-seen (cons adapter bluetooth-seen))
+      (start! (bluetooth-power-command adapter) #f
+              (lambda (status _output)
+                (let ((tries (+ 1 (or (assoc-ref bluetooth-tries adapter) 0))))
+                  (set! bluetooth-tries (assoc-set! bluetooth-tries adapter tries))
+                  ;; bluez may not be up yet.
+                  (unless (or (eqv? status 0) (>= tries bluetooth-attempts))
+                    (set! bluetooth-seen (delete adapter bluetooth-seen)))))))
+    (define (bluetooth! now)
+      (when (>= now bluetooth-due)
+        (set! bluetooth-due (+ now bluetooth-poll-ms))
+        (call-with-values
+            (lambda ()
+              (bluetooth-startup
+               (bluetooth-adapters) bluetooth-seen
+               (not (eq? #f (burl-setting (load-burl-settings)
+                                          '("services" "bluetoothAutoEnable") #t)))))
+          (lambda (wanted seen)
+            (set! bluetooth-seen seen)
+            (for-each power-adapter! wanted)))))
+    (define (plugins!)
+      (let ((profile (field (source-value power) "profile")))
+        (when (string? profile)
+          (let ((next (if (equal? profile "performance") 'on 'off)))
+            (unless (eq? next performance)
+              ;; At startup the compositor already runs with the normal set.
+              (when (or performance (eq? next 'on))
+                (set! plugin-queue
+                      (append plugin-queue
+                              (performance-plugin-commands (load-burl-settings)
+                                                           (eq? next 'on)))))
+              (set! performance next)))))
+      (when (and (pair? plugin-queue) (not plugin-busy?))
+        (let ((command (car plugin-queue)))
+          (set! plugin-queue (cdr plugin-queue))
+          (set! plugin-busy? #t)
+          (start! command #f (lambda _ (set! plugin-busy? #f))))))
     (define (act! id request)
       (perform-action
        (or (state) '())
@@ -513,6 +607,10 @@
         (observe! power now)
         (observe! disks now)
         (watch-disks! now)
+        ;; Panels run their own copies; only the hub's applies settings.
+        (unless session-actions?
+          (bluetooth! now)
+          (plugins!))
         ;; A callback may start jobs, so the list is detached while polling.
         (let ((polling jobs))
           (set! jobs '())

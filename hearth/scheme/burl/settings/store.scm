@@ -6,7 +6,7 @@
   #:export (settings-path make-store store? store-path store-document store-error
             store-ref store-set! store-refresh! store-unreadable?
             json-ref json-set read-json-document write-file-atomically
-            start-program poll-program make-directories))
+            start-program poll-program make-directories clear-video-wallpaper!))
 
 ;; The user settings file the QML shell reads and writes.  Objects are alists
 ;; with string keys, arrays are vectors and JSON null is the symbol `null`.
@@ -210,6 +210,13 @@
       #f)))
 
 ;;; Background programs
+
+;; A still picked while a video plays replaces it; the video would cover it.
+(define* (clear-video-wallpaper! #:optional (store (make-store)))
+  (let ((path (store-ref store '("background" "video" "path") "")))
+    (when (and (string? path) (not (string-null? path)))
+      (store-set! store '("background" "video" "path") "")
+      (store-set! store '("background" "video" "previousStill") ""))))
 
 (define output-limit (* 2 1024 1024))
 

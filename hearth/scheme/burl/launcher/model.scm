@@ -1,16 +1,16 @@
 ;; Merges the worker's sources into one bounded graph and encodes the static
-;; `graph_model' node. Also holds the colour conversions the view shares.
+;; `graph_model' node.
 (define-module (burl launcher model)
   #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
-  #:use-module (hearth theme)
-  #:export (ref items hex-linear hex-srgb
+  #:use-module (burl launcher palette)
+  #:export (ref items
             build-model model-count model-node model-id model-kind model-index
             model-edges model-neighbours model-degree model-rest model-glow model-shape
-            model-wire kind-style node-categories node-visible? segment-matches?
+            model-wire node-categories node-visible? segment-matches?
             max-radius preview-radius))
 (export source-order)
 
@@ -31,43 +31,33 @@
 (define (items value)
   (cond ((vector? value) (vector->list value)) ((list? value) value) (else '())))
 
-;; Text takes sRGB fractions, fills and graph colours linear ones.
-(define* (hex-srgb hex #:optional (alpha 1.0))
-  (let ((byte (lambda (at) (/ (string->number (substring hex at (+ at 2)) 16) 255.0))))
-    (vector (byte 0) (byte 2) (byte 4) alpha)))
-
-(define* (hex-linear hex #:optional (alpha 1.0))
-  (theme-linear-color (hex-srgb hex alpha)))
-
-;; kind fill glyph glyph-colour
+;; (KIND FILL GLYPH INK); FILL and INK name a scheme colour and give the one used
+;; when the scheme lacks it.
 (define kind-styles
-  '(("app" "c7ae7b" #f "251e10")
-    ("steam" "c7ae7b" "sports_esports" "251e10")
-    ("file" "aebdcb" "description" "19232e")
-    ("recent" "aebdcb" "description" "19232e")
-    ("bookmark" "baa4d0" "bookmark" "2c203a")
-    ("wallpaper" "303540" "image" "efe3ca")
-    ("webBookmark" "c4ddff" "language" "f3dfb4")
-    ("webFolder" "b7ccff" "folder" "000000")
-    ("webHistory" "c8e2ff" "history" "abb5ce")
-    ("webTab" "c3e4ff" "tab" "251e10")
-    ("spotifyPlaylist" "c3e4ff" "queue_music" "f3dfb4")
-    ("spotifyTrack" "c3e4ff" "music_note" "f3dfb4")
-    ("client" "e0c2f9" "open_in_new" "f3dfb4")
-    ("monitor" "b9baf1" "monitor" "000000")
-    ("workspace" "d0f9f4" "grid_view" "f3dfb4")
-    ("category" "abbeff" "category" "abb5ce")
-    ("project" "e2dff5" "folder_special" "f3dfb4")
-    ("mail" "9abdff" "mail" "abb5ce")
-    ("event" "e0c2f9" "event" "000000")
-    ("clip" "f4f0fa" "content_paste" "c8c3b9")
-    ("emoji" "d0f9f4" #f "251e10")
-    ("roam" "b7ccff" "hub" "111319")))
+  '(("app" ("primary" "c7ae7b") #f ("onPrimary" "251e10"))
+    ("steam" ("primary" "c7ae7b") "sports_esports" ("onPrimary" "251e10"))
+    ("file" ("secondary" "aebdcb") "description" ("onSecondary" "19232e"))
+    ("recent" ("secondary" "aebdcb") "description" ("onSecondary" "19232e"))
+    ("bookmark" ("tertiary" "baa4d0") "bookmark" ("onTertiary" "2c203a"))
+    ("wallpaper" ("surfaceContainerHighest" "303540") "image" ("onSurface" "efe3ca"))
+    ("webBookmark" ("sky" "c4ddff") "language" ("onPrimaryContainer" "f3dfb4"))
+    ("webFolder" ("lavender" "b7ccff") "folder" ("onTertiaryContainer" "000000"))
+    ("webHistory" ("teal" "c8e2ff") "history" ("onSecondaryContainer" "abb5ce"))
+    ("webTab" ("green" "c3e4ff") "tab" ("onPrimary" "251e10"))
+    ("spotifyPlaylist" ("green" "c3e4ff") "queue_music" ("onPrimaryContainer" "f3dfb4"))
+    ("spotifyTrack" ("green" "c3e4ff") "music_note" ("onPrimaryContainer" "f3dfb4"))
+    ("client" ("peach" "e0c2f9") "open_in_new" ("onPrimaryContainer" "f3dfb4"))
+    ("monitor" ("maroon" "b9baf1") "monitor" ("onTertiaryContainer" "000000"))
+    ("workspace" ("yellow" "d0f9f4") "grid_view" ("onPrimaryContainer" "f3dfb4"))
+    ("category" ("mauve" "abbeff") "category" ("onSecondaryContainer" "abb5ce"))
+    ("project" ("flamingo" "e2dff5") "folder_special" ("onPrimaryContainer" "f3dfb4"))
+    ("mail" ("blue" "9abdff") "mail" ("onSecondaryContainer" "abb5ce"))
+    ("event" ("peach" "e0c2f9") "event" ("onTertiaryContainer" "000000"))
+    ("clip" ("rosewater" "f4f0fa") "content_paste" ("onSurfaceVariant" "c8c3b9"))
+    ("emoji" ("yellow" "d0f9f4") #f ("onPrimary" "251e10"))
+    ("roam" ("lavender" "b7ccff") "hub" ("surface" "111319"))))
 
 (define cover-kinds '("wallpaper" "steam" "spotifyPlaylist" "spotifyTrack"))
-
-(define (kind-style kind)
-  (or (assoc kind kind-styles) (assoc "roam" kind-styles)))
 
 (define (kind-position kind)
   (or (list-index (lambda (entry) (equal? (car entry) kind)) kind-styles)
@@ -219,7 +209,7 @@
      (+ 1 (* 0.12 (jitter i)))))
 
 (define (model-glow model i)
-  (+ 0.10 (min 0.22 (* 0.05 (/ (log (+ 1 (model-degree model i))) (log 2))))))
+  (veil (+ 0.10 (min 0.22 (* 0.05 (/ (log (+ 1 (model-degree model i))) (log 2)))))))
 
 ;; SOURCES is an alist of name to (NODES . EDGES) as the worker sent them.
 (define* (build-model sources #:key (segments '()) (rules '())
@@ -255,12 +245,12 @@
 
 (define (style-wire entry glyph)
   (match entry
-    ((kind fill name glyph-colour)
+    ((kind fill name ink)
      (let ((text (and name (glyph name))))
-       `((fill . ,(hex-linear fill))
+       `((fill . ,(apply scheme-ink fill))
          ,@(if text `((glyph . ,text)) '())
          (font_family . ,(if (equal? kind "emoji") "Noto Color Emoji" "Burl Icons Filled"))
-         (glyph_color . ,(hex-linear glyph-colour))
+         (glyph_color . ,(apply scheme-ink ink))
          (glyph_size . 0.6)
          (image . ,(if (member kind cover-kinds) "cover" "contain")))))))
 

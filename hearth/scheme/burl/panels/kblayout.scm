@@ -3,6 +3,7 @@
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module (burl popout-kit)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -177,42 +178,30 @@
   (let* ((index (car entry))
          (usable? (< index usable-layouts))
          (key (format #f "kblayout-switch-~a" index)))
-    (cons
-     `((key . ,key) (kind . "group") (input . ,usable?) (input_role . "button")
-       (layout . ((direction . "row") (align . "center") (padding . #(8 8 8 8))
-                  (min_height . 36) (shrink . 0))))
-     (map (lambda (node) (acons 'parent key node))
-          (append
-           (layout-fill (string-append key "-bg") (theme-color 'surface)
-                        #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
-           (layout-text (string-append key "-text")
-                        (if usable? (cdr entry) (string-append (cdr entry) " (XKB allows four)"))
-                        #:color (theme-color (if usable? 'text 'text-muted))))))))
+    (layout-row (string-append key "-row") '((align . "center") (padding . #(8 12 8 12))
+                                             (min_height . 36) (shrink . 0))
+      (layout-text (string-append key "-text")
+                   (if usable? (cdr entry) (string-append (cdr entry) " (XKB allows four)"))
+                   #:color (theme-color (if usable? 'text 'text-muted)))
+      (pk-layer key #:enabled? usable?))))
 
 (define (kblayout-nodes model)
   (let ((label (kblayout-active-label model))
         (others (remove (lambda (entry) (eqv? (car entry) (active model))) (layouts model))))
-    (list->vector
-     (cons
-      `((key . "kblayout-focus") (parent . "kblayout-panel") (kind . "rect")
-        (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-      (layout-column "kblayout-panel" '((width . 320) (padding . 16) (gap . 8))
-        (layout-text "kblayout-title" "Keyboard Layouts" #:size (theme-font-size 'larger))
-        (and (pair? others)
-             (apply layout-scroll "kblayout-list" '((max_height . 320) (gap . 8))
-                    (map row others)))
-        (and label
-             (list `((key . "kblayout-groove") (kind . "rect") (color . ,(theme-color 'bark))
-                     (layout . ((height . 1))))))
-        (and label
-             (layout-row "kblayout-active" '((gap . 8) (align . "center"))
-               (list `((key . "kblayout-active-icon") (kind . "text")
-                       (text . ,(icon-text "keyboard")) (font_family . ,(icon-family #f))
-                       (font_size . 20) (color . ,active-ink) (layout . ((shrink . 0)))))
-               (layout-text "kblayout-active-label" label #:color active-ink
-                            #:size (theme-font-size 'normal) #:style '((grow . 1)))))
-        (and (not (string-null? (status model)))
-             (layout-text "kblayout-status" (status model) #:color (theme-color 'danger))))))))
+    (pk-popout "kblayout" 280
+      (list
+       (pk-title "kblayout-title" "Keyboard Layouts")
+       (and (pair? others)
+            (apply layout-scroll "kblayout-list" '((max_height . 320) (gap . 4))
+                   (map row others)))
+       (and label (pk-divider "kblayout-groove"))
+       (and label
+            (layout-row "kblayout-active" '((gap . 8) (align . "center") (padding . #(0 12 0 12)))
+              (pk-icon "kblayout-active-icon" "keyboard" #:size 20 #:color active-ink)
+              (layout-text "kblayout-active-label" label #:color active-ink
+                           #:style '((grow . 1) (shrink . 1)))))
+       (and (not (string-null? (status model)))
+            (pk-caption "kblayout-status" (status model) #:color (theme-color 'danger)))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

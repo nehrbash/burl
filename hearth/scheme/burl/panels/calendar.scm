@@ -167,10 +167,8 @@
   (theme-color (if (equal? name "work") 'accent 'primary)))
 
 (define (dot key diameter color)
-  (list `((key . ,key) (kind . "path") (order . 2) (color . ,color)
-          (bounds . ,(vector 0 0 diameter diameter))
-          (path . ((commands . ,(circle-commands (/ diameter 2) (/ diameter 2) (/ diameter 2)))
-                   (fill . #t)))
+  (list `((key . ,key) (kind . "rect") (order . 2) (color . ,color)
+          (radius . ,(/ diameter 2))
           (layout . ((width . ,diameter) (height . ,diameter) (shrink . 0))))))
 
 (define (linked? event)
@@ -313,9 +311,8 @@
     (layout-column key `((width . ,cell-width) (height . ,cell-height) (align . "center")
                          (justify . "center") (shrink . 0))
       (and today?
-           (list `((key . ,(string-append key "-today")) (kind . "path") (order . -1)
-                   (color . ,(theme-color 'primary)) (bounds . #(0 0 28 28))
-                   (path . ((commands . ,(circle-commands 14 14 14)) (fill . #t)))
+           (list `((key . ,(string-append key "-today")) (kind . "rect") (order . -1)
+                   (color . ,(theme-color 'primary)) (radius . 14)
                    (layout . ((position . "absolute") (left . ,(/ (- cell-width 28) 2)) (top . 1)
                               (width . 28) (height . 28))))))
       (layout-text (string-append key "-day") (number->string (assq-ref cell 'day))

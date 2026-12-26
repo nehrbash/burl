@@ -1,4 +1,4 @@
-(use-modules (hearth theme) (hearth panel) (burl frame))
+(use-modules (hearth theme) (hearth panel) (burl frame) (burl scheme-watch) (burl tokens))
 
 ;; Declared workers serve only panels whose module has no panel-worker-specs.
 (define panels
@@ -15,7 +15,9 @@
   '(areapicker areapicker-freeze areapicker-clip areapicker-freeze-clip))
 
 (define (configure! root)
-  (theme-load-json! (string-append root "/tokens.json"))
+  (install-tokens! root)
+  (let ((watch (make-scheme-watch)))
+    (theme-watch-set! (lambda (now) (scheme-watch-poll! watch now))))
   (install-frame!)
   (for-each (lambda (entry)
               (define-panel (car entry)

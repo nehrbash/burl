@@ -90,11 +90,16 @@
 
 (define (card key width height . children)
   (apply layout-column key `((width . ,width) (height . ,height) (shrink . 0))
-         (rect-node (string-append key "-bg") 0 0 width height (theme-color 'surface-raised))
+         (rounded-rect (string-append key "-bg") 0 0 width height 12
+                       (theme-color 'surface-raised))
          (woodland-frame-nodes (string-append key "-frame") 0 0 width height)
          children))
 
 (define (font name) (theme-font-size name))
+
+(define* (rounded-rect key x y width height radius color #:key parent)
+  (rect-node key x y width height color #:parent parent
+             #:extra `((radius . ,(min radius (/ width 2) (/ height 2))))))
 
 ;; A ring of SWEEP degrees from START, filled to FRACTION.
 (define (gauge key x y size start sweep fraction color)
@@ -129,9 +134,9 @@
                          (format #f "~a°~a" degrees (if (fahrenheit? model) "F" "C"))
                          "—")
                      (font 'larger) (theme-color 'text))
-          (rect-node (string-append key "-bar") 20 134 180 8 (faded color 0.18))
-          (rect-node (string-append key "-level") 20 134
-                     (* 180 (clamp (/ (or celsius 0) 100) 0 1)) 8 tone)
+          (rounded-rect (string-append key "-bar") 20 134 180 8 4 (faded color 0.18))
+          (rounded-rect (string-append key "-level") 20 134
+                        (* 180 (clamp (/ (or celsius 0) 100) 0 1)) 8 4 tone)
           (text-node (string-append key "-usage-label") 300 20 80 16 "Usage"
                      (font 'small) (theme-color 'text-muted))
           (gauge (string-append key "-dial") 276 44 104 -90 360 usage color)
@@ -163,8 +168,8 @@
                           #:extra (if (pair? (disks model))
                                       '((input . #t) (input_role . "button"))
                                       '()))
-                (rect-node "perf-disk-bg" 0 0 160 26 (faded (theme-color 'accent) 0.18)
-                           #:parent "perf-disk")
+                (rounded-rect "perf-disk-bg" 0 0 160 26 13 (faded (theme-color 'accent) 0.18)
+                              #:parent "perf-disk")
                 (centered-text "perf-disk-name" 0 0 160 26
                                (if entry (field entry "name") "No disks")
                                (font 'normal) (theme-color 'text) #:parent "perf-disk")))))
@@ -237,8 +242,8 @@
   (let* ((level (/ (or (field battery "percent") 0) 100))
          (charging? (equal? (field battery "status") "Charging")))
     (card "perf-battery" 150 200
-          (rect-node "perf-battery-level" 0 (* 200 (- 1 level)) 150 (* 200 level)
-                     (faded (theme-color 'primary) 0.45))
+          (rounded-rect "perf-battery-level" 0 (* 200 (- 1 level)) 150 (* 200 level) 12
+                        (faded (theme-color 'primary) 0.45))
           (glyph-node "perf-battery-icon" 10 10 28 28 "battery_full" 24 (theme-color 'primary))
           (text-node "perf-battery-title" 14 46 120 20 "Battery" (font 'larger)
                      (theme-color 'text))

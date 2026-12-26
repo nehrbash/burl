@@ -205,12 +205,12 @@
          (width (panel-width count))
          (bough-height (quotient (* width 809) 1942))
          (height (max 260 (+ bough-height 20)))
-         (slot (quotient (- width 16) (max 1 count))))
+         (slot (quotient (- width 40) (max 1 count))))
     (list->vector
      (cons
       `((key . "workspace-focus") (parent . "workspace-panel") (kind . "rect")
         (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
-      (layout-column "workspace-panel" `((width . ,width) (height . ,height) (padding . #(0 8 0 8)))
+      (layout-column "workspace-panel" `((width . ,width) (height . ,height) (padding . #(0 20 0 20)))
         (list `((key . "workspace-bough") (kind . "image") (order . 0)
                 (image . ((asset . "woodland/bough.png")))
                 (color . #(1.0 1.0 1.0 0.9))

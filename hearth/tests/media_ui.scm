@@ -229,12 +229,11 @@
 (define adapter-audio-nodes
   ((adapter-nodes audio-service) (adapter-state audio-service)))
 (define adapter-action-key
-  (find (lambda (candidate) (and (string-prefix? "view-" candidate)
-                                 (string-suffix? "-10-up" candidate)))
+  (find (lambda (candidate) (equal? "volume-10-100-c15" candidate))
         (map (lambda (node) (ui-field node "key")) (vector->list adapter-audio-nodes))))
 ((adapter-input! audio-service) (adapter-state audio-service)
-  (wire `((type . "input") (channel . "desktop") (epoch . 7) (seq . 3) (event . "activate")
-          (key . ,adapter-action-key))) "desktop" 7 3 3 adapter-send!)
+  (wire `((type . "input") (channel . "desktop") (epoch . 7) (seq . 3) (event . "press")
+          (key . ,adapter-action-key) (x . 300) (y . 100))) "desktop" 7 3 3 adapter-send!)
 (check (equal? "audio" (caar adapter-sends)) "Desktop input was not routed to the audio worker")
 (check (equal? "audio-session" (ui-field (ui-field (cdar adapter-sends) "request") "session"))
        "JSON string-key channel input failed service dispatch")

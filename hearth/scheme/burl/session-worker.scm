@@ -22,7 +22,7 @@
             session-hypr-event! session-settings! session-settings-failed! session-action!
             session-tick! session-state session-close!
             effect-options effect-commands effect-plan power-command make-line-splitter
-            normal-fullscreen? fullscreen-event? run-session-worker session-main))
+            vpn-state normal-fullscreen? fullscreen-event? run-session-worker session-main))
 
 ;; Hub worker for the `burl-session` service: keep awake, focus and game mode,
 ;; the quick toggles, system toasts, battery and lid policy and window rules.
@@ -34,6 +34,9 @@
 (define window-attempts 3)
 (define lock-settle-ms 1000)
 (define reload-limit-ms 3000)
+(define vpn-poll-ms 5000)
+;; Connecting may wait for a password dialog or a browser login.
+(define vpn-change-limit-ms 120000)
 
 (define (field object key)
   (and (pair? object) (let ((e (assoc key object))) (and e (cdr e)))))
@@ -75,6 +78,7 @@
   (define (count fallback . path)
     (apply pick fallback (lambda (v) (and (real? v) (>= v 0))) path))
   (let ((toggles (at document "utilities" "quickToggles"))
+        (vpn (vpn-config (at document "utilities" "vpn" "provider")))
         (levels (at document "general" "battery" "warnLevels")))
     `((max-toasts . ,(count 4 "utilities" "maxToasts"))
       (toast-fullscreen . ,(text "off" "utilities" "toasts" "fullscreen"))
@@ -90,14 +94,90 @@
       (performance . ,(pick '() pair? "performance"))
       (mouse . ,(mouse-overrides document))
       (twelve-hour . ,(flag #t "services" "useTwelveHourClock"))
+      (vpn . ,vpn)
       (toggles
-       . ,(delete-duplicates
-           (if (vector? toggles)
-               (filter-map (lambda (entry)
-                             (and (not (off? entry "enabled"))
-                                  (field entry "id")))
-                           (items toggles))
-               '("wifi" "bluetooth" "mic" "mouseAcceleration" "gameMode" "dnd")))))))
+       . ,(remove
+           (lambda (id) (and (equal? id "vpn") (not vpn)))
+           (delete-duplicates
+            (if (vector? toggles)
+                (filter-map (lambda (entry)
+                              (and (not (off? entry "enabled"))
+                                   (field entry "id")))
+                            (items toggles))
+                '("wifi" "bluetooth" "mic" "mouseAcceleration" "gameMode" "dnd"))))))))
+
+;;; VPN
+
+;; NAME -> (CONNECT DISCONNECT INTERFACE DISPLAY-NAME), as Burl's VPN service has it.
+(define (vpn-builtin name interface)
+  (match name
+    ("wireguard" (list `("pkexec" "wg-quick" "up" ,interface)
+                       `("pkexec" "wg-quick" "down" ,interface) interface interface))
+    ("warp" (list '("warp-cli" "connect") '("warp-cli" "disconnect") "CloudflareWARP" "Warp"))
+    ("netbird" (list '("netbird" "up" "--no-browser") '("netbird" "down") "wt0" "NetBird"))
+    ("tailscale" (list '("tailscale" "up") '("tailscale" "down") "tailscale0" "Tailscale"))
+    (_ (list (list name "up") (list name "down")
+             (if (string-null? interface) name interface) name))))
+
+;; The first enabled entry of `utilities.vpn.provider`, or #f.
+(define (vpn-config providers)
+  (let ((entry (and (vector? providers)
+                    (find (lambda (p) (eq? #t (flag-at p "enabled"))) (items providers)))))
+    (and entry
+         (let* ((text (lambda (key fallback)
+                        (let ((value (field entry key)))
+                          (if (and (string? value) (not (string-null? value))) value fallback))))
+                (name (text "name" "custom"))
+                (defaults (vpn-builtin name (text "interface" "")))
+                (argv (lambda (key fallback)
+                        (let ((value (items (field entry key))))
+                          (if (and (pair? value) (every string? value)) value fallback)))))
+           `((name . ,name)
+             (connect . ,(argv "connectCmd" (car defaults)))
+             (disconnect . ,(argv "disconnectCmd" (cadr defaults)))
+             (interface . ,(text "interface" (caddr defaults)))
+             (title . ,(text "displayName" (cadddr defaults))))))))
+
+(define (vpn-status-command name)
+  (match name
+    ("tailscale" '("tailscale" "status" "--json" "--peers=false"))
+    ("netbird" '("netbird" "status" "--json"))
+    ("warp" '("warp-cli" "status"))
+    (_ '("ip" "link" "show"))))
+
+;; "connected", "connecting", "needs-auth", "disconnected" or "error", from what
+;; NAME's status command printed, or #f when it failed.
+(define (vpn-state name interface output)
+  (define (json) (false-if-exception (json-string->scm output)))
+  (define (says word) (string-contains output word))
+  (cond
+   ((not output) "disconnected")
+   ((equal? name "tailscale")
+    (match (field (json) "BackendState")
+      ("Running" "connected")
+      ("Starting" "connecting")
+      ((or "NeedsLogin" "NeedsMachineAuth") "needs-auth")
+      (_ "disconnected")))
+   ((equal? name "netbird")
+    (let* ((data (json))
+           (management (field data "management"))
+           (problem (field management "error")))
+      (cond ((not data) "error")
+            ((and (eq? #t (field management "connected"))
+                  (eq? #t (field (field data "signal") "connected")))
+             "connected")
+            ((and (string? problem)
+                  (or (string-contains problem "auth") (string-contains problem "login")))
+             "needs-auth")
+            (else "disconnected"))))
+   ((equal? name "warp")
+    (cond ((says "Connected") "connected")
+          ((says "Connecting") "connecting")
+          ((or (says "Unable") (says "egistration") (says "register")) "needs-auth")
+          ((says "Disconnected") "disconnected")
+          (else "error")))
+   ((and (not (string-null? interface)) (says (string-append " " interface ":"))) "connected")
+   (else "disconnected")))
 
 ;;; Compositor effects
 
@@ -161,9 +241,11 @@
 ;;; Session
 
 (define-record-type <effects>
-  (%make-effects run power query compositor dispatch hub-action notify hold save persist now wall)
+  (%make-effects run run-slow power query compositor dispatch hub-action notify hold save
+                 persist now wall)
   effects?
   (run fx-run)               ; ARGV DONE; DONE gets the output or #f
+  (run-slow fx-run-slow)     ; the same, for a program that waits on a person
   (power fx-power)           ; ACTION DONE; DONE gets success
   (query fx-query)           ; hyprctl query -> JSON or #f
   (compositor fx-compositor) ; raw request
@@ -176,10 +258,10 @@
   (now fx-now)
   (wall fx-wall))
 
-(define* (make-effects #:key run power query compositor dispatch hub-action notify hold save
-                       persist now wall)
-  (%make-effects run power query compositor dispatch hub-action notify hold save persist
-                 now wall))
+(define* (make-effects #:key run (run-slow run) power query compositor dispatch hub-action
+                       notify hold save persist now wall)
+  (%make-effects run run-slow power query compositor dispatch hub-action notify hold save
+                 persist now wall))
 
 (define-record-type <session>
   (%make-session fx table)
@@ -211,7 +293,8 @@
        (read-aloud-stopped . ,(eq? #t (field saved "read_aloud_stopped")))
        (profile . #f) (profiles . ()) (applied . ()) (reload-deadline . #f)
        (lid . unknown) (lid-performed . #f) (deferred . ()) (mouse . null)
-       (windows . ()) (handled . ()) (fullscreen . #f)))
+       (windows . ()) (handled . ()) (fullscreen . #f)
+       (vpn . #f) (vpn-busy . #f) (vpn-checking . #f) (vpn-due . 0)))
     (when (ref s 'keep-awake) ((fx-hold fx) 'awake "idle" #t))
     (sync-effects! s)
     (apply-mouse! s)
@@ -529,6 +612,48 @@
 
 ;;; Actions
 
+(define (vpn-toast state title)
+  (match state
+    ("connected" (make-toast "VPN connected" (string-append "Connected to " title) "key"))
+    ("disconnected"
+     (make-toast "VPN disconnected" (string-append "Disconnected from " title) "key"))
+    ("needs-auth" (make-toast "VPN authentication required"
+                              (string-append title ": Authentication required") "lock"))
+    ("error" (make-toast "VPN error" (string-append title ": Unknown error") "error"))
+    (_ #f)))
+
+(define (check-vpn! s)
+  (let ((vpn (setting s 'vpn)))
+    (put! s 'vpn-checking #t)
+    (put! s 'vpn-due (+ (now-of s) vpn-poll-ms))
+    ((fx-run (session-fx s)) (vpn-status-command (assq-ref vpn 'name))
+     (lambda (output)
+       (put! s 'vpn-checking #f)
+       ;; The provider may have changed while its command ran.
+       (when (equal? vpn (setting s 'vpn))
+         (let ((before (ref s 'vpn))
+               (state (vpn-state (assq-ref vpn 'name) (assq-ref vpn 'interface) output)))
+           (put! s 'vpn state)
+           (when (and before (not (equal? before state)))
+             (toast-if! s "vpnChanged" (vpn-toast state (assq-ref vpn 'title))))))))))
+
+(define (set-vpn! s on? reply)
+  (let ((argv (assq-ref (setting s 'vpn) (if on? 'connect 'disconnect))))
+    (put! s 'vpn-busy #t)
+    ((fx-run-slow (session-fx s)) argv
+     (lambda (output)
+       (put! s 'vpn-busy #f)
+       (put! s 'vpn-due 0)
+       (if output
+           (reply "applied" #f)
+           (reply "failed" (string-append (car argv) " failed")))))))
+
+(define (vpn-value s)
+  (let ((state (ref s 'vpn)))
+    (if (and (setting s 'vpn) state (not (ref s 'vpn-busy)))
+        (equal? state "connected")
+        'null)))
+
 (define (bluetooth-adapters s) (items (field (ref s 'bluetooth) "adapters")))
 (define (bluetooth-powered s)
   (and (any (lambda (a) (eq? #t (field a "powered"))) (bluetooth-adapters s)) #t))
@@ -548,6 +673,7 @@
    ((equal? id "dnd") (flag-at (ref s 'notifications) "dnd"))
    ((equal? id "keepAwake") (ref s 'keep-awake))
    ((equal? id "focusMode") (ref s 'focus))
+   ((equal? id "vpn") (vpn-value s))
    ((equal? id "breakReminders")
     (if (ref s 'tasks) (tasks-flag s "pomodoro" "enabled") 'null))
    ((equal? id "clockInReminders")
@@ -618,6 +744,7 @@
                 "Notification server unavailable")))
    ((equal? id "keepAwake") (set-keep-awake! s on? announce?) (reply "applied" #f))
    ((equal? id "focusMode") (set-focus! s on?) (reply "applied" #f))
+   ((equal? id "vpn") (set-vpn! s on? reply))
    ((member id '("breakReminders" "clockInReminders"))
     (if (eq? on? (toggle-value s id))
         (reply "applied" #f)
@@ -656,8 +783,12 @@
 ;;; Settings, time and state
 
 (define (session-settings! s settings)
-  (let ((mouse (setting s 'mouse)))
+  (let ((mouse (setting s 'mouse))
+        (vpn (setting s 'vpn)))
     (put! s 'settings settings)
+    (unless (equal? vpn (setting s 'vpn))
+      (put! s 'vpn #f)
+      (put! s 'vpn-due 0))
     (unless (equal? mouse (setting s 'mouse)) (apply-mouse! s)))
   (hold-lid! s)
   (sync-effects! s)
@@ -677,6 +808,8 @@
     (when (battery-countdown-pending? (ref s 'battery)) (battery! s))
     (let ((deadline (ref s 'reload-deadline)))
       (when (and deadline (>= now deadline)) (reloaded! s)))
+    (when (and (setting s 'vpn) (not (ref s 'vpn-checking)) (>= now (ref s 'vpn-due)))
+      (check-vpn! s))
     (windows! s)))
 
 (define (time-text epoch-ms twelve-hour?)
@@ -879,9 +1012,13 @@
       (newline out)
       (force-output out))
     (define (run! argv done)
+      (run-for! 3000 argv done))
+    (define (run-for! limit argv done)
       (catch #t
         (lambda ()
-          (set! jobs (cons (cons (start-job (car argv) argv #:search-path? #t) done) jobs)))
+          (set! jobs (cons (cons (start-job (car argv) argv #:search-path? #t #:timeout-ms limit)
+                                 done)
+                           jobs)))
         (lambda _ (done #f))))
     (define (poll-jobs!)
       (let ((polling jobs))
@@ -947,6 +1084,7 @@
     (define fx
       (make-effects
        #:run run!
+       #:run-slow (lambda (argv done) (run-for! vpn-change-limit-ms argv done))
        #:power power!
        #:query hypr-json
        #:compositor (lambda (command) (hypr-request command #:timeout-ms 1000))

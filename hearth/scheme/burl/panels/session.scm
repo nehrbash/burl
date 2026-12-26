@@ -1,7 +1,7 @@
 (define-module (burl panels session)
   #:declarative? #f
-  #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module (burl popout-kit)
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
@@ -151,82 +151,48 @@
              (else #f)))
       (else #f))))
 
-;; Siblings paint by `order`, so the overlay outranks the panel's own children and the
-;; card outranks the scrim inside it.
-(define (with-order order nodes)
-  (cons (acons 'order order (alist-delete 'order (car nodes))) (cdr nodes)))
+(define tile-width 68)
 
-(define (confirm-dialog model id)
-  (let ((size (lambda (name) (theme-font-size name))))
-    (with-order 10
-      (layout-column "session-confirm-overlay"
-                     '((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)
-                       (align . "center") (justify . "center"))
-        (layout-fill "session-confirm-scrim" (theme-color 'scrim) #:input? #t #:order 0)
-        (with-order 1
-          (layout-column "session-confirm-card" '((width . 440) (padding . 24) (gap . 12))
-            (layout-fill "session-confirm-card-bg" (theme-color 'surface-raised))
-            (layout-text "session-confirm-title" (format #f "~a now?" (action-label id))
-                         #:size (size 'extra-large))
-            (layout-text "session-confirm-detail"
-                         (action-description model (assoc id session-entries))
-                         #:size (size 'larger) #:color (theme-color 'text-muted)
-                         #:overflow "wrap")
-            (layout-row "session-confirm-buttons" '((gap . 12) (padding . #(8 0 0 0)))
-              (layout-button "session-confirm" "Confirm" #t 'primary
-                             #:text-size (size 'larger) #:layout '((grow . 1)))
-              (layout-button "session-cancel" "Cancel" #t 'surface
-                             #:text-size (size 'larger) #:layout '((grow . 1))))))))))
-
-;; Nothing when the icon font lacks the glyph.
-(define (icon-nodes key name color)
-  (let ((glyph (false-if-exception (icon-text name))))
-    (and glyph
-         (list `((key . ,key) (kind . "text") (order . 1) (text . ,glyph)
-                 (font_family . ,(icon-family #f)) (font_size . 24) (color . ,color)
-                 (layout . ((shrink . 0))))))))
+(define (confirm-row model id)
+  (layout-column "session-confirm-card" '((gap . 8) (align . "center"))
+    (pk-divider "session-confirm-divider")
+    (pk-title "session-confirm-title" (format #f "~a now?" (action-label id)))
+    (pk-caption "session-confirm-detail" (action-description model (assoc id session-entries))
+                #:overflow "wrap")
+    (layout-row "session-confirm-buttons" '((gap . 8) (justify . "center"))
+      (pk-button "session-cancel" "Cancel" #:layout '((width . 130)))
+      (pk-button "session-confirm" "Confirm"
+                 #:style (if (equal? id "poweroff") 'danger 'primary)
+                 #:layout '((width . 130))))))
 
 (define (session-nodes model)
-  (let* ((muted (theme-color 'text-muted))
-         (size (lambda (name) (theme-font-size name)))
-         (confirming (session-confirming model))
+  (let* ((confirming (session-confirming model))
          (idle? (and (not confirming) (not (pending model))))
-         (card
+         (tile
            (lambda (entry)
              (let* ((id (car entry)) (suffix (string-append "-" id))
-                    (destructive? (equal? id "poweroff")))
-               (layout-row (string-append "session-card" suffix)
-                           '((align . "center") (gap . 12) (padding . #(10 16 10 16)))
-                 (layout-fill (string-append "session-card" suffix "-bg")
-                              (theme-color (if (equal? id confirming) 'primary-soft 'surface-raised)))
-                 (icon-nodes (string-append "session-icon" suffix)
-                             (burl-setting (settings model) (list "session" "icons" (list-ref entry 4))
-                                           (list-ref entry 5))
-                             (theme-color (if destructive? 'danger 'primary)))
-                 (layout-column (string-append "session-info" suffix) '((grow . 1) (gap . 2))
-                   (layout-text (string-append "session-name" suffix) (cadr entry)
-                                #:size (size 'large))
-                   (layout-text (string-append "session-desc" suffix)
-                                (action-description model entry) #:color muted))
-                 (layout-button (string-append "session-action" suffix)
-                                (if (caddr entry) "Choose…" "Run")
-                                (and idle? (not (disabled? model id)))
-                                (if destructive? 'danger 'primary-soft)
-                                #:text-size (size 'larger) #:layout '((width . 120))))))))
-    (list->vector
-      (cons
-        `((key . "session-focus") (parent . "session-panel") (kind . "rect")
-          (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t)
-          (autofocus . #t))
-        (layout-column "session-panel" '((width . 560) (padding . 24) (gap . 12))
-          (layout-column "session-heading" '((gap . 4))
-            (layout-text "session-title" "Session" #:size (size 'extra-large))
-            (layout-text "session-status" (session-status model)
-                         #:size (size 'larger) #:color muted))
-          (apply layout-column "session-cards" '((gap . 8) (padding . #(8 0 0 0)))
-                 (map card (session-actions model)))
-          (layout-text "session-footer" "Esc closes" #:size (size 'small) #:color muted)
-          (and confirming (confirm-dialog model confirming)))))))
+                    (chosen? (equal? id confirming)))
+               (layout-column (string-append "session-tile" suffix)
+                              `((width . ,tile-width) (align . "center") (gap . 6))
+                 (pk-icon-button (string-append "session-action" suffix)
+                                 (burl-setting (settings model) (list "session" "icons" (list-ref entry 4))
+                                               (list-ref entry 5))
+                                 #:enabled? (and idle? (not (disabled? model id)))
+                                 #:checked? chosen? #:tonal? #t #:size 56 #:icon-size 26
+                                 #:color (if (equal? id "poweroff") 'danger 'primary))
+                 (pk-caption (string-append "session-name" suffix) (cadr entry)
+                             #:color (theme-color (if chosen? 'primary 'text)))))))
+         (entries (session-actions model)))
+    (pk-popout "session" (+ 48 (* (length entries) (+ tile-width 8)))
+      (list
+       (pk-title "session-title" "Session" #:style '((self . "center")))
+       (apply layout-row "session-tiles" '((gap . 8) (justify . "center") (align . "start"))
+              (map tile entries))
+       (and (not confirming)
+            (pk-caption "session-status" (session-status model) #:overflow "wrap"
+                        #:style '((self . "center"))))
+       (and confirming (confirm-row model confirming)))
+      #:gap 14)))
 
 ;;; Panel hooks for (hearth panel-host)
 

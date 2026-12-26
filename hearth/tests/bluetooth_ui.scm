@@ -90,7 +90,7 @@
     (change (assq-ref available 'state) 'devices
       (list->vector (map (lambda (n) (change device 'path (format #f "/org/bluez/hci0/dev_~a" n))) (iota 7))))))
 (feed many)
-(check (string-contains (scm->json-string (nodes)) "Devices (7)") "Device count missing")
+(check (string-contains (scm->json-string (nodes)) "7 devices available") "Device count missing")
 (check (every (lambda (n) (string-contains (scm->json-string (nodes)) (format #f "\"device-~a-1\"" n))) (iota 7))
        "Every device must be reachable in the scrolling list")
 (check (not (string-contains (scm->json-string (nodes)) "\"previous\"")) "Pager buttons must be gone")

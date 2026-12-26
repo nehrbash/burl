@@ -2,7 +2,10 @@
   #:use-module (burl brightness)
   #:use-module (burl frame)
   #:use-module (burl icons)
+  #:use-module (burl scheme-watch)
+  #:use-module (burl tokens)
   #:use-module (burl volume-osd)
+  #:use-module (hearth theme)
   #:use-module (hearth hub-client)
   #:use-module (hearth ui)
   #:use-module (json)
@@ -10,12 +13,14 @@
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
+  #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (srgb linear-fill glyph rounded-commands circle-commands path-node label-nodes
             read-shell-settings setting
             make-osd osd-observe-audio! osd-observe-brightness! osd-input! osd-result!
-            osd-tick! osd-visible? osd-nodes run-osd osd-main))
+            osd-tick! osd-visible? osd-nodes osd-reveal! osd-settings! osd-command!
+            osd-reveal-path osd-reveal-send! run-osd osd-main))
 
 ;; The volume, microphone and brightness sliders on one output's right edge.
 
@@ -113,9 +118,9 @@
 
 (define-record-type <osd>
   (%make-osd settings monitor audio levels changed overrides deadline hovered drag
-             desired in-flight scrolled)
+             desired in-flight scrolled revealed)
   osd?
-  (settings settings)
+  (settings settings set-settings!)
   (monitor osd-monitor)
   (audio audio set-audio!)
   ;; KIND -> (LEVEL . MUTED?), KIND one of sink, source, brightness
@@ -132,10 +137,54 @@
   (desired desired set-desired!)
   ;; SERVICE -> (REQUEST-ID . SENT-AT)
   (in-flight in-flight set-in-flight!)
-  (scrolled scrolled set-scrolled!))
+  (scrolled scrolled set-scrolled!)
+  ;; The pointer is at the screen edge beside the card.
+  (revealed revealed set-revealed!))
 
 (define* (make-osd #:key (settings '()) monitor)
-  (%make-osd settings monitor #f '() '() '() 0 #f #f '() '() 0.0))
+  (%make-osd settings monitor #f '() '() '() 0 #f #f '() '() 0.0 #f))
+
+(define (osd-settings! o next) (set-settings! o next))
+
+;; The pointer needs a moment to get from the edge onto the card.
+(define release-grace-ms 500)
+
+(define (osd-reveal! o on? now)
+  (set-revealed! o on?)
+  (unless on?
+    (set-deadline! o (max (deadline o) (+ now release-grace-ms)))))
+
+;; A line on the control socket: "reveal" or "release".
+(define (osd-command! o line now)
+  (match (string-trim-both line)
+    ("reveal" (osd-reveal! o #t now))
+    ("release" (osd-reveal! o #f now))
+    (_ #f)))
+
+;; The datagram socket the OSD of MONITOR takes `osd-command!` lines on.
+(define (osd-reveal-path monitor)
+  (string-append (or (getenv "XDG_RUNTIME_DIR") "/tmp") "/hearth/osd-" (or monitor "focused") ".sock"))
+
+;; For the surface that owns the screen edges. #f when no OSD is listening.
+(define (osd-reveal-send! monitor on?)
+  (let ((port (socket AF_UNIX SOCK_DGRAM 0)))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (false-if-exception
+         (begin (sendto port (string->utf8 (if on? "reveal" "release"))
+                        AF_UNIX (osd-reveal-path monitor) MSG_DONTWAIT)
+                #t)))
+      (lambda () (close-port port)))))
+
+(define (listen-reveal monitor)
+  (false-if-exception
+   (let ((path (osd-reveal-path monitor))
+         (port (socket AF_UNIX SOCK_DGRAM 0)))
+     (false-if-exception (mkdir (dirname path) #o700))
+     (false-if-exception (delete-file path))
+     (bind port AF_UNIX path)
+     port)))
 
 (define (put alist key value) (acons key value (alist-delete key alist)))
 
@@ -169,7 +218,7 @@
 
 (define (osd-visible? o now)
   (and (enabled? o)
-       (or (and (hovered o) #t) (and (drag o) #t) (< now (deadline o)))))
+       (or (revealed o) (and (hovered o) #t) (and (drag o) #t) (< now (deadline o)))))
 
 (define (shown-level o kind now)
   (let ((observed (assq-ref (levels o) kind))
@@ -289,13 +338,13 @@
 
 ;;; Scene
 
-(define panel-fill (srgb 27 30 38))
-(define track-fill (srgb 50 41 38))
-(define track-edge (srgb 47 33 23 0.45))
-(define accent (srgb 199 174 123))
-(define knob (srgb 227 226 231))
-(define knob-ink (srgb 47 48 52))
 (define clear (vector 0.0 0.0 0.0 0.0))
+;; Bark does not follow the scheme.
+(define (track-edge) (linear-fill (srgb 47 33 23 0.45)))
+
+(define* (pill key x y w h color radius #:key (extra '()))
+  `((key . ,key) (kind . "rect") (bounds . ,(vector x y w h)) (color . ,color)
+    (radius . ,radius) ,@extra))
 
 (define (percent value) (inexact->exact (round (* 100 value))))
 
@@ -307,24 +356,25 @@
 
 ;; A sun whose core grows with the level, for when the font lacks the glyph.
 (define (sun-nodes key parent level)
-  (let ((core (+ 6 (* 6 level))))
-    (cons (path-node (string-append key "-sun") (vector (- 15 (/ core 2)) (- 15 (/ core 2)) core core)
-                     (circle-commands core) knob-ink #:extra `((parent . ,parent) (order . 2)))
+  (let ((core (+ 6 (* 6 level)))
+        (ink (theme-color 'surface))
+        (extra `((parent . ,parent) (order . 2))))
+    (cons (pill (string-append key "-sun") (- 15 (/ core 2)) (- 15 (/ core 2)) core core
+                ink (/ core 2) #:extra extra)
           (map (lambda (i)
-                 (let* ((angle (* i (/ (* 2 (acos -1)) 8)))
-                        (at (lambda (r) (list (+ 15 (* r (cos angle))) (+ 15 (* r (sin angle)))))))
-                   (path-node (format #f "~a-ray-~a" key i) (vector 0 0 handle handle)
-                              (vector (apply vector "M" (at 8)) (apply vector "L" (at 10)))
-                              knob-ink #:stroke 1.5 #:extra `((parent . ,parent) (order . 2)))))
+                 (let ((angle (* i (/ (* 2 (acos -1)) 8))))
+                   (pill (format #f "~a-ray-~a" key i)
+                         (+ 14 (* 9 (cos angle))) (+ 14 (* 9 (sin angle))) 2 2
+                         ink 1 #:extra extra)))
                (iota 8)))))
 
 (define (face-nodes o kind level moving? parent)
   (let* ((key (format #f "osd-face-~a" kind))
          (text (and (not moving?) (glyph (icon-name o kind level)))))
     (cond (moving?
-           (label-nodes key (number->string (percent (car level))) 0 0 handle handle 12 knob-ink
-                        #:parent parent #:order 2))
-          (text (label-nodes key text 0 0 handle handle 18 knob-ink
+           (label-nodes key (number->string (percent (car level))) 0 0 handle handle 12
+                        (theme-color 'surface) #:parent parent #:order 2))
+          (text (label-nodes key text 0 0 handle handle 18 (theme-color 'surface)
                              #:family (icon-family #f) #:parent parent #:order 2))
           ((eq? kind 'brightness) (sun-nodes key parent (car level)))
           (else '()))))
@@ -347,24 +397,21 @@
      (list `((key . ,(name "slider")) (kind . "group") (parent . "osd") (order . 2)
              (bounds . ,(vector x y handle slider-height))
              (layout . ,(placed x y handle slider-height)))
-           (path-node (name "track") (vector 0 0 handle slider-height)
-                      (rounded-commands 0 0 handle slider-height (/ handle 2)) track-fill
-                      #:extra `((parent . ,(name "slider"))))
-           (path-node (name "edge") (vector 0 0 handle slider-height)
-                      (rounded-commands 0.5 0.5 (- handle 1) (- slider-height 1) (/ handle 2))
-                      track-edge #:stroke 1 #:extra `((parent . ,(name "slider")) (order . 1)))
-           (path-node (name "cap") (vector 0 travel handle handle) (circle-commands handle) accent
-                      #:extra `((parent . ,(name "slider")) (order . 2)))
+           (pill (name "track") 0 0 handle slider-height (theme-color 'surface-raised) (/ handle 2)
+                 #:extra `((parent . ,(name "slider"))
+                           (border . ((width . 1) (color . ,(track-edge))))))
+           (pill (name "cap") 0 travel handle handle (theme-color 'primary) (/ handle 2)
+                 #:extra `((parent . ,(name "slider")) (order . 2)))
            ;; A scrolling group is the renderer's only clip; the fill slides inside it.
            `((key . ,(name "clip")) (kind . "group") (parent . ,(name "slider")) (order . 2)
              (bounds . ,(vector 0 (/ handle 2) handle travel))
              (layout . ,(cons '(overflow . "scroll") (placed 0 (/ handle 2) handle travel))))
            `((key . ,(name "fill")) (kind . "rect") (parent . ,(name "clip"))
-             (bounds . ,(vector 0 0 handle travel)) (color . ,(linear-fill accent)) ,@moves)
+             (bounds . ,(vector 0 0 handle travel)) (color . ,(theme-color 'primary)) ,@moves)
            `((key . ,(name "knob")) (kind . "group") (parent . ,(name "slider")) (order . 3)
              (bounds . ,(vector 0 0 handle handle)) ,@moves)
-           (path-node (name "disc") (vector 0 0 handle handle) (circle-commands handle) knob
-                      #:extra `((parent . ,(name "knob")))))
+           (pill (name "disc") 0 0 handle handle (theme-color 'text) (/ handle 2)
+                 #:extra `((parent . ,(name "knob")))))
      (face-nodes o kind level moving? (name "knob"))
      (list `((key . ,(format #f "osd-hit-~a" kind)) (kind . "rect") (parent . ,(name "slider"))
              (order . 5) (bounds . ,(vector 0 0 handle slider-height)) (color . ,clear)
@@ -381,9 +428,8 @@
                  (layout . ((position . "absolute")))
                  (offset . ,(vector (if open? 0 (+ card-width edge-margin)) 0))
                  (transitions . ((offset . ,slide-ms))))
-               (path-node "osd-panel" (vector 0 0 card-width card-h)
-                          (rounded-commands 0 0 card-width card-h 26) panel-fill
-                          #:extra '((parent . "osd")))
+               (pill "osd-panel" 0 0 card-width card-h (theme-color 'surface) 26
+                     #:extra '((parent . "osd")))
                `((key . "osd-back") (kind . "rect") (parent . "osd") (order . 1)
                  (bounds . ,(vector 0 0 card-width card-h)) (color . ,clear) (input . #t)))
          (map (lambda (node) (acons 'parent "osd" node))
@@ -398,12 +444,24 @@
 (define (now-ms) (quotient (* 1000 (get-internal-real-time)) internal-time-units-per-second))
 
 ;; MONITOR names the output the overlay renderer was started on. DRAIN, when
-;; given, is a port whose input is discarded.
+;; given, is a port taking `osd-command!` lines.
 (define* (run-osd renderer overlay-control #:key monitor drain)
   (let ((o (make-osd #:settings (read-shell-settings) #:monitor monitor))
         (hub (make-hub-client #:label (string-append "osd-" (or monitor "focused"))))
+        (watch (make-scheme-watch))
+        (control (listen-reveal monitor))
+        (settings-read-at 0)
         (connection #f) (width 1920) (height 1080)
         (mapped? #f) (open? #f) (unmap-at #f) (retry-at 0))
+    (define (read-control! now)
+      (when (and control (pair? (car (select (list control) '() '() 0))))
+        (let* ((buffer (make-bytevector 64))
+               (count (false-if-exception (car (recvfrom! control buffer)))))
+          (when (and count (> count 0))
+            (let ((line (make-bytevector count)))
+              (bytevector-copy! buffer 0 line 0 count)
+              (osd-command! o (or (false-if-exception (utf8->string line)) "") now)
+              (read-control! now))))))
     (define (send service body) (hub-client-action! hub service body))
     (define (handle-hub! event now)
       (let ((type (field event "type")) (service (field event "service")))
@@ -462,17 +520,25 @@
     (hub-client-subscribe! hub "burl-brightness")
     (let loop ()
       (let ((now (now-ms)))
+        (scheme-watch-poll! watch now)
+        (when (>= (- now settings-read-at) 1000)
+          (set! settings-read-at now)
+          (osd-settings! o (read-shell-settings)))
+        (read-control! now)
         (for-each (lambda (event) (handle-hub! event now)) (hub-client-poll! hub))
         (osd-tick! o send now)
         (pump-ui! now))
       (let* ((ports (filter-map identity
-                                (list drain (hub-client-read-port hub)
+                                (list drain control (hub-client-read-port hub)
                                       (and connection (ui-port connection)))))
              (ready (car (select ports
                                  (filter-map identity (list (hub-client-write-port hub)))
                                  '() 0 (if (or mapped? unmap-at) 50000 200000)))))
-        (when (and drain (memq drain ready) (eof-object? (read-line drain)))
-          (set! drain #f)))
+        (when (and drain (memq drain ready))
+          (let ((line (read-line drain)))
+            (if (eof-object? line)
+                (set! drain #f)
+                (osd-command! o line (now-ms))))))
       (loop))))
 
 (define (osd-main args)
@@ -481,6 +547,7 @@
   (sigaction SIGINT (lambda (_) (throw 'quit 0)))
   (match args
     ((renderer control . rest)
+     (install-tokens!)
      (run-osd renderer control
               #:monitor (and (pair? rest) (car rest))
               #:drain (and (not (isatty? (current-input-port))) (current-input-port))))

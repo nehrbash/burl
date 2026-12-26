@@ -680,6 +680,7 @@
                                exits)
                   (when (escape-exit? stop? exits) (set! up? #f))))
               (when (and (pair? views) ((hook 'panel-tick!) model now)) (set! dirty? #t))
+              (when ((lazy '(hearth theme) 'theme-poll!) now) (set! dirty? #t))
               (push!)
               (step-focus!))
             (unless stop?

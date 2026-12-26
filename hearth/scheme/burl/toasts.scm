@@ -1,7 +1,9 @@
 (define-module (burl toasts)
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
+  #:use-module (burl list-motion)
   #:use-module (burl panel-kit)
+  #:use-module (burl scheme-watch)
   #:use-module (burl tokens)
   #:use-module (hearth hub-client)
   #:use-module (hearth theme)
@@ -13,7 +15,7 @@
   #:export (make-toast keyboard-toasts device-toast dnd-toast game-mode-toast focus-toast
             keep-awake-toast charger-toast battery-toast countdown-toast
             make-toast-queue toast-queue-ingest! toast-queue-tick! toast-queue-dismiss!
-            toast-queue-visible toast-queue-ids toast-nodes rounded-path hit-rect run-toasts))
+            toast-queue-visible toast-queue-ids toast-nodes hit-rect run-toasts))
 
 ;; System toasts: what each event says, the on-screen queue, its woodland cards
 ;; and the layer controller that draws them.  `(burl session-worker)` produces
@@ -213,14 +215,6 @@
 (define margin 12)
 (define slide (vector (+ card-width margin) 0))
 
-(define (rounded-path width height radius)
-  (let ((r (min radius (/ width 2) (/ height 2))))
-    (vector (vector "M" r 0)
-            (vector "L" (- width r) 0) (vector "Q" width 0 width r)
-            (vector "L" width (- height r)) (vector "Q" width height (- width r) height)
-            (vector "L" r height) (vector "Q" 0 height 0 (- height r))
-            (vector "L" 0 r) (vector "Q" 0 0 r 0) #("Z"))))
-
 (define (glyph name) (or (false-if-exception (icon-text name)) ""))
 
 (define (plain text) (regexp-substitute/global #f "<[^>]*>" text 'pre 'post))
@@ -232,10 +226,9 @@
         ((equal? type "error") '(danger danger on-danger danger on-danger))
         (else '(surface text-muted surface-raised text-muted text))))
 
-(define (path-node key parent x y w h radius color . extra)
-  `((key . ,key) (parent . ,parent) (kind . "path") (bounds . ,(vector x y w h)) (color . ,color)
-    (path . ((commands . ,(rounded-path w h radius)) (fill . #t)))
-    ,@extra))
+(define (box key parent x y w h radius color . extra)
+  `((key . ,key) (parent . ,parent) (kind . "rect") (bounds . ,(vector x y w h))
+    (radius . ,radius) (color . ,color) ,@extra))
 
 ;; Path nodes cannot take input, so a clear rectangle above one does.
 (define (hit-rect key parent x y w h . extra)
@@ -246,41 +239,47 @@
   `((key . ,key) (parent . ,parent) (kind . "text") (order . 3) (bounds . ,(vector x y w h))
     (text . ,text) (font_size . ,size) (color . ,color) (overflow . "ellipsis") ,@extra))
 
-(define (card-nodes toast phase x y)
+(define (card-nodes toast phase x y lift)
   (match (palette (field toast "type"))
     ((background border disc disc-ink ink)
      (let* ((key (string-append "toast-" (field toast "id")))
             (part (lambda (suffix) (string-append key suffix)))
-            (away `((offset . ,slide))))
-       (list
+            (rest (vector 0 lift))
+            (away `((offset . ,(vector (vector-ref slide 0) lift)))))
+       (cons
         `((key . ,key) (kind . "group") (bounds . ,(vector x y card-width card-height))
           ;; A group moves its children only when it is laid out.
           (layout . ((width . ,card-width) (height . ,card-height)))
+          (offset . ,rest)
           (state . ,(case phase ((entering) "enter") ((closing) "exit") (else "")))
           (states . ((enter . ,away) (exit . ,away)))
           (transition_ms . ,exit-ms))
-        (path-node (part "-border") key 0 0 card-width card-height 17 (theme-color border)
-                   '(order . 0))
-        (path-node (part "-face") key 1 1 (- card-width 2) (- card-height 2) 16
-                   (theme-color background) '(order . 1))
-        (hit-rect (part "-hit") key 0 0 card-width card-height '(order . 4))
-        (path-node (part "-disc") key 12 12 44 44 16 (theme-color disc) '(order . 2))
-        (label (part "-icon") key (glyph (field toast "icon")) 23 19 26 30 22
-               (theme-color disc-ink) `(font_family . ,(icon-family #f)))
-        (label (part "-title") key (field toast "title") 68 13 (- card-width 84) 22 15
-               (theme-color ink))
-        (label (part "-message") key (plain (field toast "message")) 68 36 (- card-width 84) 20 13
-               (theme-color ink)))))))
+        (faded
+         (list
+          (box (part "-face") key 0 0 card-width card-height 17 (theme-color background)
+               '(order . 1) `(border . ((width . 1) (color . ,(theme-color border)))))
+          (hit-rect (part "-hit") key 0 0 card-width card-height '(order . 4))
+          (box (part "-disc") key 12 12 44 44 16 (theme-color disc) '(order . 2))
+          (label (part "-icon") key (glyph (field toast "icon")) 23 19 26 30 22
+                 (theme-color disc-ink) `(font_family . ,(icon-family #f)))
+          (label (part "-title") key (field toast "title") 68 13 (- card-width 84) 22 15
+                 (theme-color ink))
+          (label (part "-message") key (plain (field toast "message")) 68 36 (- card-width 84) 20 13
+                 (theme-color ink)))
+         (memq phase '(entering closing))
+         exit-ms))))))
 
 ;; VISIBLE is what `toast-queue-visible` returned; newest sits at the bottom.
+;; Cards keep one origin and stack by offset, so the list closes up smoothly.
 (define (toast-nodes visible width height)
-  (let ((x (max 0 (- width card-width margin))))
+  (let ((x (max 0 (- width card-width margin)))
+        (y (- height margin card-height)))
     (list->vector
-     (let loop ((rest visible) (bottom (- height margin)))
-       (if (or (null? rest) (< (- bottom card-height) 0))
+     (let loop ((rest visible) (lift 0))
+       (if (or (null? rest) (< (+ y lift) 0))
            '()
-           (append (card-nodes (caar rest) (cdar rest) x (- bottom card-height))
-                   (loop (cdr rest) (- bottom card-height card-gap))))))))
+           (append (card-nodes (caar rest) (cdar rest) x y lift)
+                   (loop (cdr rest) (- lift card-height card-gap))))))))
 
 (define (toast-key-id key)
   (and (string-prefix? "toast-" key) (string-suffix? "-hit" key)
@@ -307,6 +306,7 @@
 (define* (run-toasts socket monitor #:key (width (+ card-width (* 2 margin))))
   (let ((hub (make-hub-client #:label (string-append "toasts-" monitor)))
         (queue (make-toast-queue))
+        (watch (make-scheme-watch))
         (session #f) (connection #f) (dirty? #t) (pinged-at 0) (retry-at 0)
         (size (cons width 1080)) (sized-at #f))
     (define (now) (panel-monotonic-ms))
@@ -331,6 +331,7 @@
     (hub-client-subscribe! hub "burl-session")
     (let loop ()
       (for-each handle-event! (hub-client-poll! hub))
+      (when (scheme-watch-poll! watch (now)) (set! dirty? #t))
       (when (or (not sized-at) (>= (- (now) sized-at) 5000))
         (let ((next (layer-size monitor width)))
           (unless (equal? next size) (set! size next) (set! dirty? #t)))

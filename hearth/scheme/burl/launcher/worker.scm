@@ -16,6 +16,7 @@
   #:use-module (burl launcher sources spotify)
   #:use-module (burl launcher sources wallpapers)
   #:use-module (burl launcher sources web)
+  #:use-module ((burl settings store) #:select (clear-video-wallpaper!))
   #:use-module (json)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 binary-ports)
@@ -92,8 +93,9 @@
 (define (emit! worker message)
   ((worker-emit worker) message))
 
-(define (result-reply id status close? set-text error)
+(define* (result-reply id status close? set-text error #:optional (focus '()))
   `(("type" . "result") ("request_id" . ,id) ("status" . ,status) ("close" . ,close?)
+    ("focus" . ,(list->vector focus))
     ("set_text" . ,(or set-text 'null)) ("error" . ,(or error 'null))))
 
 (define* (make-worker host emit #:key images?)
@@ -255,6 +257,16 @@
                      name)
        (string-append "hl.dsp.focus({ workspace = \"name:" name "\" })")))
 
+(define (window-address? address)
+  (and (< 2 (string-length address) 24)
+       (string-prefix? "0x" address)
+       (string-every char-set:hex-digit address 2)))
+
+;; The panel focuses, since it holds the keyboard until it leaves: (focus LUA LEGACY).
+(define (focus-window window)
+  (list 'focus (string-append "hl.dsp.focus({ window = \"" window "\" })")
+        (string-append "focuswindow " window)))
+
 ;; What ACTION on an item does: (EFFECT . CLOSE?), with EFFECT a list headed by
 ;; its verb.  Pure; EXISTS? tells whether a path is there.
 (define* (activation-plan target label action #:key emacs? (exists? file-exists?))
@@ -349,10 +361,12 @@
    ((equal? kind "workspace")
     (let ((dispatch (workspace-dispatch (of "name"))))
       (if (and primary? dispatch)
-          (plan (list 'run (list "hyprctl" "dispatch" dispatch)))
+          (plan (list 'focus dispatch (string-append "workspace name:" (of "name"))))
           (unsupported))))
    ((equal? kind "client")
-    (cond (primary? (window "focus_window"))
+    (cond (primary? (if (window-address? (of "address"))
+                        (plan (focus-window (string-append "address:" (of "address"))))
+                        (reject "This window is gone")))
           ((equal? action "close-window") (window "close_window"))
           (else (unsupported))))
    ((equal? kind "webBookmark") (if primary? (open-url (of "url")) (unsupported)))
@@ -417,18 +431,18 @@
 (define (set-wallpaper worker path done)
   (run-argv worker (list "hearth-wallpaper" "--config" (host-config-root (worker-host worker))
                          "set" path)
-            done))
+            (lambda (status error)
+              ;; A selected video would stay on top of the still.
+              (when (equal? status "applied") (clear-video-wallpaper!))
+              (done status error))))
 
 (define (show-tab worker position done)
-  (run-argv
-   worker (list "hyprctl" "dispatch" (string-append "hl.dsp.focus({ window = \"" zen "\" })"))
-   (lambda (status error)
-     ;; Ctrl+1..9 are the browser's own tab keys.
-     (if (and (equal? status "applied") (exact-integer? position) (<= 1 position 9))
-         (run-argv worker (list "hyprctl" "dispatch" "sendshortcut"
-                                (string-append "CTRL," (number->string position) "," zen))
-                   done)
-         (done status error)))))
+  ;; Ctrl+1..9 are the browser's own tab keys.
+  (if (and (exact-integer? position) (<= 1 position 9))
+      (run-argv worker (list "hyprctl" "dispatch" "sendshortcut"
+                             (string-append "CTRL," (number->string position) "," zen))
+                done)
+      (done "applied" #f)))
 
 (define (perform worker effect done)
   (case (car effect)
@@ -439,7 +453,7 @@
     ((wallpaper) (set-wallpaper worker (cadr effect) done))
     ((tab) (show-tab worker (cadr effect) done))
     ((spotify) (spotify-play! (worker-spotify worker) (cadr effect) done))
-    ((nothing set-text) (done "applied" #f))
+    ((nothing set-text focus) (done "applied" #f))
     ((reject) (done "rejected" (cadr effect)))
     (else (done "rejected" "Unknown action"))))
 
@@ -448,10 +462,10 @@
                      (lambda (source result) (publish! worker source result))))
 
 (define (activate! worker request id action)
-  (define (finish close? set-text)
+  (define* (finish close? set-text #:optional (focus '()))
     (lambda (status error)
       (emit! worker (result-reply request status (and close? (equal? status "applied"))
-                                  set-text error))))
+                                  set-text error focus))))
   (if (equal? action "wipe")
       (utility-request worker '(("action" . "clipboard-wipe"))
                        (lambda (status error)
@@ -463,7 +477,11 @@
             (let* ((plan (activation-plan (item-target item) (field (item-node item) "label")
                                           action #:emacs? (host-emacs? (worker-host worker))))
                    (effect (car plan))
-                   (done (finish (cdr plan) (and (eq? (car effect) 'set-text) (cadr effect)))))
+                   (done (finish (cdr plan) (and (eq? (car effect) 'set-text) (cadr effect))
+                                 (case (car effect)
+                                   ((focus) (cdr effect))
+                                   ((tab) (cdr (focus-window zen)))
+                                   (else '())))))
               (perform worker effect
                        (lambda (status error)
                          (done status error)

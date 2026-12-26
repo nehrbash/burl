@@ -153,7 +153,7 @@
   (check (not (node-of model "copy-a")) "actions only under the pointer")
   (capture-ui-input! model '((event . "hover_enter") (key . "shot-a")) send)
   (check (and (node-of model "copy-a") (node-of model "save-a")) "hover strip")
-  (check (node-of model "shot-a-ring-top") "ring under the pointer")
+  (check (node-of model "shot-a-ring") "ring under the pointer")
   (capture-ui-input! model '((event . "hover_leave") (key . "shot-a")) send)
   (check (not (node-of model "copy-a")) "the strip goes with the pointer")
   (capture-ui-input! model '((event . "hover_enter") (key . "shot-a")) send)

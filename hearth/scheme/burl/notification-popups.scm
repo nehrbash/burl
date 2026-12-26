@@ -1,9 +1,14 @@
 (define-module (burl notification-popups)
+  #:use-module (burl list-motion)
+  #:use-module (burl notification-markup)
   #:use-module (burl osd)
   #:use-module (burl panel-kit)
   #:use-module (burl panels notifications)
+  #:use-module (burl scheme-watch)
+  #:use-module (burl tokens)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
+  #:use-module (hearth theme)
   #:use-module (stage-control)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
@@ -19,6 +24,7 @@
 (define margin 16)
 (define shown-limit 5)
 (define slide-ms 270)
+(define card-gap 12)
 
 (define (field value key) (and (list? value) (ui-field value key)))
 
@@ -40,7 +46,7 @@
   (until entry-until set-until!))
 
 (define-record-type <popups>
-  (%make-popups settings commander art snapshot entries hidden gesture table copied minute)
+  (%make-popups settings commander art snapshot entries hidden gesture table copied minute stack)
   popups?
   (settings settings)
   (commander commander)
@@ -54,10 +60,11 @@
   (table table set-table!)
   ;; (ENTRY-KEY . UNTIL) or #f
   (copied copied set-copied!)
-  (minute minute set-minute!))
+  (minute minute set-minute!)
+  (stack stack))
 
 (define* (make-popups #:key (settings (read-shell-settings)))
-  (%make-popups settings (make-commander) (make-art) #f '() '() #f '() #f 0))
+  (%make-popups settings (make-commander) (make-art) #f '() '() #f '() #f 0 (make-lift-stack)))
 
 (define (notif settings default name)
   (setting settings default "notifs" name))
@@ -146,12 +153,14 @@
 
 ;; Entering toasts have been drawn off screen once; let them slide in.
 (define (popups-shown! p)
-  (fold (lambda (e changed?)
-          (if (eq? 'entering (popup-entry-phase e))
-              (begin (set-phase! e 'shown) (set-offset! e 0) #t)
-              changed?))
-        #f
-        (popup-entries p)))
+  (let ((entered? (fold (lambda (e changed?)
+                          (if (eq? 'entering (popup-entry-phase e))
+                              (begin (set-phase! e 'shown) (set-offset! e 0) #t)
+                              changed?))
+                        #f
+                        (popup-entries p)))
+        (settled? (stack-settle! (stack p))))
+    (or entered? settled?)))
 
 (define (dragging? p e) (and (gesture p) (eq? (car (gesture p)) e)))
 
@@ -181,6 +190,7 @@
         (set-minute! p minute-now)
         (set! changed? #t)))
     (reap-copies!)
+    (reap-links!)
     (when (art-poll! (art p)) (set! changed? #t))
     changed?))
 
@@ -189,29 +199,37 @@
   (let* ((entries (popup-entries p))
          (shown (take entries (min shown-limit (length entries))))
          (extra (- (length entries) (length shown)))
+         (lifts (stack-lifts! (stack p) (map entry-key shown)
+                              (map (lambda (e)
+                                     (note-height (popup-entry-record e) (popup-entry-expanded? e)
+                                                  (length (entry-ids e))))
+                                   shown)
+                              card-gap))
          (cards
-          (map (lambda (e index)
+          (map (lambda (e lift)
                  (let ((card (note-card
                               (entry-key e) (popup-entry-record e) (art p)
                               #:expanded? (popup-entry-expanded? e)
                               #:count (length (entry-ids e))
                               #:offset (entry-offset e)
+                              #:lift lift
+                              #:away? (not (eq? 'shown (popup-entry-phase e)))
                               #:ease (if (dragging? p e) 0 slide-ms)
                               #:copied? (and (copied p) (equal? (entry-key e) (car (copied p))))
                               #:now (panel-wall-ms))))
                    (cons (car card)
                          (map (match-lambda ((key . verb) (cons* key (entry-key e) verb)))
                               (cdr card)))))
-               shown (iota (length shown)))))
+               shown lifts)))
     (set-table! p (append-map cdr cards))
     (list->vector
      (if (null? entries)
          '()
-         (let ((nodes (apply layout-column "popups" `((width . ,card-width) (gap . 12))
+         (let ((nodes (apply layout-column "popups" `((width . ,card-width) (gap . ,card-gap))
                              (append (map car cards)
                                      (list (and (positive? extra)
                                                 (layout-text "popups-extra" (format #f "+~a more" extra)
-                                                             #:color (srgb 200 195 185))))))))
+                                                             #:color (theme-color 'text-muted))))))))
            (cons (acons 'bounds (vector (max 0 (- width card-width margin)) margin card-width 0)
                         (car nodes))
                  (cdr nodes)))))))
@@ -239,6 +257,7 @@
                (active-ids p e))
      (close! p e now 1))
     (('invoke action) (invoke! p e action))
+    (('link url) (open-link! url))
     (('copy)
      (when (copy-text! (field (popup-entry-record e) "body"))
        (set-copied! p (cons (entry-key e) (+ now 3000)))))
@@ -306,6 +325,7 @@
 (define (run-notification-popups renderer server overlay-control)
   (let ((p (make-popups)) (model (make-notifications-ui)) (server-port #f) (read-message #f)
         (connection #f) (width 1920) (shown? #f) (dirty? #f))
+    (define watch (make-scheme-watch))
     (define (data) '((sensitive . #t) (input_region . "nodes") (keyboard . "none")))
     (define (send request) (ui-write-json! server-port request))
     (let loop ()
@@ -331,6 +351,7 @@
           (popups-observe! p #f (panel-monotonic-ms))
           (set! dirty? #t)))
       (when (popups-tick! p (panel-monotonic-ms)) (set! dirty? #t))
+      (when (scheme-watch-poll! watch (panel-monotonic-ms)) (set! dirty? #t))
       (catch #t
         (lambda ()
           (unless connection
@@ -376,7 +397,9 @@
   (sigaction SIGTERM (lambda (_) (throw 'quit 0)))
   (sigaction SIGINT (lambda (_) (throw 'quit 0)))
   (match (cdr (command-line))
-    ((renderer server overlay-control) (run-notification-popups renderer server overlay-control))
+    ((renderer server overlay-control)
+     (install-tokens!)
+     (run-notification-popups renderer server overlay-control))
     (_ (display "Usage: guile -L scheme scheme/burl/notification-popups.scm RENDERER SERVER-CONTROL OVERLAY-CONTROL\n"
                 (current-error-port))
        (exit 2))))

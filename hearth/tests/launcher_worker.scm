@@ -150,11 +150,37 @@
        "Workspace name reached Lua")
 (check (eq? 'reject (car (car (plan '(("kind" . "steam") ("appid" . "1;x")) "primary"))))
        "Steam id")
+(check (equal? '((focus "hl.dsp.focus({ window = \"address:0x1f\" })" "focuswindow address:0x1f") . #t)
+               (plan '(("kind" . "client") ("address" . "0x1f")) "primary"))
+       "Window focus is left to the panel")
+(check (eq? 'reject (car (car (plan '(("kind" . "client") ("address" . "0x1\" })")) "primary"))))
+       "Window address reached Lua")
 (check (equal? '(detach ("wl-copy" "--" "-n"))
                (car (plan '(("kind" . "file") ("path" . "-n")) "copy-path")))
        "Copy")
 
 ;;; Lines stay bounded
+;;; Setting a still clears a selected video, but only once the still is up
+(define shell-json (string-append root "/burl/shell.json"))
+(define (select-video!)
+  (call-with-output-file shell-json
+    (lambda (port)
+      (display "{\"background\":{\"video\":{\"path\":\"/v.mp4\",\"previousStill\":\"/s.png\"}}}"
+               port))))
+(define (video-after status)
+  (select-video!)
+  ((@@ (burl launcher worker) set-wallpaper)
+   (make-worker (make-host #:run (lambda (argv on-exit . _) (on-exit status "")))
+                (const #t))
+   "/a.png" (const #t))
+  (assoc-ref (assoc-ref (assoc-ref (call-with-input-file shell-json json->scm) "background")
+                        "video")
+             "path"))
+(mkdir (string-append root "/burl"))
+(setenv "XDG_CONFIG_HOME" root)
+(check (equal? "" (video-after 0)) "The video stayed over the new still")
+(check (equal? "/v.mp4" (video-after 1)) "A failed set dropped the video")
+
 (let* ((many (map (lambda (i) (make-node (number->string i) "roam" (make-string 500 #\x)))
                   (iota 2000)))
        (message (bounded-nodes-message "roam" 1 "ready" #f many '(("0" . "1999")) '())))

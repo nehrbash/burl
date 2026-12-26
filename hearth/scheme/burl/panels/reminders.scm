@@ -95,14 +95,8 @@
 
 ;;; Scene
 
-(define (linear v)
-  (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4)))
-(define (srgb r g b)
-  (vector (linear (/ r 255.0)) (linear (/ g 255.0)) (linear (/ b 255.0)) 1.0))
 (define (with-alpha color alpha)
   (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
-(define break-ink (srgb #x8a #xbd #xb5))
-(define timer-track (srgb #x35 #x2d #x36))
 
 (define* (label key text #:key (size 13) (color (theme-color 'text)) (style '())
                 (overflow "ellipsis") (family #f) (spacing #f))
@@ -155,7 +149,8 @@
     (layout-column "timer-panel" '((width . 380) (padding . 20) (gap . 14))
       (heading "FOCUS TIMER")
       (dial 150 12 brass 0.45 (if active? (- 1 (focus-progress f now)) 1)
-            (if (focus-field f "on-break") break-ink brass) timer-track
+            (if (focus-field f "on-break") (theme-color 'accent) brass)
+            (theme-color 'surface-raised)
             (focus-text (focus-remaining f now))
             (cond ((not active?) "READY") ((not running?) "PAUSED")
                   ((focus-field f "on-break") "BREAK") (else "FOCUS"))
