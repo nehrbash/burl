@@ -1,7 +1,7 @@
 (define-module (burl panels pam)
   #:use-module (hearth ui)
   #:use-module (services)
-  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick!))
+  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick! panel-capabilities!))
   #:use-module (json)
   #:use-module (ice-9 match)
   #:use-module (ice-9 popen)

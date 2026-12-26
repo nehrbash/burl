@@ -546,6 +546,9 @@
   (sigaction SIGTERM (lambda (_) (throw 'quit 0)))
   (sigaction SIGINT (lambda (_) (throw 'quit 0)))
   (match args
+    ;; As `hearth run' starts it.
+    (("--ui-socket" renderer "--control" control "--bin" _ "--config" _ "--" monitor)
+     (osd-main (list renderer control monitor)))
     ((renderer control . rest)
      (install-tokens!)
      (run-osd renderer control

@@ -4,7 +4,7 @@
   #:use-module (burl popout-kit)
   #:use-module (hearth ui)
   #:use-module (services)
-  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-start! panel-tick!))
+  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-start! panel-tick! panel-capabilities!))
   #:use-module (burl bluetooth-audio)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -266,7 +266,7 @@
 ;; The dragged or still unsent level, ahead of the one PipeWire reports.
 (define (shown-volume model node)
   (let ((key (slider-key node)))
-    (cond ((and (drag model) (equal? (car (drag model)) key)) (caddr (drag model)))
+    (cond ((and (drag model) (equal? (car (drag model)) key)) (cdr (drag model)))
           ((and (wanted model) (equal? (car (wanted model)) key)) (cdr (wanted model)))
           (else (audio-volume node)))))
 
@@ -291,7 +291,7 @@
 
 (define (audio-slide! model message send)
   (let ((before (drag model)))
-    (call-with-values (lambda () (pk-slider-input before message slider-width))
+    (call-with-values (lambda () (pk-slider-input before message))
       (lambda (next action)
         (set-drag! model next)
         (match action
@@ -475,7 +475,7 @@
              (current? (and (equal? (field message "seq") applied) (= applied sequence))))
          (cond
           ;; A drag redraws the scene, and a slider key names its node, so older events hold.
-          ((and (pk-slider-cell key) (string-prefix? "volume-" key))
+          ((and (pk-slider-of key) (string-prefix? "volume-" key))
            (and (not (equal? event "activate"))
                 (<= (field message "seq") sequence)
                 (audio-slide! model message send)))
@@ -618,7 +618,7 @@
                      (panel-send-to send! "audio") (panel-send-to send! "bluetooth")
                      (panel-monotonic-ms))))
 (define (panel-input-stale? _model message)
-  (and (pk-slider-cell (field message "key")) #t))
+  (and (pk-slider-of (field message "key")) #t))
 (define (panel-tick! model _now)
   (let ((before (view model)))
     (audio-tick! model (panel-monotonic-ms))

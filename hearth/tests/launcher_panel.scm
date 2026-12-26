@@ -1,5 +1,6 @@
 ;; The launcher panel against a fake worker and clock.
 (setenv "XDG_CONFIG_HOME" "/nonexistent")
+(setenv "XDG_RUNTIME_DIR" "/nonexistent")
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels launcher) (burl launcher settings) (hearth ui) (json)
              (srfi srfi-1) (srfi srfi-13))

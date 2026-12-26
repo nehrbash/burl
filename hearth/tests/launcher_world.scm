@@ -5,7 +5,10 @@
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl launcher world) (burl panels dashboard) (burl panels launcher)
              (dashboard-fixtures) (hearth theme) (hearth ui) (json) (srfi srfi-1)
-             (srfi srfi-13))
+             (srfi srfi-13) ((burl motion) #:select (motion-sysfs-root)))
+;; The machine's own power profile must not still the pans.
+(motion-sysfs-root scratch)
+(unsetenv "BURL_NO_AMBIENT")
 
 (define (check value message) (unless value (error message)))
 
@@ -135,6 +138,76 @@
 ;; A settled world repaints for nothing of its own.
 (check (= 0 (count (lambda (_) (set! now (+ now 20)) (panel-tick! w now)) (iota 20)))
        "the resting sky repaints")
+
+;; A launcher closing from the sky flies back down as it fades.
+(define sent '())
+(define (close-from-sky capabilities)
+  (let ((w (open 'sky)))
+    (panel-capabilities! w capabilities)
+    (run! w 900)
+    (key! w "Escape")
+    (scene w)
+    w))
+(define (transition w key field) (assoc-ref-of (ui-field (node w key) "transitions") field))
+(define (assoc-ref-of object field) (ui-field object field))
+(define (sky-progress w) (ui-field (ui-field (node w "sky") "shader") "progress"))
+(let ((w (close-from-sky '("shader"))))
+  (check (= 0 (offset w "room-tree")) "the tree does not come back")
+  (check (= (* -1.12 1080) (offset w "room-sky")) "the sky does not leave")
+  (check (= close-pan-ms (transition w "room-sky" "offset")) "close time")
+  (check (not (transition w "room-sky" "easing")) "an easing the renderer cannot take")
+  (check (equal? "in_out_cubic" (ui-field (sky-progress w) "easing")) "layers part")
+  (check (= 0 (ui-field (sky-progress w) "to")) "the sky stays")
+  (check (< 0 (alpha w "tree-tree")) "the tree appears already faded")
+  (run! w 40)
+  (check (= 0 (alpha w "tree-tree")) "the tree does not fade")
+  (run! w 400)
+  (check (panel-closed? w) "never closes"))
+(let ((w (open 'sky)))
+  (panel-capabilities! w '("shader" "transition_easing"))
+  (run! w 40)
+  (check (equal? "out_cubic" (transition w "room-sky" "easing")) "pan easing")
+  (check (equal? "out_cubic" (ui-field (sky-progress w) "easing")) "sky easing")
+  ;; The graph is built once the sources' grace period ends.
+  (run! w 400)
+  (check (= 650 (ui-field (ui-field (ui-field (node w "graph") "graph") "fade") "ms"))
+         "the opening pan replaced the grow-in")
+  (run! w 900)
+  (key! w "Escape")
+  (check (equal? "in_cubic" (transition w "room-sky" "easing")) "close easing"))
+
+(check (= 0.875 (pan-curve "out_cubic" 1/2)) "out cubic")
+;; An action that fails after the launcher began to close brings it back.
+(let ((w (open 'sky))
+      (request #f))
+  (run! w 900)
+  (input! w "text" '("key" . "search-box") '("text" . "term"))
+  (run! w 200)
+  (panel-input! w '(("type" . "input") ("channel" . "desktop") ("event" . "keypress")
+                    ("name" . "Return") ("modifiers" . #()))
+                "desktop" 1 1 1
+                (lambda (_worker message) (set! request (assq-ref message 'request_id))))
+  (scene w)
+  (run! w 100)
+  (check (and request (world-moving? w)) "a launch does not close")
+  (panel-message! w "launcher" `(("type" . "result") ("request_id" . ,request)
+                                 ("status" . "rejected") ("error" . "no"))
+                  (const #t))
+  (run! w 700)
+  (check (= 0 (offset w "room-sky")) "the sky does not come back")
+  (check (not (world-moving? w)) "the return does not end"))
+
+(check (= 0.125 (pan-curve "in_cubic" 0.5)) "in cubic")
+(check (= 1/2 (pan-curve "in_out_cubic" 1/2)) "smoothstep")
+
+;; With motion off the camera jumps.
+(setenv "BURL_NO_AMBIENT" "1")
+(let ((w (open 'sky)))
+  (run! w 40)
+  (check (= 0 (transition w "room-sky" "offset")) "pans with motion off")
+  (run! w 60)
+  (check (not (world-moving? w)) "still moving"))
+(unsetenv "BURL_NO_AMBIENT")
 
 ;; The dashboard starts at rest among its roots.
 (define home (open 'tree))

@@ -52,7 +52,6 @@
 (check (= 0 (lyric-index '(5 12) 4.95 0)) "Lookahead missing")
 (check (= 0 (lyric-index '(5 12) 13 2)) "Offset ignored")
 
-;; Requests carry exactly the QML parameters.
 (check (equal? '(("track_name" . "T") ("artist_name" . "A") ("duration" . "201"))
                (cadr (lrclib-request "A" "T" "" 200.6)))
        "LRCLIB parameters wrong")

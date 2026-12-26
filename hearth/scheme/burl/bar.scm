@@ -9,15 +9,19 @@
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
   #:use-module (burl job)
+  #:use-module ((burl list-motion) #:select (faded make-lift-stack stack-lifts! stack-settle!))
+  #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (bar-nodes bar-envelope-state status-icons key-panel clock-text
             hover-target tasks-remaining-seconds workspace-ids workspace-classes
-            bar-hidden? keyboard-layout bar-add-tick-hook! bar-main run-bar))
+            bar-hidden? keyboard-layout bar-add-tick-hook! bar-main run-bar
+            make-bar-motion bar-motion-settle!))
 
 ;; The woodland bar: a hub client drawing one output's workspaces, focus timer,
 ;; tray, clock and status glyphs. Hearth supplies the layer renderer; this
@@ -97,8 +101,7 @@
     ,@(if source `((source . ,source)) '())
     ,@extra))
 
-;; bar-atlas.png holds each sprite at twice its logical size, at the positions
-;; assets/woodland/probes/BarAtlas.qml lays out.
+;; bar-atlas.png holds each sprite at twice its logical size.
 (define* (sprite-node key sx sy w h x y #:key (extra '()))
   (asset-node key "bar-atlas.png" x y w h
               #:source (vector (* 2 sx) (* 2 sy) (* 2 w) (* 2 h)) #:extra extra))
@@ -435,7 +438,54 @@
      (list (rect-node (key "hit") x y card-w (* s (slot-extent hypr id)) clear '(input . #t)
                       `(radius . ,(f (* 8 s))))))))
 
-(define (workspace-column hypr monitor classes icons cx top room width)
+;;; Cards coming in and moving up
+
+;; Where each card was drawn, so a new one comes in and the rest glide to their place.
+(define-record-type <bar-motion>
+  (%make-bar-motion stack known entering)
+  bar-motion?
+  (stack bar-motion-stack)
+  (known bar-motion-known set-bar-motion-known!)
+  (entering bar-motion-entering set-bar-motion-entering!))
+
+(define (make-bar-motion) (%make-bar-motion (make-lift-stack) '() '()))
+
+;; #t when the last scene held cards back and has to be drawn again.
+(define (bar-motion-settle! motion)
+  (let ((lifted? (stack-settle! (bar-motion-stack motion)))
+        (entering? (pair? (bar-motion-entering motion))))
+    (set-bar-motion-entering! motion '())
+    (or lifted? entering?)))
+
+;; SLOTS holds each card's nodes and TOPS where it sits.
+(define (moved-slots motion ids tops slots)
+  (if (not (and motion (ambience? 'grow) (not (motion-paused?))))
+      slots
+      (let ((lifts (stack-lifts! (bar-motion-stack motion) ids
+                                 (map - (append (cdr tops) (list (last tops))) tops) 0))
+            (known (bar-motion-known motion)))
+        (set-bar-motion-entering!
+         motion
+         (filter (lambda (id)
+                   (or (memv id (bar-motion-entering motion))
+                       (and (pair? known) (not (memv id known)))))
+                 ids))
+        (set-bar-motion-known! motion ids)
+        (map (lambda (id lift nodes)
+               (let* ((entering? (and (memv id (bar-motion-entering motion)) #t))
+                      (drop (+ lift (if entering? 8 0))))
+                 (if (and (zero? drop) (not entering?))
+                     nodes
+                     (map (lambda (node)
+                            (if (assq 'parent node)
+                                node
+                                (append `((offset . ,(vector 0.0 (f drop)))
+                                          (transitions . ((offset . 0))))
+                                        node)))
+                          (if entering? (faded nodes #t 0) nodes)))))
+             ids lifts slots))))
+
+(define (workspace-column hypr monitor classes icons cx top room width motion)
   (let ((ids (workspace-ids hypr monitor shown-workspaces)))
     (call-with-values (lambda () (slot-offsets hypr ids))
       (lambda (offsets content)
@@ -449,10 +499,13 @@
                  `((key . "workspaces") (kind . "group") (parent . "workspace-view")
                    (layout . ((width . ,(f width)) (height . ,(f (+ head tail (* scale content)))) (shrink . 0)))))
            (map parent
-                (append-map (lambda (id offset)
-                              (slot-nodes hypr monitor id classes icons (- cx (* 20 scale))
-                                          (+ head (* scale offset)) scale))
-                            ids offsets))))))))
+                (concatenate
+                 (let ((tops (map (lambda (offset) (+ head (* scale offset))) offsets)))
+                   (moved-slots motion ids tops
+                                (map (lambda (id y)
+                                       (slot-nodes hypr monitor id classes icons
+                                                   (- cx (* 20 scale)) y scale))
+                                     ids tops)))))))))))
 
 ;;; Lower stack, measured from the bottom edge
 
@@ -553,12 +606,14 @@
 ;; to its image; CLOCK is a `clock-text` list; SETTINGS is what
 ;; `load-burl-settings` returned.
 (define* (bar-nodes #:key monitor width height services (classes '()) (icons '()) (indicators '())
-                    clock now-ms (edge "left") (settings '()) revealed?)
+                    clock now-ms (edge "left") (settings '()) revealed? motion)
   (if (bar-hidden? settings services now-ms revealed?)
       (hidden-nodes width height edge (burl-setting settings '("border" "thickness") 10))
-      (full-nodes monitor width height services classes icons indicators clock now-ms edge settings)))
+      (full-nodes monitor width height services classes icons indicators clock now-ms edge settings
+                  motion)))
 
-(define (full-nodes monitor width height services classes icons indicators clock now-ms edge settings)
+(define (full-nodes monitor width height services classes icons indicators clock now-ms edge settings
+                    motion)
   (let* ((state (lambda (name) (bar-envelope-state (assoc-ref services name) now-ms)))
          (hypr (state "hyprland"))
          (cx (+ (/ width 2) (if (equal? edge "right") -2 2)))
@@ -586,7 +641,8 @@
                         #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))
       (if problem
           (unavailable-nodes width problem)
-          (workspace-column hypr monitor classes icons cx top (max 80 (- focus-top top 2)) width))
+          (workspace-column hypr monitor classes icons cx top (max 80 (- focus-top top 2)) width
+                            motion))
       (focus-nodes (state "burl-tasks") now-ms cx focus-top)
       (tray-nodes tray cx tray-y)
       (clock-nodes clock cx clock-top)
@@ -712,6 +768,7 @@
          (children '())
          (classes '()) (icons '()) (windows-polled-at 0) (clock (clock-text (current-time))) (second #f)
          (drawn #())
+         (motion (make-bar-motion))
          (indicators '()) (indicators-polled-at 0)
          (hover (make-hover)) (hover-y 0) (popout #f) (after-popout #f) (clicked #f)
          (brightness (make-brightness monitor))
@@ -724,7 +781,7 @@
       (set! drawn (bar-nodes #:monitor monitor #:width width #:height height #:services services
                              #:classes classes #:icons icons #:clock clock #:edge edge
                              #:indicators indicators #:now-ms (panel-wall-ms)
-                             #:settings settings #:revealed? revealed?))
+                             #:settings settings #:revealed? revealed? #:motion motion))
       drawn)
     ;; How much of the output the bar's surface should keep from windows.
     (define (surface-data)
@@ -962,6 +1019,10 @@
                   (when connection (drain)))))
             (when (and connection (>= (- (now) pinged-at) ping-interval-ms))
               (ui-send! connection '((type . "ping"))) (set! pinged-at (now)))
+            ;; Only once the held-back scene is applied, or there is nothing to glide from.
+            (when (and connection (not dirty?) (= (ui-applied-seq connection) (ui-seq connection))
+                       (bar-motion-settle! motion))
+              (set! dirty? #t))
             (when (and connection dirty? (= (ui-applied-seq connection) (ui-seq connection)))
               (set! dirty? #f)
               (ui-sync! connection (scene) #:data (surface-data)))))

@@ -506,7 +506,7 @@
                 (image . ((asset . "woodland/parchment-menu.png")))
                 (source . ,(let ((scale (min (/ 1536 width) (/ 1024 height))))
                              (vector 0 0 (* scale width) (* scale height))))
-                ;; Linear blending: QML's 0.035 grain is this faint.
+                ;; Blended in linear light, this is what 0.035 is in sRGB.
                 (color . #(1.0 1.0 1.0 0.006))
                 (layout . ((position . "absolute") (left . ,grain-inset) (top . ,grain-inset)
                            (width . ,width) (height . ,height)))))

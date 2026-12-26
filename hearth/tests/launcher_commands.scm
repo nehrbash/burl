@@ -43,6 +43,21 @@
        "setMode")
 (check (eq? 'error (car (command-effect (command "Lock") "lock now"))) "Extra argument accepted")
 
+;; `burl shell' commands map onto Hearth
+(define (shell . words) (shell-action (cons* "burl" "shell" words)))
+(check (equal? '(panel "settings") (shell "controlCenter" "open")) "Settings panel")
+(check (equal? '(panel "apps") (shell "drawers" "toggle" "launcher")) "Launcher drawer")
+(check (equal? '(panel "media") (shell "dashboard" "open" "media")) "Dashboard section")
+(check (equal? '(toggle "keepAwake") (shell "idleInhibitor" "toggle")) "Keep awake")
+(check (equal? '(media "play-pause") (shell "mpris" "playPause")) "Player")
+(check (not (shell "brightness" "set" "50%")) "An unmapped command was mapped")
+(check (not (shell-action '("firefox" "shell"))) "Another program's shell")
+(define (shell-effect . words)
+  (command-effect `((keyword . "x") (command . ,(cons* "burl" "shell" words))) ""))
+(check (equal? '(set-text ">clip ") (shell-effect "launcher" "query" ">clip ")) "Query")
+(check (eq? 'request (car (shell-effect "cheatsheet" "toggle"))) "Panel command not sent")
+(check (eq? 'error (car (shell-effect "ambience" "off"))) "Unmapped command sent")
+
 ;; Arguments
 (let-values (((arguments problem) (parse-arguments "a \"b c\" 'd\\' e\\ f")))
   (check (equal? '("a" "b c" "d\\" "e f") arguments) (format #f "~s" arguments)))

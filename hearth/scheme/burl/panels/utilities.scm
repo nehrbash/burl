@@ -508,7 +508,7 @@
          (key (string-append "toggle-" id)))
     (append
      (list
-      ;; A checked button squares off, as the QML one morphs.
+      ;; A checked button squares off.
       (shape (string-append key "-face") x y w button-height (if on? 14 22)
              (cond ((not (equal? key (hovered model))) background)
                    (on? 'accent)

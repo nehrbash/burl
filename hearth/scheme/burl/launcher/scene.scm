@@ -26,7 +26,8 @@
       '((from . 0) (to . 1) (ms . 480) (easing . "out_cubic"))))
 
 ;; SHADERS? is whether the renderer can run them; CAMERA? whether the graph is up.
-(define* (sky-nodes width height #:key shaders? camera? closing? phase)
+;; STILL? holds the sky's clock, so that nothing in it drifts.
+(define* (sky-nodes width height #:key shaders? camera? closing? phase still?)
   (if (not shaders?)
       ;; The colour tints the gradient.
       (list (rect-node "sky" 0 0 width height #(1 1 1 1)
@@ -41,16 +42,18 @@
                                  (images . ,images)
                                  (params . ,params)
                                  ,@(if camera? '((camera_of . "graph")) '())
-                                 (fps . 30)
+                                 (fps . ,(if still? 0 30))
                                  (progress . ,(progress closing?))))))))
+        ;; The shaders read the second `params' vector's and the first one's x.
         (list
          (node "sky" "launcher-sky.wgsl"
                (vector (asset "sky-clouds.png") (asset "veil-clouds.png")
                        (asset "fragments.png") (asset "islands.png"))
-               #())
+               (if still? (vector 1) #()))
          (let ((size (max 180 (* height 0.36))))
            (node "moon" "launcher-moon.wgsl" (vector (asset "moon.png"))
-                 (vector phase size (* width 0.72) (+ (* height 0.13) (/ size 2)))))))))
+                 (vector phase size (* width 0.72) (+ (* height 0.13) (/ size 2))
+                         (if still? 1 0))))))))
 
 (define (graph-nodes width height wire state)
   (list `((key . "gm") (kind . "graph_model") (model . ,wire))

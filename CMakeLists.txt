@@ -26,18 +26,12 @@ endif()
 
 string(REGEX REPLACE "^v" "" VERSION "${VERSION}")
 
-project(burl-shell VERSION ${VERSION} LANGUAGES CXX)
+project(burl VERSION ${VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
-
-set(DISTRIBUTOR "Unset" CACHE STRING "Distributor")
-set(ENABLE_MODULES "extras;plugin;shell;m3shapes;cli" CACHE STRING "Modules to build/install")
-set(INSTALL_LIBDIR "usr/lib/burl" CACHE STRING "Library install dir")
-set(INSTALL_QMLDIR "usr/lib/qt6/qml" CACHE STRING "QML install dir")
-set(INSTALL_QSCONFDIR "etc/xdg/quickshell/burl" CACHE STRING "Quickshell config install dir")
 
 add_compile_options(
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion
@@ -51,45 +45,5 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wunused-lambda-capture)
 endif()
 
-if("extras" IN_LIST ENABLE_MODULES)
-    add_subdirectory(extras)
-endif()
-
-if("plugin" IN_LIST ENABLE_MODULES)
-    add_subdirectory(plugin)
-endif()
-
-if("cli" IN_LIST ENABLE_MODULES)
-    include(CTest)
-    add_subdirectory(cli)
-endif()
-
-if("shell" IN_LIST ENABLE_MODULES)
-    foreach(dir assets components modules services utils)
-        install(DIRECTORY ${dir} DESTINATION "${INSTALL_QSCONFDIR}")
-    endforeach()
-
-    install(PROGRAMS assets/wrap_term_launch.sh DESTINATION "${INSTALL_QSCONFDIR}/assets")
-
-    file(READ shell.qml SHELL_QML)
-    string(REPLACE "settings.watchFiles: true" "settings.watchFiles: false" SHELL_QML "${SHELL_QML}")
-    file(WRITE "${CMAKE_BINARY_DIR}/qml/shell.qml" "${SHELL_QML}")
-    install(FILES "${CMAKE_BINARY_DIR}/qml/shell.qml" DESTINATION "${INSTALL_QSCONFDIR}")
-
-    install(FILES LICENSE DESTINATION "${INSTALL_QSCONFDIR}")
-endif()
-
-if("m3shapes" IN_LIST ENABLE_MODULES)
-    message(STATUS "Fetching M3Shapes module")
-    include(FetchContent)
-    set(M3SHAPES_REV 8a6fe8961749887d677700b6508e0c9249968b7e)
-    FetchContent_Declare(
-        m3shapes_external
-        GIT_REPOSITORY https://github.com/soramanew/m3shapes.git
-        GIT_TAG        ${M3SHAPES_REV}
-        SOURCE_DIR     "${CMAKE_BINARY_DIR}/_deps/m3shapes-${M3SHAPES_REV}"
-    )
-    FetchContent_MakeAvailable(m3shapes_external)
-    message(STATUS "Done fetching M3Shapes module")
-
-endif()
+include(CTest)
+add_subdirectory(cli)

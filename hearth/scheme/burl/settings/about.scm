@@ -1,5 +1,6 @@
 (define-module (burl settings about)
   #:declarative? #f
+  #:use-module (burl panel-kit)
   #:use-module (burl settings kit)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 regex)
@@ -9,7 +10,7 @@
   #:use-module (srfi srfi-13)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
             page-tick! page-message! page-worker-specs page-show!
-            sanitise-dmi os-release-name cli-version))
+            sanitise-dmi os-release-name cli-version hearth-version))
 
 (define page-id "about")
 (define page-title "About")
@@ -49,6 +50,17 @@
   (let ((found (string-match "burl[^ \n]* +([0-9]+(\\.[0-9]+)*)" output)))
     (and found (match:substring found 1))))
 
+;; Hearth has no `--version`, but its store directory carries one.
+(define (hearth-version program)
+  (let ((found (string-match "^/gnu/store/[^-/]+-hearth-([^/]+)/bin/" program)))
+    (if found (match:substring found 1) "Development build")))
+
+(define (installed-hearth)
+  (or (false-if-exception
+       (hearth-version
+        (canonicalize-path (string-append (panel-bin-directory) "/hearth"))))
+      ""))
+
 (define (device vendor board)
   (cond ((string-null? board) vendor)
         ((or (string-null? vendor) (string-prefix-ci? vendor board)) board)
@@ -64,18 +76,18 @@
       ("Firmware" . ,(dmi "bios_version")))))
 
 (define-record-type <about-page>
-  (%make-about context facts jobs cli quickshell plugins asked?)
+  (%make-about context facts jobs cli hearth plugins asked?)
   about-page?
   (context context)
   (facts facts)
   (jobs jobs set-jobs!)
   (cli cli set-cli!)
-  (quickshell quickshell set-quickshell!)
+  (hearth about-hearth)
   (plugins plugins set-plugins!)
   (asked? asked? set-asked!))
 
 (define (make-page context)
-  (%make-about context (system-facts) '() #f #f #f #f))
+  (%make-about context (system-facts) '() #f (installed-hearth) #f #f))
 
 (define (page-worker-specs _model) '())
 
@@ -87,17 +99,13 @@
      (filter-map (lambda (name argv)
                    (false-if-exception
                     (cons name (context-run (context model) argv #:timeout-ms 5000))))
-                 '(cli quickshell plugins)
-                 '(("burl" "--version") ("quickshell" "--version")
-                   ("hyprctl" "plugin" "list" "-j"))))))
+                 '(cli plugins)
+                 '(("burl" "--version") ("hyprctl" "plugin" "list" "-j"))))))
 
 (define (finish! model name ok? output)
   (when ok?
     (case name
       ((cli) (set-cli! model (cli-version output)))
-      ((quickshell)
-       (let ((words (string-tokenize output)))
-         (when (> (length words) 1) (set-quickshell! model (cadr words)))))
       ((plugins)
        (let ((list (false-if-exception (json-string->scm output))))
          (when (vector? list) (set-plugins! model (vector-length list))))))))
@@ -153,8 +161,7 @@
                  `(("Shell" . ,shell)
                    ("Plugin" . ,(env "BURL_PLUGIN_VERSION"))
                    ("CLI" . ,(cli model))
-                   ("Quickshell" . ,(quickshell model))
-                   ("Renderer" . "Hearth")))
+                   ("Hearth" . ,(about-hearth model))))
       (list (kit-section "about-plugins-heading" "Plugins"))
       (info-rows "about-plugins"
                  `(("Loaded plugins"

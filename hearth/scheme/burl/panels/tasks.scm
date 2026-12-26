@@ -1,6 +1,8 @@
 (define-module (burl panels tasks)
   #:declarative? #f
   #:use-module (burl agenda-worker)
+  #:use-module ((burl list-motion) #:select (faded))
+  #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module ((burl panels calendar)
                 #:select (field-of vector-items with-alpha icon-glyph icon-node pill-button card
@@ -102,7 +104,8 @@
 
 (define-record-type <tasks-ui>
   (%make-tasks-ui client tab expanded selected project-open? editors field areas
-                  numbers row-numbers area-numbers targets actions rows nav scroll now closed?)
+                  numbers row-numbers area-numbers targets actions rows nav scroll now closed?
+                  grown)
   tasks-ui?
   (client client)
   (tab tab set-tab!)
@@ -123,11 +126,13 @@
   (nav nav set-nav!)
   (scroll scroll set-scroll!)
   (now now set-now!)
-  (closed? closed? set-closed!))
+  (closed? closed? set-closed!)
+  ;; (GROUP . STATE) of each open group: pending, drawn, then when its rows set off.
+  (grown grown set-grown!))
 
 (define* (make-tasks-ui #:optional (now-ms (panel-wall-ms)))
   (%make-tasks-ui (make-agenda-client) "tasks" '() 0 #f '() #f '() '() '(0) '(0) '() '() '() '()
-                  0 now-ms #f))
+                  0 now-ms #f '()))
 
 (define (state model) (agenda-client-state (client model)))
 
@@ -144,11 +149,17 @@
 (define (tasks-ui-tick! model now-ms)
   (let* ((old (now model))
          (current (snapshot model))
+         (sprouting? (any (lambda (entry) (eq? (cdr entry) 'drawn)) (grown model)))
          (changed?
-          (or (not (= (quotient now-ms 60000) (quotient old 60000)))
+          (or sprouting?
+              (not (= (quotient now-ms 60000) (quotient old 60000)))
               (and current (equal? (tab model) "tasks")
                    (not (= (live-remaining current now-ms) (live-remaining current old)))))))
     (set-now! model now-ms)
+    (when sprouting?
+      (set-grown! model (map (lambda (entry)
+                               (if (eq? (cdr entry) 'drawn) (cons (car entry) now-ms) entry))
+                             (grown model))))
     changed?))
 
 (define (request! model send action)
@@ -439,6 +450,33 @@
   (call-with-values (lambda () (stable-number (area-numbers model) key))
     (lambda (number table) (set-area-numbers! model table) number)))
 
+(define grow-ms 900)
+
+;; NODES of row INDEX in GROUP, sliding out from the twig while the group is new.
+(define (grow-in model group index nodes)
+  (let ((state (assoc-ref (grown model) group))
+        (ms (+ 350 (* 30 (min index 10)))))
+    (if (or (not state) (null? nodes) (and (number? state) (>= (- (now model) state) grow-ms)))
+        nodes
+        (let* ((away? (not (number? state)))
+               (drawn (faded nodes away? ms))
+               (line (car drawn)))
+          (cons (append line `((offset . ,(vector (if away? -24 0) 0))
+                               (transitions . ((offset . ,ms)))))
+                (cdr drawn))))))
+
+;; Records that GROUP is drawn, OPEN? or not.
+(define (grow-group! model group open?)
+  (let ((state (assoc-ref (grown model) group)))
+    (cond ((not open?) (set-grown! model (alist-delete group (grown model))))
+          ((and (not state) (not (motion-paused?)))
+           (set-grown! model (acons group 'pending (grown model)))))))
+
+(define (grow-drawn! model)
+  (set-grown! model (map (lambda (entry)
+                           (if (eq? (cdr entry) 'pending) (cons (car entry) 'drawn) entry))
+                         (grown model))))
+
 ;; Returns the group list's nodes and records what Up, Down and typing act on.
 (define (group-nodes model act current)
   (let* ((groups (task-groups current))
@@ -476,8 +514,10 @@
                 (done (count-if (lambda (t) (member (field-of t "state") '("DONE" "CANCELLED")))
                                 tasks))
                 (area (assoc-ref (areas model) key))
+                (sprout 0)
                 (field-key (string-append "tasks-field-" (number->string number))))
            (set! offset (+ offset row-estimate))
+           (grow-group! model key open?)
            (apply layout-column (string-append "tasks-block-" name) '((gap . 8))
              (pill-button (act name `(toggle ,key ,open?))
                           #:icon (if open? "expand_more" "chevron_right")
@@ -512,7 +552,12 @@
                                                             'accent
                                                             'primary))
                                      #:layout '((justify . "start"))))
-                                (map-in-order row items))))))
+                                (map-in-order
+                                 (lambda (task)
+                                   (let ((index sprout))
+                                     (set! sprout (+ 1 sprout))
+                                     (grow-in model key index (row task))))
+                                 items))))))
                        sections (iota (length sections)))
                   (begin
                     (set! targets (acons field-key
@@ -666,7 +711,9 @@
     (unless (and current (equal? (tab model) "tasks"))
       (set-targets! model '())
       (set-rows! model '())
-      (set-nav! model '()))
+      (set-nav! model '())
+      (set-grown! model '()))
+    (grow-drawn! model)
     (set-actions! model registered)
     (list->vector
      (cons `((key . "tasks-focus") (parent . "tasks-panel") (kind . "rect")
@@ -692,6 +739,7 @@
 (define (panel-start! model send!) (refresh! model send!))
 ;; The dashboard keeps its pages alive, so showing one again refreshes it.
 (define (panel-visible! model visible? send!)
+  (unless visible? (set-grown! model '()))
   (and visible? (refresh! model send!)))
 (define (panel-message! model _worker message _send!) (tasks-ui-message! model message))
 (define (panel-activate! model key send!)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the launcher sky assets from the QML shell's artwork.
+# Regenerates the launcher sky assets from Burl's source art.
 # Needs ImageMagick. Usage: ./build.sh [BURL_CHECKOUT]
 set -eu
 out=$(cd "$(dirname "$0")" && pwd)

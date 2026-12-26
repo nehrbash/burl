@@ -21,7 +21,7 @@ pids="$pids $!"
 sleep 6
 
 control="$XDG_RUNTIME_DIR/hearth/panel/control.sock"
-pointer() { python3 -I "$source/tests/support/vptr.py" "$1" "$2" 2080 1440 "$3"; }
+pointer() { python3 -I "$source/tests/support/vptr.py" "$1" "$2" "$3"; }
 # The open popout's own account: focus, pointer, frames and any input it refused.
 status() {
   python3 -I -c 'import socket,sys
@@ -75,10 +75,10 @@ sleep 2
 timeout 10 grim -o BAR "$out/workspace.png"
 focused() { hyprctl -j activewindow | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("address"))'; }
 before=$(focused)
-pointer 236 333 move
+pointer 257 431 move
 # Long enough for the bar to be asking the popout about the pointer as it closes.
 sleep 0.3
-pointer 236 333 click
+pointer 257 431 click
 await gone || fail "choosing a window did not close the list"
 sleep 0.5
 [ "$(focused)" != "$before" ] || fail "choosing a window did not focus it"

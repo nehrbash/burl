@@ -4,13 +4,15 @@
   #:use-module (json)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (grow-ms flight-ms hold-ms stage-count
+  #:export (grow-ms flight-ms hold-ms
             sections section-id section-icon section-label section-hue enabled-sections
             art-rect ease-out-cubic ease-in-out-cubic clamp
             make-routes load-routes orb-route root-route route-point
             orb-reveal root-route-progress root-reveal
             orb-radius root-radius
-            growth-images
+            rune-ms rune-light rune-delay rune-path
+            mote-base mote-state
+            pulse-ms pulse-level bump-ms bump-value
             spatial-next
             book-geometry book-ref
             flight-travel flight-unfurl book-flight-rect sheet-frame sheet-source
@@ -22,7 +24,6 @@
 (define grow-ms 650)
 (define flight-ms 650)
 (define hold-ms 1200)
-(define stage-count 10)
 
 (define (clamp value low high) (max low (min high value)))
 (define (ease-out-cubic p) (let ((q (- 1 (clamp p 0 1)))) (- 1 (* q q q))))
@@ -118,18 +119,70 @@
 
 (define (root-reveal progress) (clamp (/ (- progress 0.65) 0.35) 0 1))
 
-;; (ASSET . OPACITY) for every growth image the scene holds at GROWTH.  The
-;; stages leave the scene once grown, to free their share of the image budget.
-(define (growth-images growth)
-  (let ((full "woodland/tree/tree.png"))
-    (if (>= growth 1)
-        (list (cons full 1.0))
-        (let ((stage (inexact->exact (floor (* growth stage-count)))))
-          (append
-           (map (lambda (k)
-                  (cons (format #f "woodland/tree/growth-~a.png" k) (if (= k stage) 1.0 0.0)))
-                (iota (- stage-count 1) 1))
-           (list (cons full 0.0)))))))
+;;; Ambient motion, all in milliseconds
+
+(define (ease-in-out-sine p) (/ (- 1 (cos (* (acos -1) (clamp p 0 1)))) 2))
+
+(define rune-in-ms 1300)
+(define rune-hold-ms 450)
+(define rune-out-ms 2300)
+(define rune-ms (+ rune-in-ms rune-hold-ms rune-out-ms))
+
+;; 0..1, how brightly a rune shows MS after it woke.
+(define (rune-light ms)
+  (cond ((<= ms 0) 0.0)
+        ((< ms rune-in-ms) (ease-in-out-sine (/ ms rune-in-ms)))
+        ((<= ms (+ rune-in-ms rune-hold-ms)) 1.0)
+        ((< ms rune-ms)
+         (- 1 (ease-in-out-sine (/ (- ms rune-in-ms rune-hold-ms) rune-out-ms))))
+        (else 0.0)))
+
+;; The wait before a rune, FRACTION in 0..1 choosing within the range.
+(define (rune-delay first? fraction)
+  (+ (if first? 1800 4000) (inexact->exact (round (* fraction (if first? 3200 6000))))))
+
+(define mote-low 0.12)
+(define (mote-base i) (+ 0.15 (/ (modulo (hash-mote i 23) 20) 100.0)))
+
+;; The alpha mote I heads for AGE ms after the tree appeared, and over how long.
+(define (mote-state i age)
+  (let* ((h1 (hash-mote i 11))
+         (h2 (hash-mote i 23))
+         (pause (modulo h1 2600))
+         (down (+ 4500 (modulo h2 1700)))
+         (up (+ 5500 (modulo h1 1900)))
+         (at (modulo age (+ pause down up))))
+    (if (and (>= at pause) (< at (+ pause down)))
+        (values mote-low down)
+        (values (mote-base i) up))))
+
+(define pulse-rise-ms 180)
+(define pulse-fall-ms 1100)
+(define pulse-ms (+ pulse-rise-ms pulse-fall-ms))
+
+;; 0..1, the flare of a medallion MS after light reached it.
+(define (pulse-level ms)
+  (cond ((<= ms 0) 0.0)
+        ((< ms pulse-rise-ms) (ease-out-cubic (/ ms pulse-rise-ms)))
+        ((< ms pulse-ms) (- 1 (ease-out-cubic (/ (- ms pulse-rise-ms) pulse-fall-ms))))
+        (else 0.0)))
+
+(define bump-ms 200)
+
+;; FROM moving to TO, MS after it set off.
+(define (bump-value from to ms)
+  (+ from (* (- to from) (ease-out-cubic (/ ms bump-ms)))))
+
+;; Stroked in a box SIZE wide and half as tall again; EVEN? picks the lower mark.
+(define (rune-path size even?)
+  (let* ((point (lambda (op x y) (vector op (* x size) (* y 1.5 size))))
+         (move (lambda (x y) (point "M" x y)))
+         (line (lambda (x y) (point "L" x y))))
+    (vector (move 0.5 0.08) (line 0.5 0.92)
+            (move 0.18 0.32) (line 0.5 0.10) (line 0.82 0.32)
+            (if even? (move 0.2 0.60) (move 0.5 0.38))
+            (if even? (line 0.5 0.80) (line 0.82 0.55))
+            (if even? (line 0.8 0.60) (line 0.5 0.72)))))
 
 ;;; Navigation
 

@@ -17,6 +17,7 @@
   #:use-module (burl launcher scene)
   #:use-module (burl launcher palette)
   #:use-module (burl launcher world)
+  #:use-module (burl motion)
   #:autoload (burl launcher query) (parse-query query-mode query-text query-segments
                                     segment-kinds segment-category segment-term
                                     complete-query kind-keyword)
@@ -966,7 +967,10 @@
                  #:view (get m 'view)
                  #:heat (get m 'heat)
                  #:command (get m 'command)
-                 #:closing? (launcher-closing? m))))
+                 #:closing? (launcher-closing? m)
+                 #:still? (motion-paused?)
+                 #:sway? (ambience? 'sway)
+                 #:grow? (ambience? 'grow))))
 
 (define (preview-layer m)
   (let ((node (current-node m)))
@@ -1035,7 +1039,8 @@
     (list->vector
      (append
       (sky-nodes width height #:shaders? (get m 'shaders?) #:camera? (and model #t)
-                 #:closing? (launcher-closing? m) #:phase (get m 'phase))
+                 #:closing? (launcher-closing? m) #:phase (get m 'phase)
+                 #:still? (or (motion-paused?) (not (ambience? 'sway))))
       (if model (graph-nodes width height (wire m) (graph-wire m)) '())
       (if model (preview-layer m) '())
       (if (null? choices)

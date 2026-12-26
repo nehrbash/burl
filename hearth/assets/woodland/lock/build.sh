@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the lock screen's dream artwork from the QML shell's.
+# Regenerates the lock screen's dream artwork from Burl's source art.
 # Needs ImageMagick. Usage: ./build.sh [BURL_CHECKOUT]
 set -eu
 out=$(cd "$(dirname "$0")" && pwd)

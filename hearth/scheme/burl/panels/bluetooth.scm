@@ -23,11 +23,11 @@
             bluetooth-inventory bluetooth-action! bluetooth-pending bluetooth-status
             bluetooth-discoverable bluetooth-set-adapter! bluetooth-refresh-adapter!
             bluetooth-auto-enable? bluetooth-toggle-auto-enable! bluetooth-poll!
-            parse-discoverable))
+            parse-discoverable bluetooth-animate!))
 
 (define-record-type <bluetooth-ui>
   (%make-ui envelope challenge entry keyboard adapter-page pending serial status buttons watermark
-            start poll store jobs discoverable refreshed)
+            start poll store jobs discoverable refreshed arrivals)
   bluetooth-ui?
   (envelope envelope set-envelope!) (challenge bluetooth-challenge set-challenge!)
   (entry bluetooth-entry set-entry!) (keyboard keyboard set-keyboard!)
@@ -38,11 +38,13 @@
   (jobs jobs set-jobs!)
   ;; #t, #f or `unknown; BlueZ's snapshot does not carry it.
   (discoverable bluetooth-discoverable set-discoverable!)
-  (refreshed refreshed set-refreshed!))
+  (refreshed refreshed set-refreshed!)
+  (arrivals arrivals set-arrivals!))    ; only for a host that ticks
+(define (bluetooth-animate! model) (set-arrivals! model (make-arrivals)))
 (define* (make-bluetooth-ui #:key (start start-program) (poll poll-program)
                             (store (delay (make-store))))
   (%make-ui #f #f "" 0 0 #f 0 "Waiting for Bluetooth worker" '() -1
-            start poll store '() 'unknown #f))
+            start poll store '() 'unknown #f #f))
 
 ;;; Adapter settings the worker does not expose
 
@@ -195,7 +197,12 @@
           (cons "Remove" (list 'action path '((action . "remove")))))))
 
 (define (bluetooth-nodes model)
-  (let ((actions '()) (idle? (not (pending model))))
+  (let* ((actions '()) (idle? (not (pending model)))
+         (away (pk-arrive! (arrivals model)
+                           (if (bluetooth-challenge model)
+                               '()
+                               (map (lambda (device) (field device "path"))
+                                    (inventory model "devices"))))))
     (define (act key action)
       (set! actions (acons key action actions))
       key)
@@ -221,11 +228,18 @@
              (trusted? (eq? (field device "trusted") #t))
              (icon (field device "icon"))
              (actions-of (map cdr (device-actions device))))
+        ;; The connect button spins while connecting, the pair button while pairing.
+        (define (busy-with? . kinds)
+          (and (pending model)
+               (equal? (assoc-ref (pending model) 'path) (field device "path"))
+               (member (assoc-ref (pending model) 'kind) kinds)
+               #t))
         (define (icon-action number name . options)
           (let ((key (format #f "device-~a-~a" index number)))
             (when idle? (act key (list-ref actions-of number)))
             (apply pk-icon-button key name #:enabled? idle? #:size 30 options)))
-        (layout-row (string-append "device-card-" suffix) '((align . "center") (gap . 4) (min_height . 40))
+        (pk-arriving
+         (layout-row (string-append "device-card-" suffix) '((align . "center") (gap . 4) (min_height . 40))
           (pk-icon (format #f "device-~a-icon" index)
                    (bluetooth-device-icon (if (string? icon) icon ""))
                    #:color (theme-color (if connected? 'primary 'text-muted)))
@@ -234,10 +248,12 @@
             (layout-text (format #f "device-~a" index) (clean (field device "alias"))
                          #:color (theme-color (if connected? 'primary 'text)))
             (pk-caption (format #f "address-~a" index) (device-summary device)))
-          (icon-action 0 (if connected? "link_off" "link") #:checked? connected?)
-          (and (not (field device "paired")) (icon-action 1 "add"))
+          (icon-action 0 (if connected? "link_off" "link") #:checked? connected?
+                       #:busy? (busy-with? "connect" "disconnect"))
+          (and (not (field device "paired")) (icon-action 1 "add" #:busy? (busy-with? "pair")))
           (icon-action 2 (if trusted? "bookmark" "bookmark_add") #:color (if trusted? 'primary 'text-muted))
-          (icon-action 3 "delete"))))
+          (icon-action 3 "delete"))
+         (and (member (field device "path") away) #t))))
     (define (adapter-section)
       (let ((adapters (inventory model "adapters")))
         (if (null? adapters)
@@ -481,6 +497,8 @@
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
         panel-start! panel-tick!)
+(export panel-capabilities!)
+(define (panel-capabilities! _model capabilities) (pk-capabilities! capabilities))
 (define (panel-start! model _send!) (bluetooth-refresh-adapter! model))
 ;; The tick has no send! of its own, so it reuses the one the last event brought.
 (define bluetooth-senders (make-weak-key-hash-table))
@@ -488,7 +506,10 @@
   (let ((send-worker (panel-send-to send! "bluetooth")))
     (hashq-set! bluetooth-senders model send-worker)
     send-worker))
-(define (make-panel _name) (make-bluetooth-ui))
+(define (make-panel _name)
+  (let ((model (make-bluetooth-ui)))
+    (bluetooth-animate! model)
+    model))
 (define (panel-nodes model) (bluetooth-nodes model))
 (define (panel-data model) (bluetooth-data model))
 (define (panel-worker-specs _model) (list (panel-worker "bluetooth" "hearth-bluetooth" #())))
@@ -516,6 +537,7 @@
       (bluetooth-refresh-adapter! model))
     (when (or (not (refreshed model)) (>= (- now (refreshed model)) 5000))
       (set-refreshed! model now))
-    (or programs
+    (or (pk-arrivals-settle! (arrivals model))
+        programs
         (not (equal? challenge-before (bluetooth-challenge model)))
         (not (equal? status-before (status model))))))

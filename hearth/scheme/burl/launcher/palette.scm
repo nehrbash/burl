@@ -15,7 +15,7 @@
   (theme-linear-color
    (list->vector (append (map (lambda (value) (/ value 255.0)) (channels hex)) (list alpha)))))
 
-;; Mixed as sRGB, like the QML shell's colours.
+;; Mixed as sRGB.
 (define (mix-hex a b amount)
   (apply format #f "~2,'0x~2,'0x~2,'0x"
          (map (lambda (x y) (inexact->exact (round (+ (* x (- 1 amount)) (* y amount)))))
@@ -26,8 +26,8 @@
   (let ((color (theme-color name)))
     (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha)))
 
-;; Light over dark blended in linear space looks stronger than the QML shell's sRGB
-;; blend; this is about the same look for its ALPHA.
+;; Light over dark blended in linear space looks stronger than an sRGB blend;
+;; this is about the look ALPHA has there.
 (define (veil alpha) (expt alpha 1.6))
 
 ;; Changes whenever another scheme is installed.

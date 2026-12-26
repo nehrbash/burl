@@ -279,7 +279,7 @@
   (let ((value (false-if-exception (json-string->scm (read-bounded path max-response-bytes)))))
     (if (list? value) value '())))
 
-;; Re-read before writing: the QML shell shares this file.
+;; Re-read before writing: every media panel's worker shares this file.
 (define (write-lyrics-pref! path key offset backend id)
   (let* ((map (read-lyrics-map path))
          (entry `(("offset" . ,offset) ("backend" . ,backend) ("id" . ,id))))

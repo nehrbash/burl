@@ -1,6 +1,5 @@
-// The lock backdrop: Dreamscape.qml's shading over AstralScene.qml's "dream"
-// scene. Everything composites in sRGB, as Qt Quick blends it, and is
-// converted to linear once at the end.
+// The lock backdrop. Everything composites in sRGB and is converted to linear
+// once at the end.
 // image0 dream clouds, image1 veil clouds (8x4 frames), image2 fragments
 // (3x3), image3 cloud island and glass shards.
 // u.progress is the arrival, 0..1. params[0].x is how much of the wallpaper

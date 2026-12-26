@@ -1,5 +1,12 @@
-(use-modules (burl bar) (burl icons) (srfi srfi-1) (srfi srfi-13))
+(use-modules (burl bar) (burl icons) (burl motion) (srfi srfi-1) (srfi srfi-13))
 (define (check value message) (unless value (error message)))
+
+;; The machine's power and game state must not still the bar under test.
+(define scratch (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/burl-bar-XXXXXX")))
+(setenv "XDG_STATE_HOME" scratch)
+(setenv "XDG_CONFIG_HOME" scratch)
+(unsetenv "BURL_NO_AMBIENT")
+(motion-sysfs-root scratch)
 (define (node* nodes key) (find (lambda (n) (equal? key (assq-ref n 'key))) (vector->list nodes)))
 (define (get n key) (and n (assq-ref n key)))
 (define (keys nodes) (map (lambda (n) (get n 'key)) (vector->list nodes)))
@@ -84,6 +91,31 @@
  '(720 1080 1440 2160))
 
 ;; Status glyphs
+;; Cards gliding and coming in
+(let* ((motion (make-bar-motion))
+       (scene (lambda (monitors . workspaces)
+                (bar-nodes #:monitor "DP-1" #:width 60 #:height 1440 #:clock clock #:now-ms now
+                           #:motion motion
+                           #:services
+                           (list (cons "hyprland"
+                                       (envelope "hyprland"
+                                                 `(("instance" . "x") ("monitors" . ,monitors)
+                                                   ("workspaces" . ,(list->vector workspaces)))))))))
+       (one (vector (monitor "DP-1" #t 1 'null)))
+       (special (workspace -98 "special:mini" "DP-1" 1)))
+  (check (not (get (node* (scene one special) "ws:-98:seal") 'offset)) "the first cards just appear")
+  (check (not (bar-motion-settle! motion)) "nothing to settle at rest")
+  (let ((lifted (scene one (workspace 2 "2" "DP-1" 1) special)))
+    (check (equal? #(0.0 -13.0) (get (node* lifted "ws:3:hit") 'offset))
+           "a card below an occupied one starts where it was")
+    (check (not (get (node* lifted "ws:1:hit") 'offset)) "a card that did not move stays"))
+  (check (bar-motion-settle! motion) "the lifted cards have to be drawn again")
+  (check (not (get (node* (scene one (workspace 2 "2" "DP-1" 1) special) "ws:3:hit") 'offset))
+         "settled cards are not offset")
+  (let ((come (scene one (workspace 2 "2" "DP-1" 1) special (workspace -97 "special:music" "DP-1" 0))))
+    (check (= 0 (vector-ref (get (node* come "ws:-97:seal") 'color) 3)) "a new card starts unseen"))
+  (check (bar-motion-settle! motion) "the new card has to be drawn again"))
+
 (define (node-state kind name volume mute)
   `(("kind" . ,kind) ("ready" . #t) ("name" . ,name) ("mute" . ,mute)
     ("channel_volumes_linear" . ,(vector volume volume))))

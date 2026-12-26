@@ -53,6 +53,17 @@
        "active label follows")
 (check (node "kblayout-switch-0") "the previous layout returns to the list")
 
+(kblayout-animate! model)
+(check (not (kblayout-settle! model)) "the label already shown popped")
+(kblayout-nodes model)
+(check (kblayout-settle! model) "rows did not come in")
+(kblayout-nodes model)
+(check (kblayout-activate! model "kblayout-switch-0") "switch back")
+(check (= 0 (vector-ref (assq-ref (node "kblayout-active-label") 'color) 3))
+       "the new label does not pop in")
+(check (kblayout-settle! model) "nothing to settle after a switch")
+(check (not (kblayout-settle! model)) "a settled panel kept redrawing")
+
 (define broken
   (make-kblayout-ui #:query (const #f) #:switch (const #f) #:rules (lambda () "")))
 (check (not (kblayout-refresh! broken)) "no compositor, no change")

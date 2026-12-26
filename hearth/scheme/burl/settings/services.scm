@@ -114,7 +114,7 @@
                (delete-duplicates
                 (append (players model) (if (string=? current "") '() (list current))))))))
 
-;; An unknown GPU string means "None", as the QML page reads it.
+;; An unknown GPU string means "None".
 (define (gpu-value model)
   (let ((text (string-upcase (get model '("services" "gpuType") ""))))
     (cond ((member text '("" "NVIDIA" "GENERIC")) text)

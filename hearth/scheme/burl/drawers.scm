@@ -18,8 +18,6 @@
 ;; output's panels, whose backgrounds merge into the border:
 ;;   hearth run DIR/scheme/burl/drawers.scm --surface overlay --host --channel drawers
 ;;     --monitor OUT --config DIR -- OUT [BAR-EDGE BAR-THICKNESS]
-;; A layer surface started with `-- exclude` draws nothing and only reserves
-;; its edge, so tiled windows stay inside the border.
 
 (define channel "drawers")
 (define ping-interval-ms 250)
@@ -99,8 +97,17 @@
                      (map zone-node (edges-zones config width height)))))))
 
 ;; A press on an edge zone must not move the keyboard here: Escape would then
-;; end the whole controller.
-(define (drawers-data) '((input_region . "nodes") (keyboard . "none")))
+;; end the whole controller. Tiled windows stay inside the border; the bar
+;; reserves its own edge.
+(define (drawers-data config)
+  `((input_region . "nodes") (keyboard . "none")
+    (reserve . ,(list->vector
+                 (map (lambda (side inset)
+                        (if (equal? side (edges-ref config 'bar-edge))
+                            0
+                            (inexact->exact (round inset))))
+                      '("left" "top" "right" "bottom")
+                      (edges-insets config))))))
 
 ;;; Drawers
 
@@ -185,27 +192,14 @@
       (("--bin" value . rest) (loop rest socket value config))
       (("--config" value . rest) (loop rest socket bin value))
       (("--control" _ . rest) (loop rest socket bin config))
-      (("--" "exclude") (list socket bin config 'exclude))
       (("--" monitor) (list socket bin config 'drawers monitor "left" 60))
       (("--" monitor (and edge (or "left" "right" "top" "bottom")) thickness)
        (let ((size (string->number thickness)))
          (unless (and size (exact-integer? size) (< 0 size 4097))
            (error "Invalid bar thickness" thickness))
          (list socket bin config 'drawers monitor edge size)))
-      (_ (error "Usage: drawers.scm --ui-socket S --bin DIR --config DIR -- MONITOR [BAR-EDGE BAR-THICKNESS] | exclude"
+      (_ (error "Usage: drawers.scm --ui-socket S --bin DIR --config DIR -- MONITOR [BAR-EDGE BAR-THICKNESS]"
                 args)))))
-
-(define (run-exclusion socket)
-  (let ((connection (make-ui-client socket channel
-                                    (vector '((key . "exclusion") (kind . "group")))
-                                    '())))
-    (ui-connect! connection)
-    (let loop ((pinged 0))
-      (let drain () (when (ui-receive connection #:timeout 0) (drain)))
-      (let ((now (panel-monotonic-ms)))
-        (when (>= (- now pinged) ping-interval-ms) (ui-send! connection '((type . "ping"))))
-        (select (list (ui-port connection)) '() '() 0 (* 1000 ping-interval-ms))
-        (loop (if (>= (- now pinged) ping-interval-ms) now pinged))))))
 
 ;; A panel unmapped for a capture reports no pointer but is still in use.
 (define (status-inside? reply)
@@ -392,7 +386,7 @@
         (lambda ()
           (when (and (not connection) (>= (now) retry-at))
             (let ((nodes (scene)))
-              (set! connection (make-ui-client socket channel nodes (drawers-data)))
+              (set! connection (make-ui-client socket channel nodes (drawers-data config)))
               (ui-connect! connection)
               (set! keys (keys-of nodes))
               (set! dirty? #f)))
@@ -404,7 +398,7 @@
               (let* ((nodes (scene)) (next (keys-of nodes)))
                 (ui-patch! connection nodes
                            (list->vector (lset-difference equal? keys next))
-                           #:data (drawers-data))
+                           #:data (drawers-data config))
                 (set! keys next)
                 (set! dirty? #f)))))
         (lambda (key . args)
@@ -435,8 +429,6 @@
   (sigaction SIGTERM (lambda (_) (throw 'quit 0)))
   (sigaction SIGINT (lambda (_) (throw 'quit 0)))
   (match (parse-arguments args)
-    ((socket _ _ 'exclude)
-     (catch 'quit (lambda () (run-exclusion socket)) (lambda _ #f)))
     ((socket bin root 'drawers monitor edge thickness)
      (let ((root (canonicalize-path root))
            (shell (or (getenv "BURL_SHELL_JSON")

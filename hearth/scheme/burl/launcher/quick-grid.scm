@@ -1,4 +1,4 @@
-;; Content.qml's quick grid: up to eight twigs on branches above the search bar.
+;; The quick grid: up to eight twigs on branches above the search bar.
 (define-module (burl launcher quick-grid)
   #:use-module (srfi srfi-1)
   #:use-module (burl launcher model)

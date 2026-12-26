@@ -1,5 +1,5 @@
 # The `burl` command: colour scheme generation, wallpaper selection and
-# application theming. The QML shell and bin/ scripts call it as a process.
+# application theming. The desktop and bin/ scripts call it as a process.
 find_package(Qt6 REQUIRED COMPONENTS Core Gui)
 
 set(BURL_CLI_DATA_DIR "${CMAKE_INSTALL_PREFIX}/share/burl/cli"

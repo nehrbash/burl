@@ -4,7 +4,8 @@
   #:use-module (burl tree)
   #:use-module (hearth controls)
   #:use-module (json)
-  #:export (make-fixture fixture-log fixture-exit! wire mpris weather performance-sample))
+  #:export (make-fixture fixture-log fixture-exit! fixture-pause!
+            wire mpris weather performance-sample))
 
 ;; A dashboard whose pages and effects are all fakes, recording into a log.
 
@@ -75,7 +76,11 @@
         ((equal? name "tasks") #f)
         (else (fake-page name))))
 
+(define paused? #f)
+(define (fixture-pause! value) (set! paused? value))
+
 (define* (make-fixture #:key (config '()))
+  (set! paused? #f)
   (set! log '())
   (set! exit-code #f)
   (make-dashboard
@@ -97,6 +102,9 @@
                               '())))
      (set-face . ,(lambda (source home) (record! (list 'set-face source home))))
      (wall . ,(lambda () 1800000000))
+     (still . ,(lambda () paused?))
+     ;; Halfway through every range.
+     (random . ,(lambda () 0.5))
      (uptime . ,(lambda () 93784.0))
      (home . "/home/fixture")
      (desktop . "Hyprland"))))

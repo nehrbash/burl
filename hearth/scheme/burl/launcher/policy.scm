@@ -208,9 +208,11 @@
 (define (option value proc) (if value (proc value) 'null))
 
 ;; VIEW, HEAT and COMMAND are the one-shot requests or #f. CLOSING? reverses the
-;; opening fade.
+;; opening fade, which GROW? allows. STILL? stops every transition, SWAY? the
+;; idle drift.
 (define* (graph-state model #:key (segments '()) filtering? scores matches depths
-                      (places '()) nav view heat command closing?)
+                      (places '()) nav view heat command closing?
+                      still? (sway? #t) (grow? #t))
   (let* ((count (model-count model))
          (scoped? (pair? segments))
          (kinds (append-map (lambda (segment) (assq-ref segment 'kinds)) segments))
@@ -251,11 +253,12 @@
                  (width . 260) (size . 14) (hover_size . 16) (gap . 8)
                  (color . ,(ui 'text)) (outline . ,(scheme-ink "surface" "111319"))
                  (font_family . "Burl Sans")))
-      (orbit . #t)
-      (motion . #t)
+      (orbit . ,(and sway? (not still?)))
+      (motion . ,(not still?))
       (fade . ,(if closing?
-                   '((from . 1) (to . 0) (ms . 300) (easing . "in_cubic"))
-                   '((from . 0) (to . 1) (ms . 500) (easing . "out_cubic"))))
+                   `((from . 1) (to . 0) (ms . ,(if grow? 300 0)) (easing . "in_cubic"))
+                   ;; Edges draw outwards with it.
+                   `((from . 0) (to . 1) (ms . ,(if grow? 650 0)) (easing . "out_cubic"))))
       ,@(if heat `((heat . ,heat)) '())
       ,@(if view `((view . ,view)) '())
       ,@(if command `((command . ,command)) '()))))

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Satty's copy-command: reads the annotated PNG on stdin and copies it to the
 # clipboard, run through burl-polish (rounded corners, drop shadow) when the
-# Screenshots service's polish toggle is on.
+# capture panel's polish toggle is on.
 #
-# The state file is services/Screenshots.qml's; keep the two in sync.
+# The capture worker writes the state file; hearth/scheme/burl/region.scm names it.
 
 set -eu
 

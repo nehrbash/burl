@@ -1,4 +1,4 @@
-;; ActionsOverlay.qml: the parchment-framed list above the search bar.
+;; The parchment-framed list of actions above the search bar.
 (define-module (burl launcher actions-sheet)
   #:use-module (srfi srfi-1)
   #:use-module (burl launcher palette)

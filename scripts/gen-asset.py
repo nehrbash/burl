@@ -21,7 +21,7 @@ for small chrome: a 1024px illustration minified past ~4x averages into blobs â€
 fine detail dies and any paint close in value to its background disappears.
 
   target <= ~64px (icons, rings, frames, badges)  -> hand-author an SVG at the
-                                                     render size, or a QML Shape
+                                                     render size, or a layout path
   target >  ~64px (illustrations, textures)       -> generate here
 
 Reference for hand-authored chrome, read it before authoring:

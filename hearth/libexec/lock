@@ -1,0 +1,48 @@
+#!/bin/sh
+# Locks the session and returns once it is unlocked: lock [--resume]
+# A lock that ends without an unlock is started again. While locked,
+# $XDG_RUNTIME_DIR/burl-lock-on-start exists; greetd's warm login creates it
+# too, and --resume locks only when it is there.
+# Fails when the session could not be locked.
+root=$(cd "$(dirname "$0")/.." && pwd)
+PATH="${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
+export PATH
+flag=${XDG_RUNTIME_DIR:?}/burl-lock-on-start
+
+case "${1:-}" in
+  --resume) [ -e "$flag" ] || exit 0 ;;
+  '') ;;
+  *) echo "usage: lock [--resume]" >&2; exit 2 ;;
+esac
+
+umask 077
+mkdir -p "$XDG_RUNTIME_DIR/hearth"
+exec 9>"$XDG_RUNTIME_DIR/hearth/lock-guard"
+flock -n 9 || exit 0
+echo locked >"$flag"
+
+if [ -f "$root/pam.d/lock" ]; then
+  set -- --service lock --config-dir "$root/pam.d"
+else
+  set -- --service xlock
+fi
+
+failures=0
+while :; do
+  # The lock must not hold the guard: its unlock hook can outlive it.
+  if "${HEARTH_BIN:+$HEARTH_BIN/}hearth-lock" "$@" --config "$root" 9>&-; then
+    rm -f "$flag"
+    exit 0
+  fi
+  # Behind a compositor that stays locked there is nothing to see, only no way in.
+  if [ "$(hyprctl locked 2>/dev/null)" = true ]; then
+    failures=0
+  else
+    failures=$((failures + 1))
+    if [ "$failures" -ge 5 ]; then
+      echo "lock: the session could not be locked" >&2
+      exit 1
+    fi
+  fi
+  sleep 1
+done

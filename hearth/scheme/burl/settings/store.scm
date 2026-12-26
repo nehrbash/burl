@@ -8,7 +8,7 @@
             json-ref json-set read-json-document write-file-atomically
             start-program poll-program make-directories clear-video-wallpaper!))
 
-;; The user settings file the QML shell reads and writes.  Objects are alists
+;; The user settings file, shell.json.  Objects are alists
 ;; with string keys, arrays are vectors and JSON null is the symbol `null`.
 
 (define max-document-bytes (* 4 1024 1024))
@@ -164,7 +164,7 @@
                (set-read-error! store (error-text key arguments))))
            #t))))
 
-;; The desktop defaults the QML shell loads underneath shell.json.
+;; The desktop defaults underneath shell.json.
 (define (defaults-path settings)
   (let ((named (getenv "BURL_DEFAULTS_FILE")))
     (if (and named (not (string-null? named)))
@@ -191,7 +191,7 @@
         (json-ref (store-defaults store) path default)
         value)))
 
-;; Reads the file again first, so a change the QML shell made since the last
+;; Reads the file again first, so a change another process made since the last
 ;; refresh survives.
 (define (store-set! store path value)
   (catch #t

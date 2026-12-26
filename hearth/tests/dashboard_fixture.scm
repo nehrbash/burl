@@ -13,6 +13,7 @@
 (define model (make-fixture))
 (dashboard-start! model (lambda _ #t))
 (dashboard-viewport! model 1920 1080)
+((assq-ref tree-room (quote capabilities)) model (quote ("shader")))
 (dashboard-tick! model 1000)
 (dashboard-tick! model 2000)
 (dashboard-message! model "media:media" (wire mpris))

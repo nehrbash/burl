@@ -1,19 +1,17 @@
 #!/bin/sh
 # Report each Guix channel's local commit against its upstream tip, as JSON.
 #
-# Emitted for burl's Guix settings page (modules/nexus/pages/GuixPage.qml); a
-# standalone script rather than QML plumbing so it can be run and diffed by
-# hand:  guix-channel-status | jq .
+# Run by hand:  guix-channel-status | jq .
 #
 # Fields per channel: name url branch local upstream behind current
 #   upstream/behind are null when --local-only is passed or the remote is
-#   unreachable — the page distinguishes "not checked yet" from "up to date".
+#   unreachable.
 #
 # `behind' comes from Guix's OWN per-channel git cache under
 # ~/.cache/guix/checkouts, located by matching each checkout's origin URL (guix
 # names those directories by a hash of the URL, which is not reproducible from
-# shell). No clone of our own, but it does need a fetch, which is why the whole
-# upstream check costs seconds and the page only runs it on demand.
+# shell). No clone of our own, but it does need a fetch, so the whole upstream
+# check costs seconds.
 set -eu
 
 local_only=0

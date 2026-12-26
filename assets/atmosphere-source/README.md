@@ -3,13 +3,13 @@ Four Blender volumes supply independently billowing cloud banks. Tree and sky ba
 Render with Blender 4.5:
 
 ```sh
-blender -b --gpu-backend vulkan --python files/burl/scripts/render-atmospheres.py -- --output /tmp/clouds --scene tree
-ffmpeg -y -start_number 1 -i /tmp/clouds/tree-%03d.png -vf tile=8x4 -frames:v 1 files/burl/assets/images/nocturne/tree-clouds.png
+blender -b --gpu-backend vulkan --python scripts/render-atmospheres.py -- --output /tmp/clouds --scene tree
+ffmpeg -y -start_number 1 -i /tmp/clouds/tree-%03d.png -vf tile=8x4 -frames:v 1 assets/images/nocturne/tree-clouds.png
 ```
 
 Repeat for `veil`, `sky`, and `dream`. Copy the saved `.blend` files here. Each 10240×2880 atlas holds 32 frames at 1280×720. Runtime interpolation blends adjacent frames, including the loop seam. Playback stops while hidden, under reduced motion, or in game mode.
 
-`AstralScene.qml` composes three architectural depth groups with separate
+The launcher's sky composes three architectural depth groups with separate
 camera travel and independent drift. The 3762×3762 `astral-fragments.png` atlas
 contains six ruins, two planets, and the throne/table in a 3×3 grid. Each
 1254×1254 cell is generated separately, then packed without resampling. The
@@ -28,8 +28,7 @@ game mode is active. Decorations do not accept input.
 
 The cutout assets were generated with the built-in image tool; complete
 prompts live here under matching names. `cathedral-reference.png` preserves the
-user's style reference. Atlas cell dimensions in AstralFragment
-and AstralGlass must match their source images.
+user's style reference.
 
 Sky uses distant planets and low cloud banks with small cathedral tips; the tree
 room descends with its host during ascent. The lunar shader shades the crimson

@@ -1,6 +1,7 @@
-// LunarMoon.qml with lunar-moon.frag: glow, two seals and the phase-shaded art,
-// composited in sRGB as Qt Quick blends them.
-// image0 is the painted moon; params[0] = (phase, diameter, centre x, centre y).
+// The launcher's moon: glow, two seals and the phase-shaded art, composited in
+// sRGB.
+// image0 is the painted moon; params[0] = (phase, diameter, centre x, centre y)
+// and params[1].x holds the clock still.
 
 const TAU: f32 = 6.28318530718;
 
@@ -24,7 +25,7 @@ fn stroke(distance: f32, px: f32) -> f32 {
     return clamp(1.0 - abs(distance) / px, 0.0, 1.0);
 }
 
-// CelestialSeal.qml in units of the moon's diameter; `px` is one pixel.
+// A celestial seal in units of the moon's diameter; `px` is one pixel.
 fn seal(p: vec2<f32>, diameter: f32, rotation: f32, px: f32) -> f32 {
     let q = turn(p, -rotation);
     let r = length(q);
@@ -80,7 +81,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4(0.0);
     }
     let px = 1.0 / diameter;
-    let ritual = fract(u.age / 48.0) * TAU;
+    let ritual = fract(select(u.age, 0.0, u.params[1].x > 0.5) / 48.0) * TAU;
     let glow = 0.5 + 0.5 * sin(ritual * 8.0);
     let lit = (1.0 - cos(phase * TAU)) / 2.0;
 

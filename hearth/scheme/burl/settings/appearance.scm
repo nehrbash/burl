@@ -143,7 +143,7 @@
                                        #\newline))))
           (and (string-prefix? "/" line) line)))))
 
-;; What Hearth paints is its own selection; without one, the QML shell's.
+;; What Hearth paints is its own selection; without one, the one `burl` made.
 (define (current-wallpaper context)
   (let ((state (xdg context "XDG_STATE_HOME" ".local/state")))
     (or (selection-of (string-append state "/hearth/wallpaper/path.txt"))
@@ -209,21 +209,13 @@
 
 ;;; Featured wallpaper
 
-;; Burl's own wallpaper, from a checkout or the installed QML shell.
+;; Burl's own wallpaper.
 (define (featured-wallpaper context)
   (let* ((module (search-path %load-path "burl/settings/appearance.scm"))
-         (root (and module (dirname (dirname (dirname (dirname (canonicalize-path module)))))))
-         (image "/assets/images/ui/wallpaper.webp"))
-    (find file-exists?
-          (append
-           (let ((named (variable context "BURL_FEATURED_WALLPAPER")))
-             (if named (list named) '()))
-           (if root
-               (list (string-append root image) (string-append (dirname root) image)
-                     (string-append (dirname root) "/qs" image))
-               '())
-           (list (string-append (context-home context) "/.guix-home/profile/share/burl/qs"
-                                image))))))
+         (root (and module (dirname (dirname (dirname (dirname (canonicalize-path module))))))))
+    (find (lambda (path) (and path (file-exists? path)))
+          (list (variable context "BURL_FEATURED_WALLPAPER")
+                (and root (string-append root "/assets/wallpaper.webp"))))))
 
 ;;; Model
 
@@ -616,7 +608,7 @@
   (let* ((finished? (poll-jobs! model))
          (thumbed? (poll-thumbs! model))
          (started? (request-thumbs! model))
-         ;; The QML shell and `burl` change these files behind this window.
+         ;; The wallpaper panel and `burl` change these files behind this window.
          (external? (and (> (- now (checked model)) 1000)
                          (let* ((path (current-wallpaper (context model)))
                                 (moved? (not (equal? path (current model)))))

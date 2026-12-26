@@ -160,6 +160,24 @@
        "Copy")
 
 ;;; Lines stay bounded
+;;; Shell commands run Hearth's own
+(let* ((ran '())
+       (shell-worker
+        (make-worker (make-host #:config-root "/cfg"
+                                #:detach (lambda (argv) (set! ran (cons argv ran)) #t)
+                                #:run (lambda (argv on-exit . _)
+                                        (set! ran (cons argv ran))
+                                        (on-exit 0 "")))
+                     (const #t)))
+       (run (lambda words
+              ((@@ (burl launcher worker) run-command)
+               shell-worker (cons* "burl" "shell" words) (const #t))
+              (car ran))))
+  (check (equal? '("hearth" "panel" "settings" "--config" "/cfg") (run "controlCenter" "open"))
+         "Settings panel not opened")
+  (check (equal? '("/cfg/libexec/session-worker" "ctl" "toggle" "dnd") (run "notifs" "toggleDnd"))
+         "Do not disturb not toggled"))
+
 ;;; Setting a still clears a selected video, but only once the still is up
 (define shell-json (string-append root "/burl/shell.json"))
 (define (select-video!)

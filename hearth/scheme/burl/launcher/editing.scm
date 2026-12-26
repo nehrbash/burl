@@ -1,5 +1,5 @@
-;; Emacs editing for the search field, matching modules/launcher/SearchEditing.js,
-;; and the caret geometry the field is drawn from.
+;; Emacs editing for the search field, and the caret geometry the field is drawn
+;; from.
 (define-module (burl launcher editing)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)

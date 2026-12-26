@@ -6,7 +6,7 @@
   #:use-module (hearth controls)
   #:use-module (services)
   #:use-module (hearth theme)
-  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick!))
+  #:use-module ((burl panels bluetooth) #:hide (make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick! panel-capabilities!))
   #:use-module (json)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 match)
@@ -16,7 +16,7 @@
   #:use-module (srfi srfi-13)
   #:export (make-tray-ui tray-message! tray-nodes tray-data tray-activate! tray-input!
             tray-disconnected! tray-observation tray-publish! run-tray-ui
-            tray-request-menu! tray-open-requested!))
+            tray-request-menu! tray-open-requested! tray-animate! tray-settle!))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (require value message) (unless value (error message)))
@@ -77,14 +77,19 @@
   state)
 
 (define-record-type <tray-ui>
-  (%make-ui envelope pending serial view selected parent menu-open status buttons menu-wait requested)
+  (%make-ui envelope pending serial view selected parent menu-open status buttons menu-wait requested
+            arrivals)
   tray-ui?
   (envelope envelope set-envelope!) (pending pending set-pending!) (serial serial set-serial!)
   (view view set-view!) (selected selected set-selected!)
   (parent parent set-parent!) (menu-open menu-open set-menu-open!)
   (status status set-status!) (buttons buttons set-buttons!) (menu-wait menu-wait? set-menu-wait!)
-  (requested requested set-requested!))
-(define (make-tray-ui) (%make-ui #f #f 0 0 #f #f 0 "Waiting for status notifier host" '() #f #f))
+  (requested requested set-requested!)
+  (arrivals arrivals set-arrivals!))    ; only for a host that ticks
+(define (make-tray-ui) (%make-ui #f #f 0 0 #f #f 0 "Waiting for status notifier host" '() #f #f #f))
+(define (tray-animate! model) (set-arrivals! model (make-arrivals)))
+(define (tray-settle! model) (pk-arrivals-settle! (arrivals model)))
+(define (menu-row-name node) (format #f "menu-~a" (field node "id")))
 
 ;; Opens SERVICE/PATH's menu once the item is first observed; the bar asks for
 ;; this when the user right-clicks an item that exports a dbusmenu.
@@ -201,7 +206,7 @@
                  (and (list? (field item "menu"))
                       (icon-button "menu" "chevron_right" (list 'open item))))))))
     (define (menu-entry item menu node icons?)
-      (let* ((name (format #f "menu-~a" (field node "id")))
+      (let* ((name (menu-row-name node))
              (icon (and (list? (field node "icon")) (field node "icon")))
              (submenu? (equal? (field node "children_display") "submenu"))
              (toggle (field node "toggle_type"))
@@ -253,7 +258,11 @@
               (with-scroll
                 (apply layout-scroll "tray-menu" '((gap . 2) (max_height . 420))
                   (let ((icons? (any (lambda (node) (list? (field node "icon"))) children)))
-                    (map (lambda (node) (menu-entry item menu node icons?)) children)))
+                    (let ((away (pk-arrive! (arrivals model) (map menu-row-name children))))
+                      (map (lambda (node)
+                             (pk-arriving (menu-entry item menu node icons?)
+                                          (and (member (menu-row-name node) away) #t)))
+                           children))))
                 "top" (menu-open model))))))
     (define (item-list)
       (let ((all (items model)))
@@ -432,9 +441,12 @@
 ;;; Panel hooks for (hearth panel-host)
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!)
+(export panel-tick!)
+(define (panel-tick! model _now) (tray-settle! model))
 (define (make-panel _name)
   (let ((model (make-tray-ui))
         (parts (string-split (or (getenv "HEARTH_TRAY_MENU") "") #\newline)))
+    (tray-animate! model)
     (when (= 2 (length parts))
       (tray-request-menu! model (car parts) (cadr parts)))
     model))

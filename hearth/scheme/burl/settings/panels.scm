@@ -19,7 +19,7 @@
 ;; The apps page's worker: the shell starts one per name and tells both pages.
 (define worker "settings-desktop")
 
-;;; Settings shown as rows.  Defaults are those of the QML configuration.
+;;; Settings shown as rows.
 
 (define (switch key label path default . subtext)
   (list 'switch key label path default (and (pair? subtext) (car subtext))))
@@ -312,7 +312,6 @@
   (let ((value (get model '("launcher" "onlyShowWhenFiltered") #())))
     (if (vector? value) (filter string? (vector->list value)) '())))
 
-;; Keep in sync with launcher.actions in the QML shell's launcherconfig.hpp.
 (define default-actions
   (map (match-lambda
          ((name icon description command . rest)
@@ -332,7 +331,7 @@
          ("Lock" "lock" "Lock the current session" ("loginctl" "lock-session"))
          ("Sleep" "bedtime" "Suspend then hibernate" ("suspendThenHibernate"))
          ("Settings" "settings" "Configure the shell"
-          ("qs" "-c" "qs" "ipc" "--any-display" "call" "nexus" "open"))
+          ("burl" "shell" "nexus" "open"))
          ("Web search" "travel_explore" "Search the web (or type ? prefix / press Ctrl+Enter)"
           ("setText" "? ")))))
 

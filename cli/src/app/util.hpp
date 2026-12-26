@@ -23,7 +23,7 @@ public:
     using Error::Error;
 };
 
-// Writes to stdout, which the QML shell parses.
+// Writes to stdout, which the desktop parses.
 void printLine(const std::string& line);
 void printLine(const QString& line);
 

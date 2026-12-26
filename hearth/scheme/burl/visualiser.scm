@@ -1,6 +1,7 @@
 (define-module (burl visualiser)
   #:use-module (burl desktop-clock)
   #:use-module (burl hypr-ipc)
+  #:use-module (burl motion)
   #:use-module (burl scheme-watch)
   #:use-module (burl system-worker)
   #:use-module (burl tokens)
@@ -236,6 +237,8 @@ noise_reduction = 85
         (when (>= (- now polled) windows-poll-ms)
           (set! polled now)
           (let ((next (and (assq-ref options 'enabled)
+                           ;; Hidden also stops cava.
+                           (not (motion-paused?))
                            (visualiser-visible? options (hypr-json "monitors") (hypr-json "clients")
                                                 output))))
             (unless (eq? next visible?)

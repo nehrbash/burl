@@ -1,12 +1,17 @@
 (define-module (burl popout-kit)
   #:use-module (burl icons)
+  #:use-module ((burl list-motion) #:select (faded))
+  #:use-module (burl motion)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
   #:use-module (hearth ui)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
   #:export (tint pk-popout pk-icon pk-layer pk-box pk-icon-button pk-button pk-switch
             pk-toggle-row pk-radio pk-radio-row pk-title pk-heading pk-caption pk-divider
-            pk-slider pk-slider-cell pk-slider-input))
+            pk-slider pk-slider-of pk-slider-input
+            pk-motion? pk-capabilities! pk-shaders? pk-spinner
+            make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving))
 
 ;; The frame draws its corner stars 16 to 20 px in, so content starts past them.
 (define popout-padding 24)
@@ -14,6 +19,69 @@
 (define (tint name opacity)
   (let ((color (theme-color name)))
     (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) opacity)))
+
+;;; Motion
+
+(define (pk-motion?) (and (ambience? 'grow) (not (motion-paused?))))
+
+;; A shader node is rejected by a renderer without a shader root, so it is opt-in.
+(define shaders? #f)
+(define (pk-shaders?) shaders?)
+(define (pk-capabilities! capabilities)
+  (set! shaders? (and (member "shader" capabilities) #t)))
+
+;; A turning arc filling its container; a still ring without shaders.
+(define* (pk-spinner key #:optional (color (theme-color 'primary)))
+  (let ((place '(layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
+    (list
+     (if shaders?
+         `((key . ,key) (kind . "shader") (order . 3) ,place
+           (shader . ((name . "popout-spinner.wgsl") (params . ,color)
+                      (fps . ,(if (pk-motion?) 30 0)))))
+         `((key . ,key) (kind . "rect") (order . 3) (radius . 999) (color . ,(tint 'primary 0.0))
+           (border . ((width . 2) (color . ,color))) ,place)))))
+
+;; The keys of a list as last drawn, and whether some still have to come in.
+(define-record-type <arrivals>
+  (%make-arrivals known entering)
+  arrivals?
+  (known known set-known!)
+  (entering entering set-entering!))
+
+(define (make-arrivals) (%make-arrivals '() '()))
+
+;; KEYS is what is about to be drawn; returns those still to come in.  A host that
+;; never settles passes no TRACKER, and everything is simply there.
+(define (pk-arrive! tracker keys)
+  (if (not tracker)
+      '()
+      (begin
+        (set-entering! tracker
+                       (if (pk-motion?)
+                           (filter (lambda (key)
+                                     (or (member key (entering tracker))
+                                         (not (member key (known tracker)))))
+                                   keys)
+                           '()))
+        (set-known! tracker keys)
+        (entering tracker))))
+
+;; #t when something was waiting and the scene has to be drawn again.
+(define (pk-arrivals-settle! tracker)
+  (and tracker
+       (pair? (entering tracker))
+       (begin (set-entering! tracker '()) #t)))
+
+;; NODES, whose first is the group holding the rest, held faded and low while AWAY?.
+;; The renderer's default transition brings them in once drawn without it.
+(define (pk-arriving nodes away?)
+  (if (not away?)
+      nodes
+      (let ((nodes (faded nodes #t 0)))
+        (cons (append '((offset . #(0 8)) (transitions . ((offset . 0)))) (car nodes))
+              (cdr nodes)))))
+
+;;; Controls
 
 ;; A popout card WIDTH wide and as tall as its CHILDREN. NAME prefixes its keys;
 ;; FOCUS? #f leaves keyboard focus to one of the children.
@@ -53,22 +121,26 @@
   (apply layout-row (string-append key "-box") style children))
 
 (define* (pk-icon-button key name #:key (enabled? #t) (checked? #f) (tonal? #f)
-                         (size 32) (icon-size 18) (color #f))
+                         (size 32) (icon-size 18) (color #f) (fill? #t) (busy? #f))
   (pk-box key `((align . "center") (justify . "center") (width . ,size) (height . ,size)
                 (shrink . 0))
-    (and (or checked? tonal?)
+    (and fill? (or checked? tonal?)
          (layout-fill (string-append key "-bg")
                       (theme-color (if checked? 'primary 'surface-raised)) #:radius (/ size 2)))
+    ;; The glyph stays while busy, so a click in flight still names the same control.
     (pk-icon (string-append key "-icon") name #:size icon-size
-             #:color (theme-color (cond (checked? 'on-primary)
-                                        ((not enabled?) 'text-muted)
-                                        (color color)
-                                        (else 'text))))
+             #:color (let ((ink (cond (checked? 'on-primary)
+                                      ((not enabled?) 'text-muted)
+                                      (color color)
+                                      (else 'text))))
+                       (if busy? (tint ink 0.0) (theme-color ink))))
+    (and busy? (pk-spinner (string-append key "-spinner")
+                           (theme-color (if checked? 'on-primary 'primary))))
     (pk-layer key #:enabled? enabled?)))
 
 ;; STYLE is 'tonal, 'primary, 'plain or 'danger.
 (define* (pk-button key label #:key (icon #f) (style 'plain) (enabled? #t) (layout '())
-                    (text-size (control-font 'normal)))
+                    (text-size (control-font 'normal)) (busy? #f))
   (let ((ink (theme-color (cond ((not enabled?) 'text-muted)
                                 ((eq? style 'primary) 'on-primary)
                                 ((eq? style 'danger) 'on-danger)
@@ -83,21 +155,30 @@
                                         ((danger) 'danger)
                                         (else 'surface-raised)))
                          #:radius 999)
-            (and icon (pk-icon (string-append key "-icon") icon #:size 16 #:color ink))
+            (and icon
+                 (pk-box (string-append key "-glyph")
+                         '((align . "center") (justify . "center") (width . 16) (height . 16)
+                           (shrink . 0))
+                   (pk-icon (string-append key "-icon") icon #:size 16
+                            #:color (if busy? (tint 'text 0.0) ink))
+                   (and busy? (pk-spinner (string-append key "-spinner")))))
             (layout-text (string-append key "-text") label #:size text-size #:color ink)
             (pk-layer key #:enabled? enabled?)))))
 
 (define* (pk-switch key on? #:key (enabled? #t))
+  (define ms (if (pk-motion?) 150 0))
   (pk-box key '((width . 44) (height . 24) (shrink . 0))
     (list `((key . ,(string-append key "-track")) (kind . "rect") (order . -1) (radius . 12)
             (color . ,(theme-color (if on? 'primary 'surface-raised)))
+            (transitions . ((color . ,ms)))
             ,@(if on? '() `((border . ((width . 1) (color . ,(tint 'text-muted 0.5))))))
             (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
     (list `((key . ,(string-append key "-thumb")) (kind . "rect") (order . 1) (radius . 9)
             (color . ,(theme-color (cond (on? 'on-primary) (enabled? 'text-muted)
                                          (else 'bark))))
-            (layout . ((position . "absolute") (left . ,(if on? 23 3)) (top . 3)
-                       (width . 18) (height . 18)))))
+            (offset . ,(vector (if on? 20 0) 0))
+            (transitions . ((offset . ,ms) (color . ,ms)))
+            (layout . ((position . "absolute") (left . 3) (top . 3) (width . 18) (height . 18)))))
     (pk-layer key #:enabled? enabled?)))
 
 (define* (pk-toggle-row key label on? #:key (enabled? #t))
@@ -141,9 +222,8 @@
           (layout . ((height . 1) (shrink . 0) (self . "stretch"))))))
 
 ;;; Sliders
-;; Input events carry surface coordinates only, so a slider is a strip of cells: the
-;; pressed cell locates its left edge and later positions are measured from there.
-(define slider-cells 20)
+
+(define slider-suffix "-slide")
 
 (define* (pk-slider key width fraction #:key (enabled? #t))
   (define (bar suffix left top w h color order)
@@ -151,8 +231,7 @@
             (radius . ,(/ (min w h) 2)) (color . ,color)
             (layout . ((position . "absolute") (left . ,left) (top . ,top)
                        (width . ,w) (height . ,h))))))
-  (let* ((filled (* width (max 0 (min 1 fraction))))
-         (step (/ width slider-cells)))
+  (let ((filled (* width (max 0 (min 1 fraction)))))
     (apply pk-box key `((width . ,width) (height . 24) (shrink . 0))
            (bar "-track" 0 8 width 8 (theme-color 'surface-raised) 0)
            (bar "-fill" 0 8 (max 0.1 filled) 8
@@ -160,40 +239,34 @@
            (bar "-handle" (max 0 (min (- width 4) (- filled 2))) 2 4 20
                 (theme-color (if enabled? 'primary 'text-muted)) 2)
            (if enabled?
-               (map (lambda (i)
-                      (list `((key . ,(format #f "~a-c~a" key i)) (kind . "rect") (order . 5)
-                              (color . ,(tint 'text 0.0)) (input . #t)
-                              (states . ((focus . ((color . ,(tint 'primary 0.25))))))
-                              (layout . ((position . "absolute") (left . ,(* i step)) (top . 0)
-                                         (width . ,step) (height . 24))))))
-                    (iota slider-cells))
+               (list (list `((key . ,(string-append key slider-suffix)) (kind . "rect")
+                             (order . 5) (radius . 6)
+                             (color . ,(tint 'text 0.0)) (input . #t)
+                             (states . ((focus . ((color . ,(tint 'primary 0.25))))))
+                             (layout . ((position . "absolute") (left . 0) (top . 0)
+                                        (width . ,width) (height . 24))))))
                '()))))
 
-;; (SLIDER-KEY . CELL) for a slider's input key, else #f.
-(define (pk-slider-cell key)
-  (let ((at (and (string? key) (string-contains key "-c" (max 0 (- (string-length key) 4))))))
-    (and at
-         (let ((cell (string->number (substring key (+ at 2)))))
-           (and cell (cons (substring key 0 at) cell))))))
+;; The slider an input key belongs to, else #f.
+(define (pk-slider-of key)
+  (and (string? key) (string-suffix? slider-suffix key)
+       (string-drop-right key (string-length slider-suffix))))
 
-;; DRAG is #f or (SLIDER-KEY ORIGIN FRACTION). Returns the next drag and #f,
+;; DRAG is #f or (SLIDER-KEY . FRACTION). Returns the next drag and #f,
 ;; (set KEY FRACTION) or (step KEY TENTHS).
-(define (pk-slider-input drag message width)
+(define (pk-slider-input drag message)
   (define (field name) (ui-field message name))
-  (let* ((cell (pk-slider-cell (field "key")))
-         (key (and cell (car cell)))
+  (let* ((key (pk-slider-of (field "key")))
          (event (field "event"))
-         (x (field "x")))
-    (define (at origin) (max 0 (min 1 (/ (- x origin) width))))
+         (within (field "within"))
+         (fraction (and (vector? within) (max 0 (min 1 (vector-ref within 0))))))
     (cond
      ((not key) (values drag #f))
-     ((and (equal? event "press") (real? x))
-      (let ((fraction (/ (+ (cdr cell) 0.5) slider-cells)))
-        (values (list key (- x (* fraction width)) fraction) (list 'set key fraction))))
-     ((and (member event '("drag" "release")) (real? x) drag (equal? (car drag) key))
-      (let ((fraction (at (cadr drag))))
-        (values (and (equal? event "drag") (list key (cadr drag) fraction))
-                (list 'set key fraction))))
+     ((and (equal? event "press") fraction)
+      (values (cons key fraction) (list 'set key fraction)))
+     ((and (member event '("drag" "release")) fraction drag (equal? (car drag) key))
+      (values (and (equal? event "drag") (cons key fraction))
+              (list 'set key fraction)))
      ((member event '("release" "cancel")) (values #f #f))
      ((equal? event "scroll")
       (let ((steps (or (field "steps_y") 0)))
@@ -203,7 +276,5 @@
       (let ((name (field "name")))
         (values drag (cond ((equal? name "Left") (list 'step key -0.5))
                            ((equal? name "Right") (list 'step key 0.5))
-                           ((member name '("Return" "space"))
-                            (list 'set key (/ (+ (cdr cell) 1) slider-cells)))
                            (else #f)))))
      (else (values drag #f)))))

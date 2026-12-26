@@ -150,4 +150,7 @@
   (check (eq? (picker-phase model) 'closing) "closes")
   (check (not (result model "captured")) "the late result is ignored"))
 
+(check (eq? 'null (assq-ref ((module-ref (resolve-module '(burl region)) 'panel-data) #f) 'reveal))
+       "a hosted picker must not be revealed")
+
 (display "Area picker tests passed\n")

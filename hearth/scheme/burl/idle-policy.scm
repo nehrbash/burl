@@ -9,7 +9,6 @@
 ;; restarting it when they change.  Lid settings are burl-session's.
 
 (define poll-seconds 2)
-(define default-lock "hearth-lock --service xlock")
 
 (define (dpms state)
   (format #f "hyprctl dispatch 'hl.dsp.dpms({ action = \"~a\" })'" state))
@@ -25,7 +24,7 @@
 (define (field object key)
   (and (pair? object) (let ((entry (assoc key object))) (and entry (cdr entry)))))
 
-;; The shell command for an idle action of the QML schema: a shorthand, a
+;; The shell command for an idle action in shell.json: a shorthand, a
 ;; compositor dispatch or an argument list.  #f when there is nothing to run.
 (define (action-command action lock)
   (cond ((equal? action "lock") lock)
@@ -74,7 +73,7 @@
 
 ;; The `hearth-idle` arguments for SETTINGS.  AWAKE is the program that runs a
 ;; command unless keep awake is on.
-(define* (idle-arguments settings awake #:key (lock default-lock))
+(define (idle-arguments settings awake lock)
   (define (flag key default)
     (let ((value (burl-setting settings (list "general" "idle" key) default)))
       (if (boolean? value) value default)))
@@ -109,7 +108,7 @@
       (const #t)
       (lambda ()
         (let loop ()
-          (let ((wanted (idle-arguments (load-burl-settings) awake #:lock lock)))
+          (let ((wanted (idle-arguments (load-burl-settings) awake lock)))
             (when (and child (not (running? child)))
               (set! child #f))
             (when (and child (not (equal? wanted current)))
@@ -129,7 +128,9 @@
      (sigaction SIGINT (lambda (_) (throw 'quit 0)))
      (catch 'quit
        (lambda ()
-         (supervise hearth-idle awake (or (getenv "BURL_LOCK_COMMAND") default-lock)))
+         (supervise hearth-idle awake
+                    (or (getenv "BURL_LOCK_COMMAND")
+                        (quoted (string-append (dirname awake) "/lock")))))
        (const #f)))
     (_ (display "Usage: idle-policy [HEARTH-IDLE]\n" (current-error-port))
        (exit 2))))

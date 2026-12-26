@@ -1,40 +1,20 @@
 #!/bin/sh
-# Animated (video) wallpaper control for burl.
+# Prints a still frame of a video, for `burl wallpaper` to derive colours from.
 #
-# Usage:
-#   burl-video-wallpaper -f <video>        set a video wallpaper
-#   burl-video-wallpaper -c                clear it (back to stills)
-#   burl-video-wallpaper -s                show current state
-#   burl-video-wallpaper -r <speed>        playback speed (1.0 = native,
-#                                          0.5 = half); applied live
-#   burl-video-wallpaper -T <video>        print the cached palette frame for
-#                                          <video>, extracting it if needed,
-#                                          and change nothing else
-#   burl-video-wallpaper -f <video> -F     force re-extraction of the frame
+# Usage: burl-video-wallpaper -T VIDEO [-F]
+#   -F extracts the frame again even when it is cached.
 #
-# burl owns the mpvpaper process and the selection (shell.json's
-# background.video), so -f/-c/-s/-r are thin wrappers over its IPC — the shell
-# has to be running for them to work.  See services/Wallpapers.qml.
+# The frame is ffmpeg's most representative one shortly after the start, since
+# a clip may fade in from black.
 #
-# -T is the exception, and the reason this script still exists: burl derives
-# its whole Material You scheme from the wallpaper *image*, a video has no
-# still, and pulling one out needs ffmpeg.  Frame choice: seek 10% into the
-# clip (capped at 5s) so a fade-in from black is not what gets sampled, then
-# let ffmpeg's `thumbnail' filter pick the most representative frame out of the
-# next 100.  Never frame 0.
-#
-# Frames live under $XDG_STATE_HOME, not $XDG_CACHE_HOME: `burl wallpaper -f
-# "$frame"' points path.txt (the picker's "current" and the still-image
-# fallback) straight at this file, so in the cache dir a routine cache clean
-# would leave path.txt dangling at a deleted file — non-empty, so the fallback
-# in Wallpapers.qml never fires, and the image just fails to load.
+# Frames live under $XDG_STATE_HOME, not $XDG_CACHE_HOME: the selected
+# wallpaper's path names one, and would dangle after a cache clean.
 
 set -eu
 
 FRAME_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/burl/video-wallpapers"
 
 VIDEO=
-ACTION=show
 FORCE=0
 
 die() {
@@ -47,24 +27,13 @@ usage() {
     exit "${1:-0}"
 }
 
-# burl's IPC. Fails loudly rather than silently doing nothing when the shell
-# is down, since every action but -T depends on it.
-ipc() {
-    burl-shell ipc --any-display call wallpaper "$@" ||
-        die "could not reach burl (is the shell running?)"
-}
-
 abspath() {
     (cd "$(dirname "$1")" && printf '%s/%s' "$(pwd -P)" "$(basename "$1")")
 }
 
 while [ $# -gt 0 ]; do
     case $1 in
-        -f|--file)  ACTION=set; VIDEO=${2:?-f needs a path}; shift 2 ;;
-        -c|--clear) ACTION=clear; shift ;;
-        -s|--show)  ACTION=show; shift ;;
-        -r|--speed) ACTION=speed; SPEED=${2:?-r needs a number}; shift 2 ;;
-        -T|--thumb) ACTION=thumb; VIDEO=${2:?-T needs a path}; shift 2 ;;
+        -T|--thumb) VIDEO=${2:?-T needs a path}; shift 2 ;;
         -F|--force) FORCE=1; shift ;;
         -h|--help)  usage 0 ;;
         *)          die "unknown argument: $1 (try -h)" ;;
@@ -111,38 +80,6 @@ palette_frame() {
     echo "$frame"
 }
 
-case $ACTION in
-    thumb)
-        [ -f "$VIDEO" ] || die "no such file: $VIDEO"
-        palette_frame "$(abspath "$VIDEO")"
-        ;;
-    set)
-        [ -f "$VIDEO" ] || die "no such file: $VIDEO"
-        # Absolute: burl reads this path with a different working directory.
-        VIDEO=$(abspath "$VIDEO")
-        # Warm the frame cache here so the shell's own -T call is instant, and
-        # so a bad file fails with ffmpeg's reason instead of silently.
-        palette_frame "$VIDEO" >/dev/null
-        ipc setVideo "$VIDEO"
-        echo "video wallpaper: $VIDEO"
-        ;;
-    clear)
-        ipc clearVideo
-        echo "video wallpaper cleared"
-        ;;
-    speed)
-        case $SPEED in
-            ''|*[!0-9.]*|*.*.*) die "speed must be a number, e.g. 0.5 (got: $SPEED)" ;;
-        esac
-        ipc setVideoSpeed "$SPEED"
-        echo "playback speed: $SPEED"
-        ;;
-    show)
-        video=$(ipc getVideo)
-        if [ -n "$video" ]; then
-            echo "video: $video"
-        else
-            echo "video: (none — still-image mode)"
-        fi
-        ;;
-esac
+[ -n "$VIDEO" ] || usage 2
+[ -f "$VIDEO" ] || die "no such file: $VIDEO"
+palette_frame "$(abspath "$VIDEO")"

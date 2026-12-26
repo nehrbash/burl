@@ -15,7 +15,8 @@
   #:export (make-network-ui network-ui-update! network-ui-nodes network-ui-data
             network-ui-activate! network-ui-input! network-ui-password!
             network-ui-cancel! network-ui-disconnected! network-ui-tick!
-            network-ui-status network-ui-password-pending? network-ui-scanning?))
+            network-ui-status network-ui-password-pending? network-ui-scanning?
+            network-ui-animate!))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (require value message) (unless value (error message)))
@@ -27,17 +28,27 @@
 (define (now-ms) (let ((time (gettimeofday))) (+ (* 1000 (car time)) (quotient (cdr time) 1000))))
 
 (define-record-type <network-ui>
-  (%make-ui envelope pending serial view status buttons password-target password-entry deadline scan-target password-ready)
+  (%make-ui envelope pending serial view status buttons password-target password-entry deadline scan-target password-ready
+            busy arrivals)
   network-ui?
   (envelope envelope set-envelope!) (pending pending set-pending!)
   (serial serial set-serial!) (view view set-view!)
   (status network-ui-status set-status!)
   (buttons buttons set-buttons!) (password-target password-target set-password-target!)
   (password-entry password-entry set-password-entry!) (deadline deadline set-deadline!)
-  (scan-target scan-target set-scan-target!) (password-ready password-ready? set-password-ready!))
+  (scan-target scan-target set-scan-target!) (password-ready password-ready? set-password-ready!)
+  (busy busy set-busy!)               ; the row the last connection change was asked of
+  (arrivals arrivals set-arrivals!))  ; only for a host that ticks
+
+(define (network-ui-animate! model) (set-arrivals! model (make-arrivals)))
+
+;; Passwords past this many characters are drawn as one line of bullets.
+(define max-dots 32)
+(define transitional-states
+  '("prepare" "config" "need_auth" "ip_config" "ip_check" "secondaries" "deactivating"))
 
 (define (make-network-ui)
-  (%make-ui #f #f 0 0 "Waiting for NetworkManager" '() #f "" #f #f #f))
+  (%make-ui #f #f 0 0 "Waiting for NetworkManager" '() #f "" #f #f #f #f #f))
 (define (network-ui-password-pending? model) (password-ready? model))
 (define (network-ui-scanning? model) (and (scan-target model) #t))
 (define (same-access-point? snapshot expected)
@@ -178,16 +189,35 @@
 
 (define (network-ui-nodes model)
   (let* ((actions '()) (current (state model))
-         (idle? (not (pending model))))
+         (idle? (not (pending model)))
+         (dots (if (password-ready? model) (string-length (password-entry model)) 0))
+         (dot-keys (if (<= dots max-dots)
+                       (map (lambda (i) (format #f "password-dot-~a" i)) (iota dots))
+                       '()))
+         (away (pk-arrive! (arrivals model)
+                           (cond ((password-ready? model) (cons "password" dot-keys))
+                                 (current (map (lambda (item) (field item "path"))
+                                               (append (items current "access_points")
+                                                       (ethernet-devices current))))
+                                 (else '())))))
+    (define (arriving id nodes) (pk-arriving nodes (and (member id away) #t)))
+    ;; A row spins while its change is being sent or its device is still settling.
+    (define (loading? id device)
+      (let ((state (field (find (lambda (item) (equal? (field item "path") device))
+                                (items current "devices"))
+                          "state")))
+        (and (equal? (busy model) id)
+             (or (pending model) (member state transitional-states))
+             #t)))
     (define (act name action)
       (let ((key (format #f "view-~a-~a" (view model) name)))
         (when action (set! actions (acons key action actions)))
         key))
     ;; The settings page presses these keys by suffix, so an unusable control is named apart.
-    (define (link-button name linked? action)
+    (define (link-button name linked? action busy?)
       (pk-icon-button (act (if action name (string-append name "-idle")) action)
                       (if linked? "link_off" "link")
-                      #:enabled? (and action #t) #:checked? linked? #:size 30))
+                      #:enabled? (and action #t) #:checked? linked? #:size 30 #:busy? busy?))
     (define (row key icon linked? . children)
       (apply layout-row key '((align . "center") (gap . 8) (min_height . 36))
              (pk-icon (string-append key "-icon") icon
@@ -202,7 +232,8 @@
              (profile (saved-profile current ap))
              (linked? (eq? (field ap "active") #t))
              (known? (or profile (member (field ap "security") '("open" "wpa_psk")))))
-        (row (format #f "ap-card-~a" index) (wifi-icon (field ap "strength")) linked?
+        (arriving (field ap "path")
+         (row (format #f "ap-card-~a" index) (wifi-icon (field ap "strength")) linked?
              (and (not (equal? (field ap "security") "open"))
                   (pk-icon (format #f "ap-lock-~a" index) "lock" #:size 13
                            #:color (theme-color 'text-muted)))
@@ -210,19 +241,23 @@
              (if (or linked? known?)
                  (link-button (format #f "connect-~a" index) linked?
                               (and idle? (or linked? (field current "wifi_enabled"))
-                                   (list 'connect ap profile)))
-                 (pk-caption (format #f "unsupported-~a" index) "Saved profile required")))))
+                                   (list 'connect ap profile))
+                              (loading? (field ap "path") (field ap "device")))
+                 (pk-caption (format #f "unsupported-~a" index) "Saved profile required"))))))
     (define (ethernet-row device index)
       (let* ((active (find (lambda (item) (equal? (field item "path") (field device "active_connection")))
                            (items current "active_connections")))
              (connected? (and active (equal? (field device "state") "activated") #t)))
-        (row (format #f "ethernet-card-~a" index) "cable" connected?
+        (arriving (field device "path")
+         (row (format #f "ethernet-card-~a" index) "cable" connected?
              (layout-column (format #f "ethernet-body-~a" index) '((grow . 1) (shrink . 1))
                (name-text (format #f "ethernet-~a" index) (field device "interface") connected?)
                (pk-caption (format #f "ethernet-state-~a" index)
                            (if active (field active "id") (field device "state"))))
              (link-button (format #f "ethernet-control-~a" index) connected?
-                          (and idle? (list 'ethernet device (not connected?)))))))
+                          (and idle? (list 'ethernet device (not connected?)))
+                          (or (member (field device "state") transitional-states)
+                              (loading? (field device "path") (field device "path"))))))))
     (define (count-caption key count noun)
       (pk-caption key (format #f "~a ~a~a available" count noun (if (= count 1) "" "s"))))
     (define (wifi-section)
@@ -245,7 +280,8 @@
                (pk-button (act (if (and idle? (not scanning?)) "scan" "scan-idle")
                                (and idle? (not scanning?) '(scan)))
                           (if scanning? "Scanning…" "Rescan networks")
-                          #:icon "wifi_find" #:style 'tonal #:enabled? (and idle? (not scanning?)))))))
+                          #:icon "wifi_find" #:style 'tonal #:enabled? (and idle? (not scanning?))
+                          #:busy? scanning?)))))
     (define (ethernet-section)
       (let ((wired (ethernet-devices current)))
         (layout-column "network-ethernet" '((gap . 6))
@@ -261,6 +297,7 @@
     (define (password-button name label action . options)
       (apply pk-button (act name action) label #:layout '((grow . 1)) options))
     (define (password-section)
+      (arriving "password"
       (layout-column "password-section" '((gap . 10))
         (pk-heading "password-title"
                     (format #f "Wi-Fi password · ~a" (field (field (password-target model) "ap") "ssid")))
@@ -268,14 +305,26 @@
           (layout-fill "password-bg" (theme-color 'surface-raised) #:radius 12)
           (list `((key . "password-input") (kind . "text") (order . 1)
                   (text . ,(make-string (string-length (password-entry model)) #\•))
-                  (font_size . ,(theme-font-size 'normal)) (color . ,(theme-color 'text)) (overflow . "clip")
-                  (input . #t) (autofocus . #t) (layout . ((min_height . 22))))))
+                  (font_size . ,(theme-font-size 'normal))
+                  ;; Dots are drawn over it, so that each one can come in.
+                  (color . ,(if (null? dot-keys) (theme-color 'text) (tint 'text 0.0))) (overflow . "clip")
+                  (input . #t) (autofocus . #t) (layout . ((min_height . 22)))))
+          (and (pair? dot-keys)
+               (apply layout-row "password-dots"
+                      '((position . "absolute") (left . 12) (top . 14) (gap . 3))
+                      (map (lambda (key)
+                             (pk-arriving
+                              (list `((key . ,key) (kind . "rect") (order . 2) (radius . 4)
+                                      (color . ,(theme-color 'text))
+                                      (layout . ((width . 8) (height . 8)))))
+                              (and (member key away) #t)))
+                           dot-keys))))
         (layout-row "password-edit" '((gap . 8))
           (password-button "password-backspace" "Backspace" '(password-backspace))
           (password-button "password-clear" "Clear" '(password-clear)))
         (layout-row "password-actions" '((gap . 8))
           (password-button "password-cancel" "Cancel" '(password-cancel))
-          (password-button "password-submit" "Connect" '(password-submit) #:style 'primary))))
+          (password-button "password-submit" "Connect" '(password-submit) #:style 'primary)))))
     (let ((nodes
            (pk-popout "network" 340
              (list
@@ -312,8 +361,10 @@
          (unless (send-action! model send `((action . "scan") (device . ,(field device "path"))))
            (set-scan-target! model #f)))))
     (('ethernet device connect?)
+     (set-busy! model (field device "path"))
      (send-action! model send `((action . "ethernet") (device . ,(field device "path")) (connect . ,connect?))))
     (('connect ap profile)
+     (set-busy! model (field ap "path"))
      (if (field ap "active")
          (let ((active (find (lambda (item) (member (field ap "device") (vector->list (field item "devices"))))
                              (items (state model) "active_connections"))))
@@ -391,7 +442,12 @@
 ;;; Panel hooks for (hearth panel-host)
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-tick!)
-(define (make-panel _name) (make-network-ui))
+(export panel-capabilities!)
+(define (make-panel _name)
+  (let ((model (make-network-ui)))
+    (network-ui-animate! model)
+    model))
+(define (panel-capabilities! _model capabilities) (pk-capabilities! capabilities))
 (define (panel-nodes model) (network-ui-nodes model))
 (define (panel-data model) (network-ui-data model))
 (define (panel-worker-specs _model) (list (panel-worker "network" "hearth-network" #())))
@@ -410,4 +466,5 @@
 (define (panel-tick! model _now)
   (let ((before (network-ui-status model)))
     (network-ui-tick! model (panel-wall-ms))
-    (not (equal? before (network-ui-status model)))))
+    (or (pk-arrivals-settle! (arrivals model))
+        (not (equal? before (network-ui-status model))))))

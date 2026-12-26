@@ -109,6 +109,11 @@
 (check (equal? (settings-current ui) "about") "Return opens match")
 (press "settings-search-clear")
 (check-tree "about")
+(let ((version (@ (burl settings about) hearth-version)))
+  (check (equal? (version "/gnu/store/abc123-hearth-0.1.0-0.5c430e4/bin/hearth") "0.1.0-0.5c430e4")
+         "the store directory carries the version")
+  (check (equal? (version "/home/u/src/hearth/target/release/hearth") "Development build")
+         "a checkout has no version"))
 
 ;; Panels: toggles and steppers write the shared file and keep other keys.
 (press "settings-nav-panels")

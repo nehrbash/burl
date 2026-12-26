@@ -27,6 +27,8 @@
   (check (not (power-ui-update! model (observation "balanced" 'null))) "heartbeat is no change")
   (check (equal? (text model "power-status") "Power profile: Balanced") "profile name")
   (check (enabled? model "power-profile-power-saver") "advertised profile")
+  (check (equal? (assq-ref (node model "power-profile-indicator") 'offset) #(64 0))
+         "indicator under the current profile")
   (check (not (enabled? model "power-profile-performance")) "unadvertised profile")
   (check (not (member "power-degraded-reason" (keys model))) "no warning")
   (check (= (length (keys model)) (length (delete-duplicates (keys model)))) "unique keys")

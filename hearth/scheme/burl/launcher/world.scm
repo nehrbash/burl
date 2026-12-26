@@ -4,6 +4,7 @@
 (define-module (burl launcher world)
   #:use-module ((burl list-motion) #:select ((faded . fade)))
   #:use-module ((burl launcher palette) #:select (veil))
+  #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (burl tokens)
   #:use-module (burl tree)
@@ -12,12 +13,15 @@
   #:use-module (ice-9 threads)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
-  #:export (make-world world-go! world-room world-at world-moving? pan-ms
+  #:export (make-world world-go! world-room world-at world-moving? pan-ms close-pan-ms pan-curve
             panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
             panel-input! panel-start! panel-tick! panel-closed? panel-viewport!
             panel-input-stale? panel-capabilities!))
 
 (define pan-ms 480)
+;; As long as the launcher takes to leave.
+(define close-pan-ms 300)
+(define closing-fade-ms 260)
 (define pan-heights 1.12)
 ;; The search bar and its lists show once the camera is this far into the climb.
 (define arrival-ms 225)
@@ -60,6 +64,9 @@
   (let ((w (make-hash-table)))
     (for-each (match-lambda ((key . value) (put! w key value)))
               `((home . ,home) (at . ,home) (from . 0.0) (since . #f) (now . 0) (born . #f)
+                (ms . ,pan-ms) (easing . "in_out_cubic") (shut . #f) (shut-since . 0)
+                ;; The graph's own reveal outlasts the opening pan.
+                (opening? . ,(eq? home 'sky))
                 (width . 1280) (height . 720) (viewport-at . #f) (capabilities . #f)
                 (layers . ,(make-hash-table)) (wake . #f) (hover . #f) (parked . ())
                 (spec . #f) (guest-hooks . ,guest-hooks) (spawn . ,spawn)
@@ -161,28 +168,78 @@
 
 ;;; Camera: 0 at the tree, 1 in the sky
 
-;; The renderer's own easing of offsets.
-(define (smooth t) (let ((t (clamp t 0 1))) (* t t (- 3 (* 2 t)))))
+;; Progress of the renderer's EASING at T.  "in_out_cubic" stands for its
+;; default offset easing, a smoothstep.
+(define (pan-curve easing t)
+  (let ((t (clamp t 0 1)))
+    (cond ((equal? easing "out_cubic") (- 1 (expt (- 1 t) 3)))
+          ((equal? easing "in_cubic") (* t t t))
+          (else (* t t (- 3 (* 2 t)))))))
+
+;; A renderer that cannot ease offsets otherwise keeps every layer on its default,
+;; so that the sky and the tree stay together.
+(define (eased? w)
+  (and (member "transition_easing" (or (get w 'capabilities) '())) #t))
+(define (easing-for w wanted) (if (eased? w) wanted "in_out_cubic"))
+
+(define (animated?) (and (not (motion-paused?)) (ambience? 'grow)))
 
 (define (elapsed w) (- (get w 'now) (get w 'since)))
-(define (waiting? w) (and (not (get w 'since)) (not (= (get w 'from) (level (get w 'at))))))
-(define (resting? w) (and (not (get w 'since)) (not (waiting? w))))
+(define (waiting? w)
+  (and (not (get w 'shut)) (not (get w 'since))
+       (not (= (get w 'from) (level (get w 'at))))))
+(define (resting? w)
+  (and (not (get w 'shut)) (not (get w 'since)) (not (waiting? w))))
 (define (world-moving? w) (not (resting? w)))
+
+(define (ratio w since)
+  (let ((ms (get w 'ms)))
+    (if (zero? ms) 1 (/ (- (get w 'now) since) ms))))
 
 (define (camera w)
   (let ((to (level (get w 'at))) (from (get w 'from)))
-    (if (get w 'since)
-        (+ from (* (- to from) (smooth (/ (elapsed w) pan-ms))))
-        from)))
+    (cond ((get w 'shut)
+           => (lambda (start)
+                (* start (- 1 (pan-curve (get w 'easing) (ratio w (get w 'shut-since)))))))
+          ((get w 'since)
+           (+ from (* (- to from) (pan-curve (get w 'easing) (ratio w (get w 'since))))))
+          (else from))))
 
 (define (wake-at! w time)
   (put! w 'wake (if (get w 'wake) (min (get w 'wake) time) time)))
 
+(define (aim! w from to ms easing)
+  (put! w 'ms ms)
+  (put! w 'easing easing)
+  (put! w 'spec `((from . ,(exact->inexact from)) (to . ,to)
+                  (ms . ,ms) (easing . ,easing))))
+
 (define (start-pan! w)
   (put! w 'since (get w 'now))
-  (put! w 'spec `((from . ,(exact->inexact (get w 'from))) (to . ,(level (get w 'at)))
-                  (ms . ,pan-ms) (easing . "in_out_cubic")))
-  (wake-at! w (+ (get w 'now) arrival-ms)))
+  (aim! w (get w 'from) (level (get w 'at)) (if (animated?) pan-ms 0)
+        (easing-for w "out_cubic"))
+  (wake-at! w (+ (get w 'now) (min arrival-ms (get w 'ms)))))
+
+;; A launcher closing from the sky flies back down as it fades, and returns if
+;; the action it was closing for fails.  #t when that changed the camera.
+(define (shut-sync! w)
+  (let ((closing? (and (eq? (get w 'at) 'sky) (call w 'sky 'closing?))))
+    (cond ((and closing? (not (get w 'shut)))
+           (let ((from (camera w)))
+             (put! w 'shut from)
+             (put! w 'shut-since (get w 'now))
+             (put! w 'since #f)
+             (put! w 'from from)
+             (put! w 'opening? #f)
+             (aim! w from 0.0 (if (animated?) close-pan-ms 0) (easing-for w "in_cubic"))
+             (wake-at! w (+ (get w 'now) 1))
+             #t))
+          ((and (not closing?) (get w 'shut))
+           (put! w 'from (camera w))
+           (put! w 'shut #f)
+           (start-pan! w)
+           #t)
+          (else #f))))
 
 (define (world-go! w id)
   (and (not (eq? id (get w 'at)))
@@ -192,6 +249,7 @@
          (put! w 'from from)
          (put! w 'at id)
          (put! w 'hover #f)
+         (put! w 'opening? #f)
          (start-pan! w)
          #t)))
 
@@ -210,7 +268,7 @@
 
 (define (camera-tick! w)
   (cond
-    ((and (get w 'since) (>= (elapsed w) (+ pan-ms 40))) (settle! w) #t)
+    ((and (get w 'since) (>= (elapsed w) (+ (get w 'ms) 40))) (settle! w) #t)
     ((and (waiting? w)
           (if (get w 'viewport-at)
               (>= (- (get w 'now) (get w 'viewport-at)) viewport-settle-ms)
@@ -243,12 +301,21 @@
              (with node 'order (+ by (or (assq-ref node 'order) 0)))))
        nodes))
 
+;; Where the rooms are being sent.
+(define (shown w)
+  (cond ((get w 'shut) 0.0)
+        ((waiting? w) (get w 'from))
+        (else (level (get w 'at)))))
+
 ;; Both room groups stay in every scene, so a pan always has a place to start from.
 (define (room-group w key order rest)
-  (let* ((shown (if (waiting? w) (get w 'from) (level (get w 'at))))
-         (y (* pan-heights (get w 'height) (- shown rest))))
+  (let ((y (* pan-heights (get w 'height) (- (shown w) rest)))
+        (moving? (or (get w 'since) (get w 'shut))))
     `((key . ,key) (kind . "group") (order . ,order) (offset . ,(vector 0 y))
-      (transitions . ((offset . ,(if (get w 'since) pan-ms 0)))))))
+      (transitions . ((offset . ,(if moving? (get w 'ms) 0))
+                      ,@(if (and moving? (eased? w))
+                            `((easing . ,(get w 'easing)))
+                            '()))))))
 
 (define (sky-layer key)
   (let ((starts? (lambda (prefix) (string-prefix? prefix key))))
@@ -264,13 +331,15 @@
 (define (chrome-shown? w)
   (and (eq? (get w 'at) 'sky)
        (not (call w 'sky 'closing?))
-       (or (resting? w) (and (get w 'since) (>= (elapsed w) arrival-ms)))))
+       (or (resting? w)
+           (and (get w 'since) (>= (elapsed w) (min arrival-ms (get w 'ms)))))))
 
 ;; NODES of one layer of the sky, fading in when they appear and out when they go.
 ;; A new node starts clear and is coloured by the next scene.
 (define (layer-nodes w name nodes)
   (let* ((layers (get w 'layers)) (now (get w 'now)) (known (hashq-ref layers name))
-         (show? (chrome-shown? w)))
+         (show? (chrome-shown? w))
+         (chrome-ms (if (animated?) chrome-ms 0)))
     (match known
       (#f
        (if (null? nodes)
@@ -302,9 +371,8 @@
 (define (paned w nodes)
   (map (lambda (node)
          (let ((spec (get w 'spec))
-               (clear (vector 1 1 1 (if (waiting? w) (get w 'from) (level (get w 'at))))))
+               (clear (vector 1 1 1 (shown w))))
            (cond
-             ((and (call w 'sky 'closing?)) node)
              ((assq-ref node 'shader)
               => (lambda (shader)
                    (with node 'shader
@@ -312,10 +380,13 @@
                                (or spec '((from . 0.0) (to . 0.0) (ms . 1)
                                           (easing . "linear")))))))
              ((equal? (assq-ref node 'key) "sky")
-              (with (with node 'color clear) 'transitions `((color . ,pan-ms))))
+              (with (with node 'color clear) 'transitions `((color . ,(get w 'ms)))))
              ((graph-of node)
               => (lambda (graph)
-                   (if spec (with node 'graph (with graph 'fade spec)) node)))
+                   ;; A closing graph carries its own fade.
+                   (if (and spec (not (get w 'shut)) (not (get w 'opening?)))
+                       (with node 'graph (with graph 'fade spec))
+                       node)))
              (else node))))
        nodes))
 
@@ -325,6 +396,12 @@
            (#f node)
            (graph (with (quiet node) 'graph (with graph 'orbit #f)))))
        (paned w (get w 'parked))))
+
+;; NODES, faded out once a closing world has drawn them as they were.
+(define (leaving w nodes)
+  (if (get w 'shut)
+      (fade nodes (> (get w 'now) (get w 'shut-since)) (if (animated?) closing-fade-ms 0))
+      nodes))
 
 (define (sky-nodes w)
   (let* ((scene (room-scene w 'sky))
@@ -336,7 +413,12 @@
     (append
      (raise (paned w (part 'backdrop)) -9)
      (part 'model)
-     (adopt (paned w (part 'world)) "room-sky")
+     (adopt (call-with-values
+                (lambda ()
+                  (partition (lambda (node) (string-prefix? "preview" (assq-ref node 'key)))
+                             (paned w (part 'world))))
+              (lambda (preview graph) (append graph (leaving w preview))))
+            "room-sky")
      (append-map (lambda (name order) (raise (layer-nodes w name (part name)) order))
                  '(grid sheet caption search confirm) '(10 11 12 13 20))
      (if (and (resting? w) (eq? (get w 'at) 'sky)) (descend-band w) '()))))
@@ -391,10 +473,11 @@
                         "room-tree"))))))
 
 (define (panel-nodes w)
+  (shut-sync! w)
   (list->vector
    (append
     (list (room-group w "room-sky" 1 1) (room-group w "room-tree" 2 0))
-    (if (visible? w 'tree) (tree-nodes w) '())
+    (if (visible? w 'tree) (leaving w (tree-nodes w)) '())
     (if (visible? w 'sky) (sky-nodes w) (parked-nodes w)))))
 
 ;;; Panel hooks
@@ -485,6 +568,7 @@
     (when (and (get w 'wake) (>= time (get w 'wake)))
       (put! w 'wake #f)
       (mark! #t))
+    (mark! (shut-sync! w))
     (mark! (camera-tick! w))
     (cond ((get w 'guest-pending?)
            (guarded "guest start" (lambda () (start-guest! w)))

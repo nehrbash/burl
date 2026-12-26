@@ -1000,6 +1000,11 @@
           (lambda _ #f)))
       (lambda () (close-port null)))))
 
+;; The guarded lock beside this worker.
+(define (lock-program)
+  (string-append (dirname (dirname (dirname (%search-load-path "burl/session-worker.scm"))))
+                 "/libexec/lock"))
+
 (define (run-session-worker)
   (let ((hub (make-hub-client #:label "burl-session"))
         (jobs '()) (holds '()) (orphans '()) (locker #f) (request 0)
@@ -1035,8 +1040,8 @@
           (done #t)
           (begin
             (set! locker (spawn-quiet
-                          (list "/bin/sh" "-c" (or (getenv "BURL_LOCK_COMMAND")
-                                                   "exec hearth-lock --service xlock"))
+                          (list "/bin/sh" "-c" (or (getenv "BURL_LOCK_COMMAND") "exec \"$0\"")
+                                (lock-program))
                           #f))
             (done (and locker #t)))))
     (define (power! action done)

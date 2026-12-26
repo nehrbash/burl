@@ -115,6 +115,20 @@
 (define profile-icons
   '(("power-saver" . "energy_savings_leaf") ("balanced" . "balance") ("performance" . "rocket_launch")))
 
+(define profile-size 40)
+(define profile-gap 24)
+
+;; The filled disc behind the current profile; it slides to the next one.
+(define (indicator current)
+  (let ((index (list-index (lambda (entry) (equal? (car entry) current)) profile-labels)))
+    (and index
+         `(((key . "power-profile-indicator") (kind . "rect") (order . 0) (radius . 999)
+            (color . ,(theme-color 'primary))
+            (offset . ,(vector (* index (+ profile-size profile-gap)) 0))
+            (transitions . ((offset . ,(if (pk-motion?) 250 0))))
+            (layout . ((position . "absolute") (left . 4) (top . 4)
+                       (width . ,profile-size) (height . ,profile-size))))))))
+
 (define (power-ui-nodes model)
   (let* ((current (current-profile model))
          (degraded (let ((reason (field (power-info model) "degraded")))
@@ -124,7 +138,8 @@
             (let ((name (car entry)))
               (pk-icon-button (string-append "power-profile-" name) (assoc-ref profile-icons name)
                               #:enabled? (and (not (pending model)) (member name (advertised model)) #t)
-                              #:checked? (equal? name current) #:size 40 #:icon-size 22)))))
+                              #:checked? (equal? name current) #:fill? #f
+                              #:size profile-size #:icon-size 22)))))
     (pk-popout "power" 260
       (list
        (apply layout-column "power-battery" '((gap . 4))
@@ -139,8 +154,10 @@
               (layout-text "power-degraded-reason" (string-append "Reason: " degraded)
                            #:color (theme-color 'on-danger) #:overflow "wrap")))
        (apply layout-row "power-profiles"
-              '((justify . "between") (align . "center") (self . "center") (gap . 24) (padding . 4))
+              `((justify . "between") (align . "center") (self . "center") (gap . ,profile-gap)
+                (padding . 4))
               (layout-fill "power-profiles-bg" (theme-color 'surface-raised) #:radius 999)
+              (indicator current)
               (map button profile-labels))
        (pk-caption "power-status"
                    (or (status model)

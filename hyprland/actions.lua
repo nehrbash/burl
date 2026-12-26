@@ -22,45 +22,54 @@ M.Media = {
   bright_down = function() return exec("brightnessctl set 10%-") end,
 }
 
-local function burl_ipc(target, fn, ...)
-  local args = { ... }
-  local cmd = "burl-shell ipc --any-display call " .. quote(target) .. " " .. quote(fn)
-  for _, a in ipairs(args) do cmd = cmd .. " " .. quote(a) end
-  return exec(cmd)
+local root = "$HOME/.config/hearth/active"
+local function panel(name) return exec("hearth-env hearth panel " .. quote(name)) end
+local function record(arguments)
+  return exec("HEARTH_RECORD_NOTIFY=burl hearth-env hearth-record toggle" .. arguments)
+end
+local function session(arguments)
+  return exec("hearth-env " .. root .. "/libexec/session-worker ctl " .. arguments)
 end
 
-M.Qs = {
-  drawer    = function(name) return burl_ipc("drawers", "toggle", name) end,
-  focus     = function() return burl_ipc("focusMode", "toggle") end,
-  dnd       = function() return burl_ipc("notifs", "toggleDnd") end,
-  task      = function() return burl_ipc("taskNudge", "toggle") end,
-  switcher  = function() return burl_ipc("switcher", "toggle") end,
-  cheatsheet = function() return burl_ipc("cheatsheet", "toggle") end,
-  launcher  = function() return burl_ipc("drawers", "toggle", "launcher") end,
-  session   = function() return burl_ipc("session", "toggle") end,
-
-  idle      = function() return burl_ipc("idleInhibitor", "toggle") end,
-
-  clipboard   = function() return burl_ipc("launcher", "query", ">clip ") end,
-
-  pip = function() return burl_ipc("resizer", "pip") end,
-
-  emoji = function() return burl_ipc("launcher", "query", ">emoji ") end,
+M.Shell = {
+  panel      = panel,
+  focus      = function() return session("toggle focusMode") end,
+  dnd        = function() return session("toggle dnd") end,
+  idle       = function() return session("toggle keepAwake") end,
+  pip        = function() return session("pip") end,
+  task       = function()
+    return exec("hearth-env guile --no-auto-compile -L " .. root .. "/scheme "
+                .. root .. "/scheme/burl/task-nudge.scm open")
+  end,
+  switcher   = function() return panel("switcher") end,
+  cheatsheet = function() return panel("cheatsheet") end,
+  launcher   = function() return panel("apps") end,
+  session    = function() return panel("session") end,
+  clipboard  = function() return panel("clipboard") end,
+  emoji      = function() return panel("emoji") end,
 
   shot_full   = function() return exec("burl-screenshot") end,
-  shot_region = function() return burl_ipc("picker", "open") end,
+  shot_region = function() return panel("areapicker") end,
 
-  shot_history = function() return burl_ipc("screenshots", "toggle") end,
-
-  record         = function() return exec("burl-record") end,
-  record_sound   = function() return exec("burl-record -s") end,
-  record_region  = function() return exec("burl-record -r") end,
+  record        = function() return record("") end,
+  record_sound  = function() return record(" --audio") end,
+  record_region = function() return record(" --select") end,
 }
 
+local lock = "hearth-env " .. root .. "/libexec/lock"
+
 M.Sys = {
-  lock      = function() return burl_ipc("lock", "lock") end,
+  lock      = function() return exec(lock) end,
   picker    = function() return exec("hyprpicker -a") end,
   shift_del = function() return exec("wtype -k delete") end,
 }
+
+-- Runs at once, from `hyprland.start': locks a session that began locked, as
+-- greetd's warm login does, or that lost its lock with the compositor. One that
+-- cannot be locked again ends rather than stay open.
+function M.resume_lock()
+  hl.exec_cmd('[ ! -e "$XDG_RUNTIME_DIR/burl-lock-on-start" ] || ' .. lock
+              .. " --resume || hyprctl dispatch 'hl.dsp.exit()'")
+end
 
 return M

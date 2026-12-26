@@ -472,7 +472,9 @@
     model))
 
 (define (panel-nodes model) (picker-nodes model))
-(define (panel-data _model) '((sensitive . #t) (surface . "areapicker")))
+;; A host stage would otherwise animate the guest in and out, moving a frozen frame.
+(define (panel-data _model)
+  '((sensitive . #t) (surface . "areapicker") (reveal . null)))
 (define (panel-worker-specs _model) (list (capture-worker-spec)))
 (define (panel-start! model send!) (picker-start! model send! (hashq-ref outputs model "")))
 (define (panel-message! model _worker message _send!) (picker-message! model message))

@@ -1,7 +1,7 @@
 # Blender book
 
 `grimoire.blend` contains the dark leather boards, thin gilt rims, curved
-parchment, stacked signatures, and two turning flyleaves. Live QML widgets
+parchment, stacked signatures, and two turning flyleaves. Live controls
 occupy the registered page. The fixed camera and cover hinge are shared by
 all five section designs.
 
@@ -25,7 +25,7 @@ cp /tmp/burl-media/book-25.png assets/images/book/media/
 
 Supported variants: `dashboard`, `media`, `performance`, `weather`, and `tasks`.
 Dashboard assets live directly in `assets/images/book/`; the others use their
-section subdirectories. `Grimoire.qml` selects them by section ID.
+section subdirectories.
 
 The enlarged task book uses 49 poses at 1368×950:
 
@@ -40,9 +40,8 @@ cp /tmp/burl-tasks/registration.json assets/images/book/tasks/
 
 Keep the decoded task atlas below 256 MiB. All resting poses
 are 1440×1000; other sections use 25 opening frames at 720×500. `book-25.png` names the resting pose in every
-section. `registration.json` defines the rendered page rectangle. Update the
-four registration constants in `Grimoire.qml` when changing the camera.
-Regression checks compare them and verify projected hinge and cover motion.
+section. `registration.json` defines the rendered page rectangle; the dashboard's
+page placement must follow it when the camera changes.
 
 Runtime opening textures use 720×500 pixels per pose, including the 49-pose
 task sheet. The higher-resolution originals remain available for export.

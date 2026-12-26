@@ -1,10 +1,14 @@
-// The launcher sky: AstralScene.qml's "sky" scene with Sky.qml's meteor and
-// ground haze. Everything composites in sRGB, as Qt Quick blends it, and is
-// converted to linear once at the end.
+// The launcher sky, with its meteor and ground haze. Everything composites in
+// sRGB and is converted to linear once at the end.
 // image0 sky clouds, image1 veil clouds (8x4 frames), image2 fragments
 // (2x2 of cells 1,4,6,7), image3 cloud island and glass shards.
 
 const TAU: f32 = 6.28318530718;
+
+// params[0].x holds the clock still.
+fn clock() -> f32 {
+    return select(u.age, 0.0, u.params[0].x > 0.5);
+}
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -47,7 +51,7 @@ fn inside(q: vec2<f32>) -> bool {
 
 fn fragment_sprite(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>, slot: i32, at: vec2<f32>,
                    size: f32, angle: f32, index: i32, depth: f32, opacity: f32) -> vec3<f32> {
-    let t = u.age;
+    let t = clock();
     let zoom = select(u.camera.z, 1.0, u.camera.z <= 0.0);
     let parallax = 0.1 + depth * 0.3;
     let side = screen.x * size;
@@ -70,7 +74,7 @@ fn fragment_sprite(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>, slot: i32, a
 
 fn cloud_bank(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>, cell: i32, base: vec2<f32>,
               span: f32, depth: f32, opacity: f32) -> vec3<f32> {
-    let t = u.age;
+    let t = clock();
     let side = screen.x * span;
     let odd = cell % 2 == 1;
     let period = 28.0 + f32(cell) * 2.7;
@@ -100,7 +104,7 @@ fn spectral(dst: vec3<f32>, image: texture_2d<f32>, uv: vec2<f32>, period: f32, 
     if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
         return dst;
     }
-    let position = fract(u.age / period) * 32.0;
+    let position = fract(clock() / period) * 32.0;
     let index = i32(floor(position)) % 32;
     var cloud = mix(cloud_frame(image, index, uv), cloud_frame(image, (index + 1) % 32, uv),
                     fract(position));
@@ -113,7 +117,7 @@ fn glass(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>) -> vec3<f32> {
         vec2(0.06, 0.2), vec2(0.17, 0.73), vec2(0.87, 0.18), vec2(0.94, 0.6),
         vec2(0.3, 0.1), vec2(0.76, 0.85), vec2(0.08, 0.88), vec2(0.74, 0.32));
     var colour = dst;
-    let phase = u.age / 96.0 * TAU;
+    let phase = clock() / 96.0 * TAU;
     for (var i = 0; i < 8; i++) {
         let f = f32(i);
         let offset = f * 2.39996;
@@ -134,7 +138,7 @@ fn glass(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>) -> vec3<f32> {
 
 fn meteor(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>) -> vec3<f32> {
     // The streak starts when the reveal is 45% through.
-    let t = u.age - 0.09;
+    let t = clock() - 0.09;
     if t < 0.0 || t > 1.04 {
         return dst;
     }

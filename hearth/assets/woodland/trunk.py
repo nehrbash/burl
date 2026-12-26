@@ -1,5 +1,5 @@
 """Render the bar's trunk strip and the full-width wallpaper overlay from the
-grown sidebar art, as SidebarTrunk.qml and BarWrapper.qml composite them.
+grown sidebar art.
 
 The overlay's offset and width in ../../settings.json must match ROOTS_X and
 ROOTS_WIDTH.

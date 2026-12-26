@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the dashboard tree assets from the QML shell's artwork.
+# Regenerates the dashboard tree assets from Burl's source art.
 # Needs ImageMagick and rsvg-convert. Usage: ./build.sh [BURL_CHECKOUT]
 set -eu
 out=$(cd "$(dirname "$0")" && pwd)
@@ -14,19 +14,8 @@ convert "$rendered/world-tree-astral.png" -channel RGB -color-matrix \
   '0.69633 0.13835 0.01397 0.02865 0.75160 0.00973 0.01221 0.04106 0.65935' \
   +channel -strip "PNG32:$out/tree.png"
 
-# Growth stages: the shader's reveal at progress k/10, from its arrival map.
-convert "$out/tree.png" -resize '728x540!' "PNG32:$tmp/small.png"
-convert "$rendered/world-tree-growth.png" -channel R -separate +channel \
-  -resize '728x540!' "$tmp/arrival.png"
-convert "$tmp/small.png" -alpha extract "$tmp/alpha.png"
-for k in 1 2 3 4 5 6 7 8 9; do
-  black=$(awk "BEGIN { printf \"%.2f\", 100 * (1.04 * $k / 10 - 0.02 - 0.018) }")
-  white=$(awk "BEGIN { printf \"%.2f\", 100 * (1.04 * $k / 10 - 0.02 + 0.018) }")
-  convert "$tmp/arrival.png" -level "$black%,$white%" -negate "$tmp/alpha.png" \
-    -compose multiply -composite "$tmp/mask.png"
-  convert "$tmp/small.png" "$tmp/mask.png" -alpha off -compose CopyOpacity -composite \
-    -strip "PNG32:$out/growth-$k.png"
-done
+# The arrival map the growth shader reveals the painting from.
+cp -f "$rendered/world-tree-growth.png" "$out/arrival.png"
 
 # Medallions: the glow, disc and two rings of SpiritMedallion on a 260px canvas
 # around a 100px disc.
@@ -70,7 +59,7 @@ done
 medallion root-danger.png '#ffb4ab' 0.20 45 1.25
 medallion root-danger-on.png '#ffb4ab' 1.45 45 2.2
 
-# The room: night gradient, warm bloom behind the trunk, bark vignette.
+# The room: night gradient, warm bloom behind the trunk, ground.
 cat >"$tmp/room.svg" <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="270">
 <defs>
@@ -81,13 +70,18 @@ cat >"$tmp/room.svg" <<'EOF'
 <stop offset="0" stop-color="#d8d0ae" stop-opacity="0.16"/>
 <stop offset="0.42" stop-color="#6b5040" stop-opacity="0.09"/>
 <stop offset="1" stop-color="#6b5040" stop-opacity="0"/></radialGradient>
-<radialGradient id="v" cx="240" cy="124" r="278" gradientUnits="userSpaceOnUse">
-<stop offset="0.58" stop-color="#2f2117" stop-opacity="0"/>
-<stop offset="1" stop-color="#2f2117" stop-opacity="0.58"/></radialGradient>
+<linearGradient id="e" x1="0" y1="203" x2="0" y2="270" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#19161c" stop-opacity="0"/>
+<stop offset="0.18" stop-color="#19161c" stop-opacity="0.5"/>
+<stop offset="0.45" stop-color="#19161c"/><stop offset="1" stop-color="#100e13"/></linearGradient>
+<radialGradient id="c"><stop offset="0" stop-color="#09080b" stop-opacity="0.9"/>
+<stop offset="0.5" stop-color="#09080b" stop-opacity="0.65"/>
+<stop offset="1" stop-color="#09080b" stop-opacity="0"/></radialGradient>
 </defs>
 <rect width="480" height="270" fill="url(#n)"/>
 <rect width="480" height="270" fill="url(#w)"/>
-<rect width="480" height="270" fill="url(#v)"/>
+<path d="M0 212C86 198 152 212 240 203C328 199 408 210 480 206V270H0Z" fill="url(#e)"/>
+<ellipse cx="240" cy="254" rx="176" ry="18" fill="url(#c)"/>
 </svg>
 EOF
 rsvg-convert "$tmp/room.svg" -o "$out/room.png"
@@ -124,8 +118,8 @@ chmod u+w "$out"/*.png
 # Painted branch routes: [x, y, progress] along each limb.
 {
   printf '{"orbs":'
-  sed -n 's/^var orbs = \(.*\);$/\1/p' "$burl/components/widgets/PaintedTreePaths.js"
+  sed -n 's/^var orbs = \(.*\);$/\1/p' "$burl/assets/world-tree-source/routes.js"
   printf ',"roots":'
-  sed -n 's/^var roots = \(.*\);$/\1/p' "$burl/components/widgets/PaintedTreePaths.js"
+  sed -n 's/^var roots = \(.*\);$/\1/p' "$burl/assets/world-tree-source/routes.js"
   printf '}\n'
 } >"$out/routes.json"

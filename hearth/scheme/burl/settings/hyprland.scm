@@ -28,7 +28,6 @@
     ("borders" "Use one-pixel window borders")
     ("tearing" "Allow tearing" "For eligible fullscreen windows")
     ("pauseAnimations" "Pause Burl animations")
-    ("releaseScenes" "Release closed Burl scenes" "Reduces memory use; reopening may take longer")
     ("stopLlama" "Stop the local AI server"
      "Restarts it on exit only if performance mode stopped it")))
 

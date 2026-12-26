@@ -1,8 +1,7 @@
 local burl = dofile("hyprland/init.lua")
-local applied, rules
+local applied
 hl = {
   config = function(config) applied = config end,
-  layer_rule = function(rule) rules[#rules + 1] = rule end,
 }
 
 local path = os.tmpname()
@@ -34,12 +33,5 @@ assert(applied.general.col.active_border == "rgba(aabbcce6)")
 save("$primary = 010203\n")
 assert(burl.theme(path).rgba("primary", "aa") == "rgba(010203aa)")
 assert(theme.rgb("primary") == "rgb(aabbcc)")
-rules = {}
-burl.layer_rules()
-assert(#rules == 3)
-for _, rule in ipairs(rules) do
-  assert(rule.name:match("^burl%-"))
-  assert(rule.match.namespace:match("^qs%-"))
-end
 os.remove(path)
-print("PASS: Hyprland palette defaults, reload, overrides, plugin gating and shell rules")
+print("PASS: Hyprland palette defaults, reload, overrides and plugin gating")

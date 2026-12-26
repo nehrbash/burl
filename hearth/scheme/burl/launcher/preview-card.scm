@@ -1,4 +1,4 @@
-;; NodePreview.qml: the pill that grows out of the current node. Positions are
+;; The pill that grows out of the current node. Positions are
 ;; relative to the node's right edge, where `anchor_to' puts the group.
 (define-module (burl launcher preview-card)
   #:use-module (srfi srfi-1)

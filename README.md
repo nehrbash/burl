@@ -1,15 +1,16 @@
 # Burl
 
-Burl is a Hyprland desktop shell built with Quickshell and a C++ QML plugin.
-It includes a panel, launcher, notifications, lock screen, media controls,
+Burl is a Hyprland desktop built on [Hearth](https://github.com/nehrbash/hearth).
+It includes a bar, launcher, notifications, lock screen, media controls,
 wallpaper tools and an animated woodland desktop.
 
 The [Cellar Guix channel](https://github.com/nehrbash/cellar) packages Burl and
 provides its Home and System services. Personal machine configuration belongs
 in the consuming Home/System configuration.
 
-`burl-shell` runs the shell; `burl-shell ipc` addresses its IPC interface.
-`burl scheme` and `burl wallpaper` manage appearance. User settings and state
+`hearth panel NAME` opens a panel, such as `apps`, `dashboard` or `settings`;
+the desktop's Shepherd services do the rest. `burl scheme` and
+`burl wallpaper` manage appearance. User settings and state
 live under the XDG configuration, state and cache directories. The shell's
 settings UI writes `~/.config/burl/shell.json`; keep that file writable.
 
@@ -61,11 +62,6 @@ Alt+Backspace/D delete the previous/next word; Alt+B/F move by word.
 Alt+1…8 select nearby graph nodes. Clearing text keeps an open playlist;
 Escape returns to the search outside it.
 
-Selected-node previews share `NodePreview.qml`. Source adapters in
-`NodePreview.js` return `{kind, title, details, action}` descriptors; a source
-can supply `node.preview` with that shape directly. The shared renderer owns
-layout, colours, and key hints; absent detail rows take no space.
-
 Settings → Bluetooth → Enable Bluetooth at startup controls
 `services.bluetoothAutoEnable` (default: true). Burl enables adapters when the
 desktop starts or an adapter appears. Turning Bluetooth off manually lasts
@@ -104,7 +100,6 @@ local burl = dofile(config .. "/hypr/burl/init.lua")
 burl.plugins({ hyprbars = false })
 local theme = burl.theme()
 theme.apply()
-burl.layer_rules()
 ```
 
 `theme.apply(overrides)` accepts a nested `hl.config` table to override colour
@@ -121,21 +116,29 @@ reload failures are logged and the saved palette remains available for retry.
 Disable this integration with `theme.enableHypr: false` in `burl/cli.json`.
 
 The same directory provides `lib.lua` (bindings, submaps and rules),
-`actions.lua` (Burl IPC and desktop actions), and configurable workspace
+`actions.lua` (panels, media and session actions), and configurable workspace
 autostart and scratchpad helpers. Import the helpers you use with `dofile`;
 construct them during config loading so their state follows the compositor's
 configuration lifecycle. They do not choose your keybindings or applications.
 
+A custom configuration must call `actions.resume_lock()` first in its
+`hyprland.start` handler: it locks a session that logged in without a password,
+or whose lock died with the compositor.
+Set `misc.allow_session_lock_restore` too, so that a lock that dies can be
+replaced without leaving the session.
+
 ## Development
 
-The root contains the QML shell and `plugin/`; `cli/` contains the C++
-`burl` appearance tool, whose colour output is pinned by `tests/colour-oracle`. `bin/` contains runtime helpers and `scripts/` contains
-rendering and validation tools. Guix recipes live in Cellar.
+`hearth/` is the desktop, a [Hearth config root](hearth/README.md): panels, bar
+and workers in Guile, with their art. `hyprland/` is the Lua library. `cli/`
+contains the C++ `burl` appearance tool, whose colour output is pinned by
+`tests/colour-oracle`. `bin/` contains runtime helpers, and `assets/` with
+`scripts/` the sources that the desktop's art is built from. Guix recipes live
+in Cellar.
 
-Run `make check` for behavioral regressions. `make check-lifecycle` exercises
-native QML components in a running Wayland session with the Burl plugin on
-`QML_IMPORT_PATH`. The probes use separate instances of Quickshell.
-See [state models](docs/README.org) for lifecycle diagrams and focused native checks.
+Run `make check`, with a Hearth checkout in `../hearth` or named by `HEARTH=`.
+
+The `archive/quickshell` branch keeps the desktop's earlier Quickshell version.
 
 The optional Org/task integration requires a compatible Emacs configuration;
 it is not required to use the desktop shell. Guix actions are configurable

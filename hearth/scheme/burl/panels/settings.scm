@@ -385,7 +385,7 @@
      (list (rect "settings-cover-edge" 0 0 w h (kit-color "primary") -12)
            (rect "settings-cover" 1 1 (- w 2) (- h 2) (kit-color "surfaceContainerLowest") -11)
            (art "settings-foil" "woodland/settings-foil.png" '(0 0 1536 1024)
-                ;; Hearth blends in linear light, where QML's 0.15 over black is this faint.
+                ;; Blended in linear light, this is what 0.15 over black is in sRGB.
                 8 8 (+ (nav-width ui) 40) (- h 16) (if light? 0.06 0.03) -10)
            (rect "settings-leaf" (- px 5) 16 (+ pw 10) (+ ph 1)
                  (kit-color (if light? "parchmentEdge" "barkShaded")) -9)

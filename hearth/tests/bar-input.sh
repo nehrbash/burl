@@ -18,7 +18,7 @@ for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/hearth/hub.sock" ] && break; sleep
 pids="$pids $!"
 sleep 6
 
-click() { python3 -I "$source/tests/support/vptr.py" "$1" "$2" 2080 1440; sleep 1.5; }
+click() { python3 -I "$source/tests/support/vptr.py" "$1" "$2"; sleep 1.5; }
 fail() { echo "FAIL: $1"; tail -n 20 "$out/bar.log"; exit 1; }
 active() { hyprctl -j monitors | python3 -I -c 'import json,sys; print(next(m["activeWorkspace"]["id"] for m in json.load(sys.stdin) if m["name"] == "BAR"))'; }
 

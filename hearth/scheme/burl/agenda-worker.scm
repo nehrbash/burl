@@ -66,7 +66,7 @@
   (unit config-unit)
   (twelve-hour? config-twelve-hour?))
 
-;; TEXT is Burl's shell.json, whose `services` object the QML services read.
+;; TEXT is Burl's shell.json.
 (define (parse-config text)
   (let ((services (field (json-parse (or text "")) "services")))
     (make-agenda-config
@@ -818,7 +818,7 @@
           (set! calendar-stamps stamps))))
 
     (define (fetch! url done)
-      (start! (list curl "-fsS" "--max-time" "20" "--proto" "=https" "-A" "burl-shell" url)
+      (start! (list curl "-fsS" "--max-time" "20" "--proto" "=https" "-A" "burl" url)
               (lambda (status output) (done (and (eqv? status 0) output)))
               #:limit-ms 25000))
     (define (weather-failed! message)

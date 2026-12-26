@@ -4,6 +4,7 @@
   #:use-module ((burl media-worker) #:select (image-type base64-encode))
   #:use-module ((burl panels weather) #:select (weather-icon-name))
   #:use-module (burl launcher world)
+  #:use-module (burl motion)
   #:use-module (burl tokens)
   #:use-module (burl tree)
   #:use-module (hearth controls)
@@ -116,8 +117,9 @@
 
 (define-record-type <dashboard>
   (%make-dashboard config routes pages size now born open shown flight-start closing?
-                   focus hover hold ember minute phase weather avatar picker jobs
-                   send serial closed? children pending-reboot environment leaving refocus)
+                   focus hover hold ember minute motes weather avatar picker jobs
+                   send serial closed? children pending-reboot environment leaving refocus
+                   shaders? still? sprout? away? bumps pulses rune)
   dashboard?
   (config config)
   (routes routes)
@@ -134,7 +136,8 @@
   (hold hold set-hold!)
   (ember ember set-ember!)
   (minute minute set-minute!)
-  (phase phase set-phase!)
+  ;; Which way each star mote is heading, as last drawn.
+  (motes motes set-motes!)
   (weather weather set-weather!)
   (avatar avatar set-avatar!)
   (picker picker set-picker!)
@@ -147,7 +150,18 @@
   (environment environment)
   ;; (SECTION . START) of the book flying home as another opens.
   (leaving leaving set-leaving!)
-  (refocus refocus set-refocus!))
+  (refocus refocus set-refocus!)
+  (shaders? shaders? set-shaders!)
+  (still? still? set-still!)
+  ;; #f once the tree is grown elsewhere, so the shader does not replay it.
+  (sprout? sprout? set-sprout!)
+  (away? away? set-away!)
+  ;; (TARGET FROM TO START) of each hover swell.
+  (bumps bumps set-bumps!)
+  ;; (TARGET . START)
+  (pulses pulses set-pulses!)
+  ;; #(NEXT SITE START), START #f between runes.
+  (rune rune set-rune!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -288,6 +302,8 @@
     (list-directory . ,list-directory)
     (set-face . ,replace-face)
     (wall . ,current-time)
+    (still . ,motion-paused?)
+    (random . ,(lambda () (random:uniform)))
     (uptime . ,read-uptime)
     (home . ,(or (getenv "HOME") "/"))
     (desktop . ,(or (getenv "XDG_CURRENT_DESKTOP") "Hyprland"))))
@@ -297,11 +313,16 @@
 
 (define* (make-dashboard #:key (config (shell-config)) (routes (default-routes))
                          (loader module-loader) (environment '()))
-  (%make-dashboard
-   config routes
-   (filter-map (lambda (entry) (load-page loader (cdr entry))) page-names)
-   '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f 0 #f #f #f '() #f 0 #f '() #f
-   (append environment (default-environment)) #f #f))
+  (let ((environment (append environment (default-environment))))
+    (%make-dashboard
+     config routes
+     (filter-map (lambda (entry) (load-page loader (cdr entry))) page-names)
+     '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
+     environment #f #f
+     #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f)))
+
+(define (dashboard-capabilities! model capabilities)
+  (set-shaders! model (and (member "shader" capabilities) #t)))
 
 (define (page-for model section)
   (let ((name (assoc-ref page-names section)))
@@ -438,9 +459,13 @@
                 (exact->inexact (if (closing? model) (- 1 p) p))))))
 
 (define (growth model)
-  (if (born model)
-      (exact->inexact (ease-out-cubic (/ (- (now model) (born model)) grow-ms)))
-      0.0))
+  (cond ((not (born model)) 0.0)
+        ((still? model) 1.0)
+        (else (exact->inexact (ease-out-cubic (/ (- (now model) (born model)) grow-ms))))))
+
+;; Decoration moves only on a grown tree that is in sight and not paused.
+(define (ambient? model)
+  (and (not (still? model)) (not (away? model)) (>= (growth model) 0.99)))
 
 ;;; Session roots
 
@@ -557,7 +582,7 @@
 (define (choose-face! model source)
   (let ((notify (lambda (urgency title body)
                   ((env model 'run)
-                   (list "notify-send" "-a" "burl-shell" "-u" urgency title body)))))
+                   (list "notify-send" "-a" "burl" "-u" urgency title body)))))
     (catch #t
       (lambda ()
         ((env model 'set-face) source (env model 'home))
@@ -674,33 +699,170 @@
      (raise-by 2 (glyph-node "tree-close-mark" x y close-size close-size "close" 20
                              (parchment 1))))))
 
+(define pulse-fps 12)
+
 (define (tree-nodes model ax ay aw ah)
-  (append-map
-   (match-lambda
-     ((asset . alpha)
-      (image-node (string-append "tree-" (basename asset ".png")) ax ay aw ah asset
-                  #:alpha alpha #:extra '((transitions . ((color . 60)))))))
-   (growth-images (growth model))))
+  (if (not (shaders? model))
+      (image-node "tree-art" ax ay aw ah "woodland/tree/tree.png"
+                  #:alpha (growth model) #:extra '((transitions . ((color . 60)))))
+      (let* ((accent (color 'primary))
+             (still (or (still? model) (away? model)))
+             (sprout (and (sprout? model) (not (still? model)))))
+        (list
+         `((key . "tree-growth") (kind . "shader") (bounds . ,(vector ax ay aw ah))
+           (shader
+            . ((name . "tree.wgsl")
+               (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"))
+               (params . ,(vector (vector-ref accent 0) (vector-ref accent 1)
+                                  (vector-ref accent 2) 1.0 (if still 0.0 1.0)))
+               (fps . ,(if still 0 pulse-fps))
+               (progress . ((from . ,(if sprout 0.0 1.0)) (to . 1.0)
+                            (ms . ,(if sprout grow-ms 0)) (easing . "out_cubic"))))))))))
+
+;; The alpha and fade time of mote I.
+(define (mote-target model i)
+  (cond ((not (born model)) (values 0.0 0))
+        ((still? model) (values (mote-base i) 0))
+        ((< (growth model) 1) (values (* (growth model) (mote-base i)) 60))
+        (else (mote-state i (- (now model) (born model))))))
+
+(define mote-count 16)
+
+(define (mote-states model)
+  (map (lambda (i) (call-with-values (lambda () (mote-target model i)) cons))
+       (iota mote-count)))
 
 (define (mote-nodes model width height)
-  (let ((grown (growth model))
-        (top (* 0.7 height)))
+  (let ((top (* 0.7 height)))
     (append-map
      (lambda (i)
        (let* ((h1 (hash-mote i 11))
               (h2 (hash-mote i 23))
-              (size (+ (if (= 0 (modulo h1 9)) 5 2) (modulo h1 4)))
-              (dim? (odd? (+ i (phase model))))
-              (alpha (* grown (if dim? 0.12 (+ 0.15 (/ (modulo h2 20) 100.0))))))
-         (image-node (format #f "mote-~a" i)
-                     (* width (/ (modulo h1 1009) 1009.0))
-                     (* top (expt (/ (modulo h2 1000) 1000.0) 1.45))
-                     size size "woodland/tree/mote.png" #:alpha (exact->inexact alpha)
-                     #:extra '((transitions . ((color . 4500)))))))
-     (iota 16))))
+              (size (+ (if (= 0 (modulo h1 9)) 5 2) (modulo h1 4))))
+         (call-with-values (lambda () (mote-target model i))
+           (lambda (alpha ms)
+             (image-node (format #f "mote-~a" i)
+                         (* width (/ (modulo h1 1009) 1009.0))
+                         (* top (expt (/ (modulo h2 1000) 1000.0) 1.45))
+                         size size "woodland/tree/mote.png" #:alpha (exact->inexact alpha)
+                         #:extra `((transitions . ((color . ,ms)))))))))
+     (iota mote-count))))
+
+;;; Runes in the bark
+
+;; (ORB-ROUTE PROGRESS)
+(define rune-sites #((0 0.28) (2 0.48) (4 0.62)))
+
+(define (rune-level model)
+  (let ((r (rune model)))
+    (if (and r (vector-ref r 2))
+        (/ (round (* 50 (rune-light (- (now model) (vector-ref r 2))))) 50.0)
+        0.0)))
+
+;; #t when the rune drawn has changed since BEFORE, a level.
+(define (rune-tick! model before)
+  (let ((time (now model))
+        (chance (env model 'random)))
+    (cond
+      ((not (ambient? model)) (set-rune! model #f))
+      ((not (rune model))
+       (set-rune! model (vector (+ time (rune-delay #t (chance))) 0 #f)))
+      ((>= time (vector-ref (rune model) 0))
+       (set-rune! model
+                  (vector (+ time (rune-delay #f (chance)))
+                          (min (- (vector-length rune-sites) 1)
+                               (inexact->exact (floor (* (chance) (vector-length rune-sites)))))
+                          time))))
+    (not (= before (rune-level model)))))
+
+(define (rune-nodes model ax ay aw ah)
+  (let ((light (rune-level model)))
+    (if (<= light 0)
+        '()
+        (match (vector-ref rune-sites (vector-ref (rune model) 1))
+          ((orb progress)
+           (let ((point (route-point (cdr (orb-route (routes model) orb)) progress))
+                 (size (max 9 (* aw 0.012))))
+             (path-node "tree-rune" (- (+ ax (* (car point) aw)) (/ size 2))
+                        (- (+ ay (* (cdr point) ah)) (* size 0.75)) size (* size 1.5)
+                        (rune-path size (even? (vector-ref (rune model) 1)))
+                        (faded (color 'primary) light) #:width (max 1 (* 0.085 size)))))))))
 
 (define (lit? model id)
   (or (equal? (hover model) id) (equal? (dashboard-focus model) id)))
+
+;;; Hover swell and arriving light
+
+(define (swollen model)
+  (delete-duplicates
+   (filter identity (list (hover model) (dashboard-focus model) (dashboard-open-section model)))))
+
+(define (bump-level model entry)
+  (match entry
+    ((_ from to start) (bump-value from to (- (now model) start)))))
+
+;; 0..1, how far the node at TARGET has swelled.
+(define (bump model target)
+  (cond ((still? model) (if (member target (swollen model)) 1 0))
+        ((assoc target (bumps model)) => (lambda (entry) (bump-level model entry)))
+        (else 0)))
+
+(define (bumps-tick! model before)
+  (let* ((wanted (swollen model))
+         (time (now model))
+         (moving? (any (match-lambda ((_ _ _ start) (< (- before start) bump-ms)))
+                       (bumps model)))
+         (turned
+          (map (lambda (entry)
+                 (let ((want (if (member (car entry) wanted) 1 0)))
+                   (if (= want (third entry))
+                       entry
+                       (list (car entry) (bump-level model entry) want time))))
+               (bumps model)))
+         (fresh (filter-map (lambda (target)
+                              (and (not (assoc target turned)) (list target 0 1 time)))
+                            wanted)))
+    (set-bumps! model
+                (remove (match-lambda
+                          ((_ _ to start) (and (= to 0) (>= (- time start) bump-ms))))
+                        (append fresh turned)))
+    (and (not (still? model)) (or moving? (pair? fresh)))))
+
+(define (ignite! model target)
+  (when (ambient? model)
+    (set-pulses! model (acons target (now model) (alist-delete target (pulses model))))))
+
+(define (pulse model target)
+  (let ((start (assoc-ref (pulses model) target)))
+    (if start (pulse-level (- (now model) start)) 0)))
+
+(define (pulses-tick! model before)
+  (let ((moving? (any (lambda (entry) (< (- before (cdr entry)) pulse-ms)) (pulses model))))
+    (set-pulses! model (filter (lambda (entry) (< (- (now model) (cdr entry)) pulse-ms))
+                               (pulses model)))
+    moving?))
+
+;; The glow and the widening ring of a medallion D across.
+(define (pulse-nodes key cx cy d accent level)
+  (if (<= level 0.01)
+      '()
+      (let ((glow (* d 2.6))
+            (ring (* d (+ 1 (* 0.5 level))))
+            (stop (lambda (at alpha) (vector at (faded accent (* 0.5 level alpha))))))
+        (append
+         (rect-node (string-append key "-flare") (- cx (/ glow 2)) (- cy (/ glow 2)) glow glow
+                    #(1.0 1.0 1.0 1.0)
+                    #:extra `((gradient . ((kind . "radial")
+                                           (stops . ,(vector (stop 0 0.36) (stop 0.3 0.15)
+                                                             (stop 0.65 0.03) (stop 1 0)))))))
+         (rect-node (string-append key "-ripple") (- cx (/ ring 2)) (- cy (/ ring 2)) ring ring
+                    (faded accent 0)
+                    #:extra `((radius . ,(/ ring 2))
+                              (border . ((width . 1)
+                                         (color . ,(faded accent (* 0.5 level)))))))))))
+
+(define (fading nodes ms)
+  (list (car nodes) (append (cadr nodes) `((transitions . ((color . ,ms)))))))
 
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
@@ -715,7 +877,7 @@
                (open? (equal? id (dashboard-open-section model)))
                (lit (or (lit? model id) open?))
                (disc (* 2 (orb-radius index) aw))
-               (d (* disc (+ 0.18 (* 0.82 reveal)) (if lit 1.18 1)))
+               (d (* disc (+ 0.18 (* 0.82 reveal)) (+ 1 (* 0.18 (bump model id)))))
                (glow (* d 2.6))
                (left? (< (car point) 0.5))
                (key (string-append "orb-" id))
@@ -734,15 +896,18 @@
                        #:alpha (exact->inexact reveal))
            (medallion "-off" (not lit))
            (medallion "-on" lit)
+           (pulse-nodes key cx cy d (rgba (section-hue index)) (pulse model id))
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (section-icon section) (* d 0.285) (parchment reveal))
-           (centered-text (string-append key "-label")
-                          (if left? (+ cx (/ d 2) 6) (- cx (/ d 2) 146)) (- cy 10) 140 20
-                          (section-label section) (font 'normal)
-                          (parchment (cond ((dashboard-open-section model) 0)
-                                           ((equal? (hover model) id) 1)
-                                           (else (* 0.82 reveal))))
-                          #:justify (if left? "start" "end"))
+           (fading
+            (centered-text (string-append key "-label")
+                           (if left? (+ cx (/ d 2) 6) (- cx (/ d 2) 146)) (- cy 10) 140 20
+                           (section-label section) (font 'normal)
+                           (parchment (cond ((dashboard-open-section model) 0)
+                                            ((equal? (hover model) id) 1)
+                                            (else (* 0.82 reveal))))
+                           #:justify (if left? "start" "end"))
+            180)
            (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
                      #:extra '((input . #t))))))))
 
@@ -765,8 +930,10 @@
                (cy (+ ay (* (cdr point) ah)))
                (lit (lit? model target))
                (disc (* 2 root-radius aw))
-               (d (* disc (+ 0.25 (* 0.75 reveal)) (if lit 1.18 1)))
+               (scale (* (+ 0.25 (* 0.75 reveal)) (+ 1 (* 0.18 (bump model target)))))
+               (d (* disc scale))
                (glow (* d 2.6))
+               (accent (color (if (equal? id "shutdown") 'danger 'primary)))
                (held? (and (hold model) (equal? (vector-ref (hold model) 0) id)))
                (name (if (equal? id "shutdown") "root-danger" (format #f "root-~a" index)))
                (key (string-append "root-" id))
@@ -779,19 +946,22 @@
           (append
            (medallion "-off" (string-append name ".png") (not lit))
            (medallion "-on" (string-append name "-on.png") lit)
+           (pulse-nodes key cx cy d accent (pulse model target))
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (third action) (* d 0.26) (parchment reveal))
            (if (and held? (> (hold-progress model) 0.01))
-               (let ((ring (+ disc 14)))
-                 (path-node (string-append key "-hold") (- cx (/ ring 2) 2) (- cy (/ ring 2) 2)
-                            (+ ring 4) (+ ring 4)
-                            (arc-path (+ (/ ring 2) 2) (+ (/ ring 2) 2) (/ ring 2) -90
+               (let* ((radius (* (+ (/ disc 2) 7) scale))
+                      (box (+ (* 2 radius) 4)))
+                 (path-node (string-append key "-hold") (- cx (/ box 2)) (- cy (/ box 2)) box box
+                            (arc-path (/ box 2) (/ box 2) radius -90
                                       (* 360 (hold-progress model)))
-                            (color (if (equal? id "shutdown") 'danger 'primary)) #:width 3))
+                            accent #:width (* 3 scale)))
                '())
-           (centered-text (string-append key "-label") (- cx 110) (- cy (/ d 2) 24) 220 20
-                          (hold-caption action) (font 'normal)
-                          (parchment (if (or lit held?) 1 0)))
+           (fading
+            (centered-text (string-append key "-label") (- cx 110) (- cy (/ d 2) 24) 220 20
+                           (hold-caption action) (font 'normal)
+                           (parchment (if (or lit held?) 1 0)))
+            180)
            (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
                      #:extra '((input . #t))))))))
 
@@ -807,7 +977,7 @@
     (and index ((if root? root-route orb-route) (routes model) index))))
 
 (define (start-ember! model target)
-  (unless (shown model)
+  (when (and (not (shown model)) (not (still? model)))
     (set-ember! model (cons target (now model)))))
 
 (define (ember-nodes model ax ay aw ah)
@@ -1002,26 +1172,26 @@
   (or (and=> (assoc section (targets model)) (lambda (t) (cons (second t) (third t))))
       (cons (/ width 2) (/ height 2))))
 
-(define leave-ms 260)
+(define leave-ms flight-ms)
 
 (define (leaving-progress model)
   (if (leaving model)
       (clamp (/ (- (now model) (cdr (leaving model))) leave-ms) 0 1)
       1))
 
-;; The page of the section left behind, shrinking into its orb.  Its page-turn
-;; sheet is not loaded again: two would pass the image budget.
+;; The page of the section left behind, flying back into its orb under the new
+;; one.  Its page-turn sheet is not loaded again: two would pass the image budget.
 (define (leaving-nodes model width height)
-  (let ((progress (leaving-progress model)))
-    (if (>= progress 1)
+  (let ((left (- 1 (leaving-progress model))))
+    (if (<= left 0)
         '()
         (match (book-flight-rect (book-ref (book-geometry width height) 'book)
                                  (orb-position model (car (leaving model)) width height)
-                                 (* 0.35 (- 1 progress)))
+                                 left)
           ((x y w h)
            (raise-by 9 (image-node "book-leaving" x y w h
                                    (format #f "woodland/tree/book-~a.png" (car (leaving model)))
-                                   #:alpha (exact->inexact (- 1 (* progress progress))))))))))
+                                   #:alpha (exact->inexact (clamp (* 5 left) 0 1)))))))))
 
 (define (book-nodes model width height)
   (let ((section (shown model)))
@@ -1088,6 +1258,17 @@
                       (else (list (page-nodes model section)))))
          (+ x 30) (+ y 66) (- w 64) (- h 94)))))))
 
+;; Over the tree and its orbs, under the books.
+(define (vignette-nodes width height)
+  (let* ((radius (* 0.58 (max width height)))
+         (bark (lambda (at alpha) (vector at (rgba '(47 33 23) alpha)))))
+    (rect-node "tree-vignette" (- (/ width 2) radius) (- (* 0.46 height) radius)
+               (* 2 radius) (* 2 radius) #(1.0 1.0 1.0 1.0)
+               #:extra `((order . 1)
+                         (gradient . ((kind . "radial")
+                                      (stops . ,(vector (bark 0 0) (bark 0.58 0)
+                                                        (bark 1 0.58)))))))))
+
 (define (dashboard-nodes model)
   (match (size model)
     ((width . height)
@@ -1098,6 +1279,7 @@
            (append
             (backdrop-nodes model width height)
             (tree-nodes model ax ay aw ah)
+            (rune-nodes model ax ay aw ah)
             (mote-nodes model width height)
             (rect-node "tree-trunk" (- (/ width 2) (* height 0.04)) (* height 0.7)
                        (* height 0.08) (* height 0.3) #(0 0 0 0) #:extra '((input . #t)))
@@ -1107,6 +1289,7 @@
             (append-map (lambda (action index)
                           (root-nodes model action index ax ay aw ah))
                         actions (iota (length actions)))
+            (vignette-nodes width height)
             (ember-nodes model ax ay aw ah)
             (close-nodes width height)
             (leaving-nodes model width height)
@@ -1234,7 +1417,11 @@
   (let ((target (node-target key)))
     (and target
          (match event
-           ("hover_enter" (set-hover! model target) (start-ember! model target) #t)
+           ("hover_enter"
+            (set-hover! model target)
+            (unless (string-prefix? "root:" target) (ignite! model target))
+            (start-ember! model target)
+            #t)
            ("hover_leave"
             (when (equal? (hover model) target) (set-hover! model #f))
             (cancel-hold! model)
@@ -1299,13 +1486,21 @@
                 #t)))))
 
 (define (dashboard-tick! model time)
-  (let ((growing? (or (not (born model)) (< (- (now model) (born model)) grow-ms)))
-        (before (now model))
-        (changed? #f))
+  (let* ((was-still (still? model))
+         (growing? (or (not (born model)) (< (- (now model) (born model)) grow-ms)))
+         (before (now model))
+         (lit-before (rune-level model))
+         (changed? #f))
     (define (mark! value) (when value (set! changed? #t)))
+    (set-still! model (and ((env model 'still)) #t))
+    (mark! (not (eq? was-still (still? model))))
+    (when (still? model)
+      (set-sprout! model #f)
+      (set-ember! model #f)
+      (set-pulses! model '()))
     (set-now! model time)
     (unless (born model) (set-born! model time))
-    (mark! growing?)
+    (mark! (and growing? (not (still? model))))
     (when (shown model)
       (unless (flight-start model)
         (set-flight-start! model time)
@@ -1325,15 +1520,20 @@
         ((target . start)
          ;; Only while sparks move, and once more to clear them.
          (mark! (<= (- before start) ember-ms))
+         (when (and (< (- before start) ember-ms) (>= (- time start) ember-ms))
+           (ignite! model target))
          (when (> (- time start) ember-ms)
            (cond ((not (equal? target (dashboard-focus model))) (set-ember! model #f))
                  ((> (- time start) (+ ember-ms 2100)) (start-ember! model target)))))))
+    (mark! (bumps-tick! model before))
+    (mark! (pulses-tick! model before))
+    (mark! (rune-tick! model lit-before))
     (let ((minute (quotient ((env model 'wall)) 60))
-          (phase (quotient time 5000)))
+          (heading (and (not (away? model)) (mote-states model))))
       (mark! (not (eqv? minute (minute-of model))))
-      (mark! (not (eqv? phase (current-phase model))))
+      (mark! (and heading (not (equal? heading (motes model)))))
       (set-minute! model minute)
-      (set-phase! model phase))
+      (when heading (set-motes! model heading)))
     (picker-jobs! model)
     (mark! (collect-jobs! model))
     (mark! (reboot-tick! model))
@@ -1346,7 +1546,6 @@
     changed?))
 
 (define (minute-of model) (minute model))
-(define (current-phase model) (phase model))
 
 ;;; The dashboard's room of the world, and the panel that opens in it
 
@@ -1355,7 +1554,9 @@
 ;; The camera pans to a tree that has already grown.
 (define (dashboard-arrive! model time)
   (set-now! model time)
-  (set-born! model (- time grow-ms)))
+  (set-born! model (- time grow-ms))
+  (set-sprout! model #f)
+  (set-away! model #f))
 
 ;; Out of sight the book folds at once and its page stops sampling.
 (define (dashboard-leave! model)
@@ -1363,6 +1564,11 @@
   (set-picker! model #f)
   (set-hold! model #f)
   (set-hover! model #f)
+  (set-away! model #t)
+  (set-ember! model #f)
+  (set-bumps! model '())
+  (set-pulses! model '())
+  (set-rune! model #f)
   (set-leaving! model #f)
   (set-open! model #f)
   (set-shown! model #f)
@@ -1382,6 +1588,7 @@
   `((make . ,(lambda () (make-dashboard)))
     (data . ,(lambda (_model) '((sensitive . #t) (service . "dashboard"))))
     (specs . ,dashboard-worker-specs)
+    (capabilities . ,dashboard-capabilities!)
     (start . ,dashboard-start!)
     (nodes . ,dashboard-nodes)
     (message . ,(lambda (model worker message _send!)
