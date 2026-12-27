@@ -156,9 +156,10 @@
        (string-every (lambda (c) (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\_ #\- #\.))))
                      name)))
 
-;; The dispatches that focus workspace ID on MONITOR: the Lua and the legacy
-;; spellings, or #f for a name the compositor must never receive.
-(define (hypr-workspace-commands monitor id special-name)
+;; The dispatches that focus workspace ID from MONITOR: the Lua and the legacy
+;; spellings, or #f for a name the compositor must never receive. BRING? takes the
+;; workspace to MONITOR, swapping when another one shows it.
+(define* (hypr-workspace-commands monitor id special-name #:key bring?)
   (and (valid-name? monitor)
        (or (not special-name) (valid-name? special-name))
        (list (list (string-append "hl.dsp.focus({ monitor = " (quoted monitor) " })")
@@ -166,8 +167,10 @@
              (if special-name
                  (list (string-append "hl.dsp.workspace.toggle_special(" (quoted special-name) ")")
                        (string-append "togglespecialworkspace " special-name))
-                 (list (string-append "hl.dsp.focus({ workspace = \"" (number->string id) "\" })")
-                       (string-append "workspace " (number->string id)))))))
+                 (list (string-append "hl.dsp.focus({ workspace = \"" (number->string id) "\""
+                                      (if bring? ", on_current_monitor = true" "") " })")
+                       (string-append (if bring? "focusworkspaceoncurrentmonitor " "workspace ")
+                                      (number->string id)))))))
 
 (define (batch commands form)
   (string-append "[[BATCH]]"
