@@ -1,5 +1,6 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels dashboard) (dashboard-fixtures) (hearth ui) (json)
+(use-modules (burl panels dashboard) ((burl tree) #:select (sheet-source))
+             (dashboard-fixtures) (hearth ui) (json)
              (srfi srfi-1) (srfi srfi-13))
 (use-modules (ice-9 binary-ports) (ice-9 textual-ports) (rnrs bytevectors))
 (define (check value message) (unless value (error message)))
@@ -285,6 +286,17 @@ printf foo > \"${out#png32:}\"
 (check (< (run! ambient 10000 30000) 600) "a resting tree patches every frame")
 
 (dashboard-tick! ambient 60000)
+
+;; Changing section turns the old book's pages back beside the new one's.
+(dashboard-activate! ambient "orb-dashboard")
+(run! ambient 60016 62000)
+(dashboard-activate! ambient "tab-media")
+(run! ambient 62016 62120)
+(define (book-params key) (vector->list (ui-field (ui-field (node ambient key) "shader") "params")))
+(check (valid-scene? ambient) "shader section switch scene invalid")
+(check (and (negative? (seventh (book-params "book-sheet")))
+            (< (first (book-params "book-leaving")) (vector-ref (sheet-source "dashboard" 24) 0)))
+       "books neither tilt nor turn their pages")
 
 (dashboard-leave! ambient)
 (check (= (ui-field (shader ambient) "fps") 0) "an unseen tree keeps drawing")

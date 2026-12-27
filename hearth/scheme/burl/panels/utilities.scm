@@ -2,6 +2,8 @@
   #:declarative? #f
   #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module ((burl popout-kit)
+                #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving))
   #:use-module ((burl panels capture)
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
@@ -48,7 +50,7 @@
 
 (define-record-type <utilities>
   (%make-utilities clock state capture shots recordings recorder received mode menu?
-                   expanded? action confirm failed? hovered error serial)
+                   expanded? action confirm failed? hovered error serial arrivals)
   utilities?
   (clock clock)
   (state state set-state!)
@@ -65,11 +67,13 @@
   (failed? failed? set-failed!)
   (hovered hovered set-hovered!)
   (error action-error set-action-error!)
-  (serial serial set-serial!))
+  (serial serial set-serial!)
+  ;; (LIST . TRACKER) of the rows coming in, only for a host that ticks.
+  (arrivals arrivals set-arrivals!))
 
 (define* (make-utilities-ui #:key (clock panel-monotonic-ms))
   (%make-utilities clock #f (make-capture-ui #:clock clock) '() '() '("idle" . 0) 0
-                   0 #f #f #f #f #f #f #f 0))
+                   0 #f #f #f #f #f #f #f 0 '()))
 
 (define (recorder-state model) (car (recorder model)))
 (define (running? model) (not (equal? (recorder-state model) "idle")))
@@ -134,7 +138,9 @@
            (begin (set-state! model next) #t))))))
 
 ;; #t when the elapsed time or the blinking badge changed.
-(define (utilities-tick! model) (capture-ui-tick! (capture model)))
+(define (utilities-tick! model)
+  (let ((came (filter pk-arrivals-settle! (map cdr (arrivals model)))))
+    (or (capture-ui-tick! (capture model)) (pair? came))))
 
 (define (toggle-value model id)
   (let* ((toggles (field (state model) "toggles"))
@@ -220,9 +226,11 @@
     ,@(if family `((font_family . ,family)) '())))
 
 ;; TEXT in the middle of the box; the renderer measures it.
+;; The insets place it under the laid-out root, the bounds in a row's plain group.
 (define* (centred key text x y w h size color #:optional family)
   (let ((box (string-append key ":at")))
     (list `((key . ,box) (parent . ,root) (kind . "group")
+            (bounds . ,(vector x y w h))
             (layout . ((position . "absolute") (left . ,x) (top . ,y) (width . ,w) (height . ,h)
                        (direction . "row") (justify . "center") (align . "center"))))
           `((key . ,key) (parent . ,box) (kind . "text") (text . ,text) (font_size . ,size)
@@ -292,6 +300,31 @@
                 (label "awake-since" (string-append "Active since " since)
                        (+ x 26) (+ y 76) 164 18 12 'on-primary))
           '())))))
+
+;; ITEMS as rows W wide and STEP apart from (X, Y), which come in, close up and fade
+;; out by the item's id.  DRAW takes an item, an x and a y.
+(define (row-list model name items x y w step draw)
+  (define (row-key item) (string-append name "-row-" (field item "id")))
+  (define (moved-under key nodes)
+    (map (lambda (node)
+           (if (equal? (assq-ref node 'parent) root)
+               (acons 'parent key (alist-delete 'parent node))
+               node))
+         nodes))
+  (let ((away (pk-arrive! (assoc-ref (arrivals model) name) (map row-key items))))
+    (cons
+     ;; Placed by its offset, so that rows keep their place in a list moved whole.
+     `((key . ,name) (parent . ,root) (kind . "group") (offset . ,(vector x y))
+       (transitions . ((offset . 0))))
+     (append-map
+      (lambda (item index)
+        (let ((key (row-key item)) (top (* step index)))
+          (pk-arriving
+           (cons `((key . ,key) (parent . ,name) (kind . "group")
+                   (bounds . ,(vector 0 top w step)))
+                 (moved-under key (draw item 0 top)))
+           (member key away) #:row? #t)))
+      items (iota (length items))))))
 
 ;;; Screen recorder
 
@@ -381,9 +414,8 @@
       (if (null? shown)
           (list (label "recordings-empty" "No recordings found" x (+ y 40) 240 20 13
                        'text-muted))
-          (append-map (lambda (item index)
-                        (recording-row model item x (+ y 34 (* 32 index)) w))
-                      shown (iota (length shown))))
+          (row-list model "recordings-list" shown x (+ y 34) w 32
+                    (lambda (item x y) (recording-row model item x y w))))
       (if (> more 0)
           (list (label "recordings-more" (format #f "~a more" more)
                        x (+ y 34 (* 32 (length shown))) 200 16 12 'text-muted))
@@ -415,9 +447,8 @@
 
 (define shot-height 52)
 
-(define (shot-row model shot y)
+(define (shot-row model shot x y)
   (let* ((id (field shot "id"))
-         (x (+ pad 14))
          (text-x (+ x 80))
          (thumb (field shot "thumb"))
          (key (lambda (prefix) (string-append prefix id)))
@@ -485,8 +516,8 @@
       (if (null? shown)
           (list (label "shots-empty" "No screenshots captured" x (+ top 4) 240 20 13
                        'text-muted))
-          (append-map (lambda (shot index) (shot-row model shot (+ top (* shot-height index))))
-                      shown (iota (length shown))))))))
+          (row-list model "shots-list" shown x top (- inner 28) shot-height
+                    (lambda (shot x y) (shot-row model shot x y))))))))
 
 ;;; Quick toggles
 
@@ -602,7 +633,11 @@
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-input!
         panel-tick! panel-worker-specs)
 
-(define (make-panel _name) (make-utilities-ui))
+(define (make-panel _name)
+  (let ((model (make-utilities-ui)))
+    (set-arrivals! model (map (lambda (name) (cons name (make-arrivals)))
+                              '("recordings-list" "shots-list")))
+    model))
 (define (panel-nodes model) (utilities-nodes model))
 (define (panel-data _model)
   '((sensitive . #t) (surface . "utilities") (image_history . #t)))

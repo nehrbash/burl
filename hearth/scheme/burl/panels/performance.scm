@@ -3,6 +3,7 @@
   #:use-module (burl frame)
   #:use-module (burl panel-kit)
   #:use-module (burl performance-worker)
+  #:use-module ((burl popout-kit) #:select (pk-capabilities! pk-shaders? pk-motion?))
   #:use-module (burl tree)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -12,18 +13,21 @@
             performance-activate! format-rate format-total))
 
 (define-record-type <performance-ui>
-  (%make-performance-ui state failure disk settings fahrenheit?)
+  (%make-performance-ui state failure disk settings fahrenheit? charge)
   performance-ui?
   (state state set-state!)
   (failure failure set-failure!)
   (disk disk set-disk!)
   (settings settings)
-  (fahrenheit? fahrenheit?))
+  (fahrenheit? fahrenheit?)
+  ;; (FROM . TO) of the battery's level, 0..1, or #f before the first.
+  (charge charge set-charge!))
 
 (define (make-performance-ui config)
   (%make-performance-ui #f #f #f
                         (or (config-ref config "dashboard" "performance") '())
-                        (eq? #t (config-ref config "services" "useFahrenheitPerformance"))))
+                        (eq? #t (config-ref config "services" "useFahrenheitPerformance"))
+                        #f))
 
 ;; A missing flag means shown.
 (define (shown? model flag) (not (equal? (assoc flag (settings model)) (cons flag #f))))
@@ -42,8 +46,15 @@
     ((equal? (field message "service") "burl-performance")
      (let ((next (field message "state")))
        (and (not (equal? next (state model)))
-            (begin (set-state! model next) (set-failure! model #f) #t))))
+            (let ((level (battery-level (field next "battery"))))
+              (set-charge! model (cons (if (charge model) (cdr (charge model)) level) level))
+              (set-state! model next)
+              (set-failure! model #f)
+              #t))))
     (else #f)))
+
+(define (battery-level battery)
+  (exact->inexact (/ (or (field battery "percent") 0) 100)))
 
 (define (disks model)
   (let ((value (field (state model) "disks")))
@@ -238,12 +249,25 @@
              (if (> hours 0) (format #f "~ah ~am" hours minutes) (format #f "~am" minutes))))
           (else "..."))))
 
-(define (battery-card battery)
-  (let* ((level (/ (or (field battery "percent") 0) 100))
+;; The battery's level, rising or falling from the one before.
+(define (charge-node key from level color)
+  `((key . ,key) (kind . "shader") (bounds . #(0 0 150 200))
+    (shader . ((name . "tank.wgsl")
+               (params . ,(vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2)
+                                  (vector-ref color 3) 12.0))
+               (fps . 0)
+               (progress . ((from . ,from) (to . ,level) (easing . "out_cubic")
+                            (ms . ,(if (and (pk-motion?) (not (= from level))) 500 0))))))))
+
+(define (battery-card model battery)
+  (let* ((level (battery-level battery))
+         (color (faded (theme-color 'primary) 0.45))
          (charging? (equal? (field battery "status") "Charging")))
     (card "perf-battery" 150 200
-          (rounded-rect "perf-battery-level" 0 (* 200 (- 1 level)) 150 (* 200 level) 12
-                        (faded (theme-color 'primary) 0.45))
+          (if (pk-shaders?)
+              (list (charge-node "perf-battery-level" (car (charge model)) level color))
+              (rounded-rect "perf-battery-level" 0 (* 200 (- 1 level)) 150 (* 200 level) 12
+                            color))
           (glyph-node "perf-battery-icon" 10 10 28 28 "battery_full" 24 (theme-color 'primary))
           (text-node "perf-battery-title" 14 46 120 20 "Battery" (font 'larger)
                      (theme-color 'text))
@@ -273,7 +297,7 @@
       (and (shown? model "showMemory")
            (ring-card "perf-memory" "Memory" "memory_alt" (field memory "used")
                       (field memory "total") (theme-color 'accent) '()))
-      (and (shown? model "showBattery") battery (battery-card battery))))))
+      (and (shown? model "showBattery") battery (battery-card model battery))))))
 
 (define (performance-nodes model)
   (let ((shown (cards model)))
@@ -295,7 +319,8 @@
 ;;; Panel hooks for (hearth panel-host); panel-visible! is the dashboard's.
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
-        panel-input-stale? panel-visible!)
+        panel-input-stale? panel-visible! panel-capabilities!)
+(define (panel-capabilities! _model capabilities) (pk-capabilities! capabilities))
 (define (panel-input-stale? _model _message) #t)
 (define (make-panel _name) (make-performance-ui (shell-config)))
 (define (panel-nodes model) (performance-nodes model))

@@ -9,7 +9,7 @@
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
   #:use-module (burl job)
-  #:use-module ((burl list-motion) #:select (faded make-lift-stack stack-lifts! stack-settle!))
+  #:use-module ((burl popout-kit) #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-motion?))
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (json)
@@ -440,50 +440,37 @@
 
 ;;; Cards coming in and moving up
 
-;; Where each card was drawn, so a new one comes in and the rest glide to their place.
+;; What each stack of the bar last drew, so that a new card grows in.
 (define-record-type <bar-motion>
-  (%make-bar-motion stack known entering)
+  (%make-bar-motion cards tray)
   bar-motion?
-  (stack bar-motion-stack)
-  (known bar-motion-known set-bar-motion-known!)
-  (entering bar-motion-entering set-bar-motion-entering!))
+  (cards bar-motion-cards)
+  (tray bar-motion-tray))
 
-(define (make-bar-motion) (%make-bar-motion (make-lift-stack) '() '()))
+(define (make-bar-motion)
+  (%make-bar-motion (make-arrivals #:shown? #t) (make-arrivals #:shown? #t)))
 
 ;; #t when the last scene held cards back and has to be drawn again.
 (define (bar-motion-settle! motion)
-  (let ((lifted? (stack-settle! (bar-motion-stack motion)))
-        (entering? (pair? (bar-motion-entering motion))))
-    (set-bar-motion-entering! motion '())
-    (or lifted? entering?)))
+  (let ((cards? (pk-arrivals-settle! (bar-motion-cards motion)))
+        (tray? (pk-arrivals-settle! (bar-motion-tray motion))))
+    (or cards? tray?)))
 
-;; SLOTS holds each card's nodes and TOPS where it sits.
-(define (moved-slots motion ids tops slots)
-  (if (not (and motion (ambience? 'grow) (not (motion-paused?))))
-      slots
-      (let ((lifts (stack-lifts! (bar-motion-stack motion) ids
-                                 (map - (append (cdr tops) (list (last tops))) tops) 0))
-            (known (bar-motion-known motion)))
-        (set-bar-motion-entering!
-         motion
-         (filter (lambda (id)
-                   (or (memv id (bar-motion-entering motion))
-                       (and (pair? known) (not (memv id known)))))
-                 ids))
-        (set-bar-motion-known! motion ids)
-        (map (lambda (id lift nodes)
-               (let* ((entering? (and (memv id (bar-motion-entering motion)) #t))
-                      (drop (+ lift (if entering? 8 0))))
-                 (if (and (zero? drop) (not entering?))
-                     nodes
-                     (map (lambda (node)
-                            (if (assq 'parent node)
-                                node
-                                (append `((offset . ,(vector 0.0 (f drop)))
-                                          (transitions . ((offset . 0))))
-                                        node)))
-                          (if entering? (faded nodes #t 0) nodes)))))
-             ids lifts slots))))
+;; Each of SLOTS, a card's nodes, in a group over its entry in AREAS that grows in,
+;; glides to a new place and fades out.  TRACKER is #f for a scene drawn once.
+(define (moving-slots tracker keys areas slots)
+  (let ((away (pk-arrive! tracker keys)))
+    (map (lambda (key area nodes)
+           (cons `((key . ,key) (kind . "group") (bounds . ,area)
+                   ,@(cond ((member key away) '((scale . 0.0) (transitions . ((scale . 0)))))
+                           ((and tracker (pk-motion?))
+                            '((leave . 200)
+                              (transitions . ((place . 200) (scale . 300)
+                                              (easing . "out_cubic")))))
+                           (else '())))
+                 (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
+                      nodes)))
+         keys areas slots)))
 
 (define (workspace-column hypr monitor classes icons cx top room width motion)
   (let ((ids (workspace-ids hypr monitor shown-workspaces)))
@@ -492,20 +479,28 @@
         ;; The first card's eye and the last seal's mount overhang the column.
         (let* ((head 10) (tail 8)
                (scale (max 0.65 (min 1 (/ (- room head tail) (max 1 content)))))
-               (parent (lambda (node) (if (assq 'parent node) node (acons 'parent "workspaces" node)))))
+               (parent (lambda (node) (if (assq 'parent node) node (acons 'parent "workspace-cards" node)))))
           (append
            (list `((key . "workspace-view") (kind . "group") (bounds . ,(box 0 (- top head) width room))
                    (layout . ((overflow . "scroll") (height . ,(f room)))))
                  `((key . "workspaces") (kind . "group") (parent . "workspace-view")
-                   (layout . ((width . ,(f width)) (height . ,(f (+ head tail (* scale content)))) (shrink . 0)))))
+                   (layout . ((width . ,(f width)) (height . ,(f (+ head tail (* scale content)))) (shrink . 0))))
+                 ;; A group right under a laid-out one measures its nodes from its own corner,
+                 ;; and the cards' are placed in the column.
+                 '((key . "workspace-cards") (kind . "group") (parent . "workspaces")))
            (map parent
                 (concatenate
                  (let ((tops (map (lambda (offset) (+ head (* scale offset))) offsets)))
-                   (moved-slots motion ids tops
-                                (map (lambda (id y)
-                                       (slot-nodes hypr monitor id classes icons
-                                                   (- cx (* 20 scale)) y scale))
-                                     ids tops)))))))))))
+                   (moving-slots (and motion (bar-motion-cards motion))
+                                 (map (lambda (id) (format #f "ws:~a" id)) ids)
+                                 (map (lambda (id y)
+                                        (box (- cx (* 20 scale)) y (* card-width scale)
+                                             (* scale (slot-extent hypr id))))
+                                      ids tops)
+                                 (map (lambda (id y)
+                                        (slot-nodes hypr monitor id classes icons
+                                                    (- cx (* 20 scale)) y scale))
+                                      ids tops)))))))))))
 
 ;;; Lower stack, measured from the bottom edge
 
@@ -560,15 +555,22 @@
       (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink #:spacing 1)
       (centred-text "clock:meridiem" meridiem cx (+ top 163) 16 clock-ink)))))
 
-(define (tray-nodes entries cx first-y)
-  (append-map
-   (lambda (place entry)
-     (let ((y (+ first-y (* place tray-step))) (key (format #f "tray:~a" (car entry))))
-       (list (sprite-node (string-append key ":socket") 180 0 44 44 (- cx 22) (- y 22))
-             `((key . ,(string-append key ":icon")) (kind . "image") (bounds . ,(box (- cx 10) (- y 10) 20 20))
-               (image . ,(image-value (cdr entry))))
-             (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t) '(radius . 18.0)))))
-   (iota (length entries)) entries))
+(define (tray-nodes entries cx first-y motion)
+  (let ((keys (map (lambda (entry) (format #f "tray:~a" (car entry))) entries))
+        (tops (map (lambda (place) (+ first-y (* place tray-step))) (iota (length entries)))))
+    (concatenate
+     (moving-slots
+      (and motion (bar-motion-tray motion))
+      (map (lambda (key) (string-append key ":slot")) keys)
+      (map (lambda (y) (box (- cx 22) (- y 22) 44 44)) tops)
+      (map (lambda (key entry y)
+             (list (sprite-node (string-append key ":socket") 180 0 44 44 (- cx 22) (- y 22))
+                   `((key . ,(string-append key ":icon")) (kind . "image")
+                     (bounds . ,(box (- cx 10) (- y 10) 20 20))
+                     (image . ,(image-value (cdr entry))))
+                   (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t)
+                              '(radius . 18.0))))
+           keys entries tops)))))
 
 (define (focus-nodes state now-ms cx top)
   (let* ((pomodoro (field state "pomodoro"))
@@ -644,7 +646,7 @@
           (workspace-column hypr monitor classes icons cx top (max 80 (- focus-top top 2)) width
                             motion))
       (focus-nodes (state "burl-tasks") now-ms cx focus-top)
-      (tray-nodes tray cx tray-y)
+      (tray-nodes tray cx tray-y motion)
       (clock-nodes clock cx clock-top)
       (status-nodes status cx status-y)))))
 

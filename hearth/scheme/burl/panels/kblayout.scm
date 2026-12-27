@@ -2,7 +2,6 @@
   #:declarative? #f
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
-  #:use-module ((burl list-motion) #:select (make-lift-stack stack-lifts! stack-settle!))
   #:use-module (burl panel-kit)
   #:use-module (burl popout-kit)
   #:use-module (hearth ui)
@@ -103,7 +102,7 @@
 ;; LAYOUTS holds (index . label); ACTIVE is an index or #f.
 (define-record-type <kblayout-ui>
   (%make-kblayout-ui query switch rules names layouts active status refreshed closed?
-                     arrivals popped stack)
+                     arrivals popped)
   kblayout-ui?
   (query query)
   (switch switch)
@@ -114,12 +113,10 @@
   (status status set-status!)
   (refreshed refreshed set-refreshed!)
   (closed? kblayout-closed? set-closed!)
-  ;; Only for a host that ticks: rows coming in, the active label changing, rows moving.
+  ;; Only for a host that ticks: rows coming in, the active label changing.
   (arrivals arrivals set-arrivals!)
-  (popped popped set-popped!)
-  (stack stack set-stack!))
+  (popped popped set-popped!))
 
-(define row-height 36)
 (define row-gap 4)
 
 (define (active-keys model)
@@ -129,7 +126,6 @@
 (define (kblayout-animate! model)
   (set-arrivals! model (make-arrivals))
   (set-popped! model (make-arrivals))
-  (set-stack! model (make-lift-stack))
   ;; The label that is there when the popout opens does not pop.
   (pk-arrive! (popped model) (active-keys model))
   (pk-arrivals-settle! (popped model)))
@@ -138,9 +134,8 @@
 (define (kblayout-settle! model)
   (and (arrivals model)
        (let ((came? (pk-arrivals-settle! (arrivals model)))
-             (popped? (pk-arrivals-settle! (popped model)))
-             (moved? (stack-settle! (stack model))))
-         (or came? popped? moved?))))
+             (popped? (pk-arrivals-settle! (popped model))))
+         (or came? popped?))))
 
 (define (switch-layout index)
   (let ((reply (hypr-request (format #f "switchxkblayout all ~a" index))))
@@ -149,7 +144,7 @@
 ;; QUERY takes a `j/` request and returns parsed JSON or #f; SWITCH takes a
 ;; layout index and returns whether it was accepted; RULES returns the XML.
 (define* (make-kblayout-ui #:key (query hypr-json) (switch switch-layout) (rules read-xkb-rules))
-  (%make-kblayout-ui query switch rules #f '() #f "" 0 #f #f #f #f))
+  (%make-kblayout-ui query switch rules #f '() #f "" 0 #f #f #f))
 
 (define (main-keyboard devices)
   (let ((keyboards (field devices "keyboards")))
@@ -218,24 +213,15 @@
   (let* ((label (kblayout-active-label model))
          (others (remove (lambda (entry) (eqv? (car entry) (active model))) (layouts model)))
          (away (pk-arrive! (arrivals model) (map car others)))
-         (popping? (pair? (pk-arrive! (popped model) (active-keys model))))
-         (lifts (if (and (stack model) (pk-motion?))
-                    (stack-lifts! (stack model) (map car others)
-                                  (map (const row-height) others) row-gap)
-                    (map (const 0) others))))
-    (define (placed entry lift)
-      (let ((nodes (row entry)))
-        (cond ((memv (car entry) away) (pk-arriving nodes #t))
-              ((zero? lift) nodes)
-              (else (cons (append `((offset . ,(vector 0 lift)) (transitions . ((offset . 0))))
-                                  (car nodes))
-                          (cdr nodes))))))
+         (popping? (pair? (pk-arrive! (popped model) (active-keys model)))))
     (pk-popout "kblayout" 280
       (list
        (pk-title "kblayout-title" "Keyboard Layouts")
        (and (pair? others)
             (apply layout-scroll "kblayout-list" `((max_height . 320) (gap . ,row-gap))
-                   (map placed others lifts)))
+                   (map (lambda (entry)
+                          (pk-arriving (row entry) (memv (car entry) away) #:row? #t))
+                        others)))
        (and label (pk-divider "kblayout-groove"))
        (and label
             (pk-arriving
@@ -243,7 +229,7 @@
                (pk-icon "kblayout-active-icon" "keyboard" #:size 20 #:color active-ink)
                (layout-text "kblayout-active-label" label #:color active-ink
                             #:style '((grow . 1) (shrink . 1))))
-             popping?))
+             popping? #:from 0.92))
        (and (not (string-null? (status model)))
             (pk-caption "kblayout-status" (status model) #:color (theme-color 'danger)))))))
 

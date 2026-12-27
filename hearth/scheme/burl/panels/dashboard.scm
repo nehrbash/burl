@@ -1,6 +1,7 @@
 (define-module (burl panels dashboard)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module ((burl popout-kit) #:select (pk-capabilities!))
   #:use-module ((burl media-worker) #:select (image-type base64-encode))
   #:use-module ((burl panels weather) #:select (weather-icon-name))
   #:use-module (burl launcher world)
@@ -322,6 +323,7 @@
      #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f)))
 
 (define (dashboard-capabilities! model capabilities)
+  (pk-capabilities! capabilities)
   (set-shaders! model (and (member "shader" capabilities) #t)))
 
 (define (page-for model section)
@@ -864,6 +866,21 @@
 (define (fading nodes ms)
   (list (car nodes) (append (cadr nodes) `((transitions . ((color . ,ms)))))))
 
+;; A medallion D across that breathes and turns, set apart from the others by PHASE.
+;; ENERGY is its glow at rest, LIT how far it is lit and FLARE the arriving light.
+(define (living-medallion model key cx cy d accent phase energy lit flare alpha)
+  (let ((glow (* d 2.6)))
+    (list
+     `((key . ,(string-append key "-medallion")) (kind . "shader")
+       (bounds . ,(vector (- cx (/ glow 2)) (- cy (/ glow 2)) glow glow))
+       (shader
+        . ((name . "medallion.wgsl")
+           (params . ,(vector (vector-ref accent 0) (vector-ref accent 1) (vector-ref accent 2)
+                              energy phase (if (still? model) 0.0 1.0)
+                              (exact->inexact lit) (exact->inexact alpha)
+                              (exact->inexact flare)))
+           (fps . ,(if (or (still? model) (away? model)) 0 pulse-fps))))))))
+
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
          (route (orb-route (routes model) index))
@@ -877,7 +894,8 @@
                (open? (equal? id (dashboard-open-section model)))
                (lit (or (lit? model id) open?))
                (disc (* 2 (orb-radius index) aw))
-               (d (* disc (+ 0.18 (* 0.82 reveal)) (+ 1 (* 0.18 (bump model id)))))
+               (swell (bump model id))
+               (d (* disc (+ 0.18 (* 0.82 reveal)) (+ 1 (* 0.18 swell))))
                (glow (* d 2.6))
                (left? (< (car point) 0.5))
                (key (string-append "orb-" id))
@@ -894,9 +912,12 @@
                        (if lit "woodland/BranchCradle-selected.png"
                            "woodland/BranchCradle-idle.png")
                        #:alpha (exact->inexact reveal))
-           (medallion "-off" (not lit))
-           (medallion "-on" lit)
-           (pulse-nodes key cx cy d (rgba (section-hue index)) (pulse model id))
+           (if (shaders? model)
+               (living-medallion model key cx cy d (rgba (section-hue index)) (+ index 1)
+                                 0.65 swell (pulse model id) reveal)
+               (append (medallion "-off" (not lit))
+                       (medallion "-on" lit)
+                       (pulse-nodes key cx cy d (rgba (section-hue index)) (pulse model id))))
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (section-icon section) (* d 0.285) (parchment reveal))
            (fading
@@ -930,12 +951,14 @@
                (cy (+ ay (* (cdr point) ah)))
                (lit (lit? model target))
                (disc (* 2 root-radius aw))
-               (scale (* (+ 0.25 (* 0.75 reveal)) (+ 1 (* 0.18 (bump model target)))))
+               (swell (bump model target))
+               (scale (* (+ 0.25 (* 0.75 reveal)) (+ 1 (* 0.18 swell))))
                (d (* disc scale))
                (glow (* d 2.6))
                (accent (color (if (equal? id "shutdown") 'danger 'primary)))
                (held? (and (hold model) (equal? (vector-ref (hold model) 0) id)))
-               (name (if (equal? id "shutdown") "root-danger" (format #f "root-~a" index)))
+               (danger? (equal? id "shutdown"))
+               (name (if danger? "root-danger" (format #f "root-~a" index)))
                (key (string-append "root-" id))
                (medallion (lambda (suffix file visible?)
                             (image-node (string-append key suffix) (- cx (/ glow 2))
@@ -944,9 +967,13 @@
                                         #:alpha (if visible? (exact->inexact reveal) 0.0)
                                         #:extra '((transitions . ((color . 180))))))))
           (append
-           (medallion "-off" (string-append name ".png") (not lit))
-           (medallion "-on" (string-append name "-on.png") lit)
-           (pulse-nodes key cx cy d accent (pulse model target))
+           (if (shaders? model)
+               (living-medallion model key cx cy d
+                                 (rgba (if danger? '(255 180 171) '(199 174 123)))
+                                 (+ index 40) 0.2 swell (pulse model target) reveal)
+               (append (medallion "-off" (string-append name ".png") (not lit))
+                       (medallion "-on" (string-append name "-on.png") lit)
+                       (pulse-nodes key cx cy d accent (pulse model target))))
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (third action) (* d 0.26) (parchment reveal))
            (if (and held? (> (hold-progress model) 0.01))
@@ -1179,19 +1206,47 @@
       (clamp (/ (- (now model) (cdr (leaving model))) leave-ms) 0 1)
       1))
 
-;; The page of the section left behind, flying back into its orb under the new
-;; one.  Its page-turn sheet is not loaded again: two would pass the image budget.
+;; SECTION's book at FLIGHT, 0 at its orb and 1 open, turning its pages and tilted
+;; on the way.
+(define (flying-book model key section flight width height)
+  (match (book-flight-rect (book-ref (book-geometry width height) 'book)
+                           (orb-position model section width height) flight)
+    ((x y w h)
+     (let* ((tilt (flight-tilt flight))
+            (c (abs (cos tilt)))
+            (s (abs (sin tilt)))
+            (wide (+ (* w c) (* h s)))
+            (tall (+ (* w s) (* h c)))
+            (source (sheet-source section (sheet-frame section flight))))
+       (list
+        `((key . ,key) (kind . "shader")
+          (bounds . ,(vector (- (+ x (/ w 2)) (/ wide 2)) (- (+ y (/ h 2)) (/ tall 2)) wide tall))
+          (shader
+           . ((name . "book.wgsl")
+              (images . ,(vector (format #f "woodland/tree/sheet-~a.png" section)))
+              (params . ,(vector (vector-ref source 0) (vector-ref source 1)
+                                 (vector-ref source 2) (vector-ref source 3)
+                                 (exact->inexact (/ w wide)) (exact->inexact (/ h tall))
+                                 tilt (exact->inexact (clamp (* 5 flight) 0 1))))
+              (fps . 0)))))))))
+
+;; The book of the section left behind, flying back into its orb under the new one.
+;; Without shaders it keeps its last page: beside the stills of the medallions, two
+;; page-turn sheets would pass the image budget.
 (define (leaving-nodes model width height)
   (let ((left (- 1 (leaving-progress model))))
-    (if (<= left 0)
-        '()
-        (match (book-flight-rect (book-ref (book-geometry width height) 'book)
-                                 (orb-position model (car (leaving model)) width height)
-                                 left)
-          ((x y w h)
-           (raise-by 9 (image-node "book-leaving" x y w h
-                                   (format #f "woodland/tree/book-~a.png" (car (leaving model)))
-                                   #:alpha (exact->inexact (clamp (* 5 left) 0 1)))))))))
+    (cond
+      ((<= left 0) '())
+      ((shaders? model)
+       (raise-by 9 (flying-book model "book-leaving" (car (leaving model)) left width height)))
+      (else
+       (match (book-flight-rect (book-ref (book-geometry width height) 'book)
+                                (orb-position model (car (leaving model)) width height)
+                                left)
+         ((x y w h)
+          (raise-by 9 (image-node "book-leaving" x y w h
+                                  (format #f "woodland/tree/book-~a.png" (car (leaving model)))
+                                  #:alpha (exact->inexact (clamp (* 5 left) 0 1))))))))))
 
 (define (book-nodes model width height)
   (let ((section (shown model)))
@@ -1216,11 +1271,14 @@
                        (book-ref geometry 'stage))
                 (image "book-page" (format #f "woodland/tree/book-~a.png" section)
                        (if settled? 1.0 0.0) '())
-                (if settled?
-                    '()
-                    (image "book-sheet" (format #f "woodland/tree/sheet-~a.png" section)
-                           (exact->inexact (clamp (* progress 5) 0 1))
-                           `((source . ,(sheet-source section frames)))))
+                (cond
+                  (settled? '())
+                  ((shaders? model)
+                   (flying-book model "book-sheet" section progress width height))
+                  (else
+                   (image "book-sheet" (format #f "woodland/tree/sheet-~a.png" section)
+                          (exact->inexact (clamp (* progress 5) 0 1))
+                          `((source . ,(sheet-source section frames))))))
                 (if settled? (book-content model section geometry) '())))))))
 
 ;; The tree's glyphs and labels are ordered above its images, and must not show

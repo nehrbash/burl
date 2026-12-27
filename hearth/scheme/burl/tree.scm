@@ -15,7 +15,7 @@
             pulse-ms pulse-level bump-ms bump-value
             spatial-next
             book-geometry book-ref
-            flight-travel flight-unfurl book-flight-rect sheet-frame sheet-source
+            flight-travel flight-tilt flight-unfurl book-flight-rect sheet-frame sheet-source
             arc-path polyline-path hash-mote
             rgba faded box-node text-node centered-text glyph-node image-node
             rect-node path-node
@@ -237,6 +237,9 @@
 
 (define (flight-travel flight) (ease-in-out-cubic (/ flight 0.35)))
 
+;; Radians the book is turned clockwise in flight.
+(define (flight-tilt flight) (* -8 (- 1 (flight-travel flight)) (/ (acos -1) 180)))
+
 (define (flight-unfurl flight)
   (/ (- 1 (cos (* (acos -1) (clamp (/ (- flight 0.38) 0.62) 0 1)))) 2))
 
@@ -251,7 +254,7 @@
            rect)))
 
 (define (sheet-layout section)
-  (if (equal? section "tasks") '(49 7 360 250) '(25 5 540 375)))
+  (if (equal? section "tasks") '(49 7 360 250) '(25 5 475 330)))
 
 (define (sheet-frame section flight)
   (let ((frames (car (sheet-layout section))))

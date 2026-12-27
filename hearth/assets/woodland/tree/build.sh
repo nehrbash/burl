@@ -18,7 +18,7 @@ convert "$rendered/world-tree-astral.png" -channel RGB -color-matrix \
 cp -f "$rendered/world-tree-growth.png" "$out/arrival.png"
 
 # Medallions: the glow, disc and two rings of SpiritMedallion on a 260px canvas
-# around a 100px disc.
+# around a 100px disc, for a renderer without shaders/medallion.wgsl.
 arc() { # radius start sweep
   awk -v r="$1" -v a="$2" -v s="$3" 'BEGIN {
     p = atan2(0, -1) / 180
@@ -104,12 +104,12 @@ EOF
 rsvg-convert "$tmp/ember.svg" -o "$out/ember.png"
 
 # Grimoire pages and page-turn sheets, sheets reduced to fit the renderer's
-# 4096px asset limit and 64 MiB channel budget.
+# 4096px asset limit and, two at a time while sections change, 64 MiB channel budget.
 for name in dashboard media performance weather tasks; do
   dir=$book/$name
   [ "$name" = dashboard ] && dir=$book
   cp -f "$dir/book-25.png" "$out/book-$name.png"
-  size=2700x1875
+  size=2375x1650
   [ "$name" = tasks ] && size=2520x1750
   convert "$dir/opening-sheet.png" -resize "$size!" -strip "PNG32:$out/sheet-$name.png"
 done

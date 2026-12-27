@@ -52,7 +52,7 @@
 (define end (book-flight-rect (book-ref geometry 'book) '(100 . 200) 1))
 (check (every near? end (book-ref geometry 'book)) "book does not land")
 (check (= (sheet-frame "tasks" 1) 48) "tasks page turn does not finish")
-(check (equal? (sheet-source "media" 6) #(540 375 540 375)) "wrong sheet cell")
+(check (equal? (sheet-source "media" 6) #(475 330 475 330)) "wrong sheet cell")
 
 (check (not (polyline-path '(1) 31 10 100 50 #f)) "one sample drew a line")
 (define line (polyline-path '(0 10) 31 10 300 50 #f))
