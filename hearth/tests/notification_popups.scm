@@ -77,6 +77,17 @@
   (popups-observe! p (snapshot (list (note 1 #t)) #:revision 8) 70)
   (check (= 1 (length (popup-entries p))) "and it does not come back"))
 
+(let ((p (popups)))
+  (popups-observe! p (snapshot (list (note 1 #t) (note 2 #t))) 0)
+  (popup-nodes p 1920)
+  (popups-observe! p (snapshot (list (note 1 #t)) #:revision 8) 1000)
+  (popups-tick! p 1400)
+  (let ((guard (node (popup-nodes p 1920) "p2-guard")))
+    (check (equal? "block" (ui-field guard "input")) "a closed toast's place still takes clicks")
+    (check (> (vector-ref (ui-field guard "bounds") 1) 16) "where the toast was"))
+  (popups-tick! p 1500)
+  (check (not (node (popup-nodes p 1920) "p2-guard")) "for half a second"))
+
 (define actions (vector '(("key" . "default") ("label" . "")) '(("key" . "reply") ("label" . "Reply"))))
 (let ((p (popups)))
   (popups-observe! p (snapshot (list (note 4 #t #:actions actions))) 0)

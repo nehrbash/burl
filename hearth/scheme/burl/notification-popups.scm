@@ -25,6 +25,9 @@
 (define shown-limit 5)
 (define slide-ms 270)
 (define card-gap 12)
+;; How long a closed toast's place still takes clicks, so that the second of a
+;; double click does not reach the window beneath.
+(define guard-ms 500)
 
 (define (field value key) (and (list? value) (ui-field value key)))
 
@@ -46,7 +49,8 @@
   (until entry-until set-until!))
 
 (define-record-type <popups>
-  (%make-popups settings commander art snapshot entries hidden gesture table copied minute stack)
+  (%make-popups settings commander art snapshot entries hidden gesture table copied minute stack
+                slots guards)
   popups?
   (settings settings)
   (commander commander)
@@ -61,10 +65,15 @@
   ;; (ENTRY-KEY . UNTIL) or #f
   (copied copied set-copied!)
   (minute minute set-minute!)
-  (stack stack))
+  (stack stack)
+  ;; ENTRY-KEY -> (TOP . HEIGHT), from the last scene
+  (slots slots set-slots!)
+  ;; ((ENTRY-KEY TOP . HEIGHT) . UNTIL) of closed toasts
+  (guards guards set-guards!))
 
 (define* (make-popups #:key (settings (read-shell-settings)))
-  (%make-popups settings (make-commander) (make-art) #f '() '() #f '() #f 0 (make-lift-stack)))
+  (%make-popups settings (make-commander) (make-art) #f '() '() #f '() #f 0 (make-lift-stack)
+                '() '()))
 
 (define (notif settings default name)
   (setting settings default "notifs" name))
@@ -72,10 +81,12 @@
 (define (live entries)
   (remove (lambda (e) (eq? 'leaving (popup-entry-phase e))) entries))
 
-(define (popups-showing? p) (pair? (popup-entries p)))
+(define (popups-showing? p) (or (pair? (popup-entries p)) (pair? (guards p))))
 
-(define (leave! e now direction)
+(define (leave! p e now direction)
   (unless (eq? 'leaving (popup-entry-phase e))
+    (let ((slot (assoc (entry-key e) (slots p))))
+      (when slot (set-guards! p (acons slot (+ now guard-ms) (guards p)))))
     (set-phase! e 'leaving)
     (set-since! e now)
     (set-offset! e (* direction (+ card-width margin)))))
@@ -102,7 +113,7 @@
                (equal? (field snapshot "epoch") (popups-snapshot-epoch p)))
     (set-hidden! p '())
     (commander-reset! (commander p))
-    (for-each (lambda (e) (leave! e now 1)) (popup-entries p)))
+    (for-each (lambda (e) (leave! p e now 1)) (popup-entries p)))
   (set-snapshot! p snapshot)
   (let* ((suppressed? (toasts-suppressed? p snapshot))
          (active (records snapshot "active"))
@@ -140,7 +151,7 @@
            (cond
             ((or suppressed? (not (or current past))
                  (and past (memv (field past "closed_reason") '(2 3))))
-             (leave! e now 1))
+             (leave! p e now 1))
             (else
              (set-record! e (or current past))
              (set-gone! e #t))))))
@@ -173,7 +184,7 @@
                            (entry-gone? e) (not (entry-hovered? e)) (not (dragging? p e))
                            (>= now (entry-until e))
                            expire?)
-                  (leave! e now 1)
+                  (leave! p e now 1)
                   (set! changed? #t)))
               (popup-entries p))
     (let ((remaining (remove (lambda (e) (and (eq? 'leaving (popup-entry-phase e))
@@ -181,6 +192,10 @@
                              (popup-entries p))))
       (unless (= (length remaining) (length (popup-entries p)))
         (set-entries! p remaining)
+        (set! changed? #t)))
+    (let ((held (filter (lambda (guard) (< now (cdr guard))) (guards p))))
+      (unless (= (length held) (length (guards p)))
+        (set-guards! p held)
         (set! changed? #t)))
     (when (and (copied p) (>= now (cdr (copied p))))
       (set-copied! p #f)
@@ -194,17 +209,23 @@
     (when (art-poll! (art p)) (set! changed? #t))
     changed?))
 
+(define (guard-node guard x)
+  (match guard
+    (((key top . height) . _)
+     `((key . ,(string-append key "-guard")) (kind . "rect") (order . -1) (input . "block")
+       (bounds . ,(vector x (+ margin top) card-width height)) (color . #(0 0 0 0))))))
+
 ;; Returns the scene for an output WIDTH wide and records what its keys do.
 (define (popup-nodes p width)
   (let* ((entries (popup-entries p))
          (shown (take entries (min shown-limit (length entries))))
          (extra (- (length entries) (length shown)))
-         (lifts (stack-lifts! (stack p) (map entry-key shown)
-                              (map (lambda (e)
-                                     (note-height (popup-entry-record e) (popup-entry-expanded? e)
-                                                  (length (entry-ids e))))
-                                   shown)
-                              card-gap))
+         (x (max 0 (- width card-width margin)))
+         (heights (map (lambda (e)
+                         (note-height (popup-entry-record e) (popup-entry-expanded? e)
+                                      (length (entry-ids e))))
+                       shown))
+         (lifts (stack-lifts! (stack p) (map entry-key shown) heights card-gap))
          (cards
           (map (lambda (e lift)
                  (let ((card (note-card
@@ -222,17 +243,23 @@
                               (cdr card)))))
                shown lifts)))
     (set-table! p (append-map cdr cards))
+    (set-slots! p (let loop ((shown shown) (heights heights) (top 0))
+                    (if (null? shown)
+                        '()
+                        (acons (entry-key (car shown)) (cons top (car heights))
+                               (loop (cdr shown) (cdr heights) (+ top (car heights) card-gap))))))
     (list->vector
-     (if (null? entries)
-         '()
-         (let ((nodes (apply layout-column "popups" `((width . ,card-width) (gap . ,card-gap))
-                             (append (map car cards)
-                                     (list (and (positive? extra)
-                                                (layout-text "popups-extra" (format #f "+~a more" extra)
-                                                             #:color (theme-color 'text-muted))))))))
-           (cons (acons 'bounds (vector (max 0 (- width card-width margin)) margin card-width 0)
-                        (car nodes))
-                 (cdr nodes)))))))
+     (append
+      (map (lambda (guard) (guard-node guard x)) (guards p))
+      (if (null? entries)
+          '()
+          (let ((nodes (apply layout-column "popups" `((width . ,card-width) (gap . ,card-gap))
+                              (append (map car cards)
+                                      (list (and (positive? extra)
+                                                 (layout-text "popups-extra" (format #f "+~a more" extra)
+                                                              #:color (theme-color 'text-muted))))))))
+            (cons (acons 'bounds (vector x margin card-width 0) (car nodes))
+                  (cdr nodes))))))))
 
 (define (find-entry p key)
   (find (lambda (e) (equal? key (entry-key e))) (live (popup-entries p))))
@@ -243,7 +270,7 @@
 (define (close! p e now direction)
   (set-hidden! p (let ((all (append (entry-ids e) (hidden p))))
                    (take all (min 200 (length all)))))
-  (leave! e now direction))
+  (leave! p e now direction))
 
 (define (invoke! p e action)
   (commander-add! (commander p)
