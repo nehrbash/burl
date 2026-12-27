@@ -86,6 +86,21 @@ cat >"$tmp/room.svg" <<'EOF'
 EOF
 rsvg-convert "$tmp/room.svg" -o "$out/room.png"
 
+# The scene round the tree: 8x4 cloud frames, and a sheet of two ruins, a cloud and a planet.
+art=$burl/assets/images/nocturne
+for sheet in tree veil; do
+  convert "$art/$sheet-clouds.png" -resize '2048x576!' -strip "PNG32:$out/$sheet-fog.png"
+done
+convert -size 2048x768 xc:none \
+  \( "$art/astral-fragments.png" -crop 1254x1254+0+0 +repage -resize '768x768!' \) \
+  -geometry +0+0 -composite \
+  \( "$art/astral-fragments.png" -crop 1254x1254+2508+0 +repage -resize '768x768!' \) \
+  -geometry +768+0 -composite \
+  \( "$art/cloud-island.png" -resize '512x512!' \) -geometry +1536+0 -composite \
+  \( "$art/astral-fragments.png" -crop 1254x1254+1254+2508 +repage -resize '256x256!' \) \
+  -geometry +1536+512 -composite \
+  -strip "PNG32:$out/scenery.png"
+
 # A mote (four-point star) and an ember (glow with a bright core).
 cat >"$tmp/mote.svg" <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
@@ -104,7 +119,7 @@ EOF
 rsvg-convert "$tmp/ember.svg" -o "$out/ember.png"
 
 # Grimoire pages and page-turn sheets, sheets reduced to fit the renderer's
-# 4096px asset limit and, two at a time while sections change, 64 MiB channel budget.
+# 4096px asset limit and, two at a time while sections change, 96 MiB channel budget.
 for name in dashboard media performance weather tasks; do
   dir=$book/$name
   [ "$name" = dashboard ] && dir=$book

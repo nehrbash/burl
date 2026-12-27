@@ -21,9 +21,34 @@ fn decode(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3(0.04045));
 }
 
+// The painting is smaller than a scaled output, so it is enlarged with a Catmull-Rom
+// curve: five bilinear reads, as its corners weigh next to nothing.
+fn painting(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image0));
+    let at = uv * size;
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let a = (middle - 1.0) / size;
+    let b = (middle + w2 / w12) / size;
+    let c = (middle + 2.0) / size;
+    let sum = textureSampleLevel(image0, samp, b, 0.0) * w12.x * w12.y
+        + textureSampleLevel(image0, samp, vec2(b.x, a.y), 0.0) * w12.x * w0.y
+        + textureSampleLevel(image0, samp, vec2(a.x, b.y), 0.0) * w0.x * w12.y
+        + textureSampleLevel(image0, samp, vec2(c.x, b.y), 0.0) * w3.x * w12.y
+        + textureSampleLevel(image0, samp, vec2(b.x, c.y), 0.0) * w12.x * w3.y;
+    let weight = w12.x * w12.y + w12.x * w0.y + w0.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    let texel = clamp(sum / weight, vec4(0.0), vec4(1.0));
+    return vec4(min(texel.rgb, vec3(texel.a)), texel.a);
+}
+
 @fragment
 fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSampleLevel(image0, samp, input.uv, 0.0);
+    let texel = painting(input.uv);
     // The Qt arithmetic works on gamma-encoded premultiplied colour.
     let alpha = texel.a;
     let bark = encode(texel.rgb) * alpha;

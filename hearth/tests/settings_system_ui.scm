@@ -47,7 +47,8 @@
   (let ((node (find-node nodes key))) (and node (assq-ref node 'text))))
 
 (define (check-tree id nodes)
-  (let ((keys (map (lambda (node) (assq-ref node 'key)) nodes)))
+  (let* ((keys (map (lambda (node) (assq-ref node 'key)) nodes))
+         (parents (map cons keys (map (lambda (node) (assq-ref node 'parent)) nodes))))
     (check (= (length keys) (length (delete-duplicates keys)))
            (string-append id ": duplicate keys"))
     (check (= 1 (count (lambda (node) (not (assq-ref node 'parent))) nodes))
@@ -60,7 +61,8 @@
          (when parent (check (member parent keys) (string-append id ": missing parent " parent)))
          (when children
            (for-each (lambda (child)
-                       (check (member child keys) (string-append id ": missing child " child)))
+                       (check (equal? (assoc-ref parents child) (assq-ref node 'key))
+                              (string-append id ": not a child: " child)))
                      (vector->list children)))))
      nodes)))
 

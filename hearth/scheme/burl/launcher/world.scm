@@ -450,9 +450,17 @@
                     "expand_less")
          2))
 
+(define (world-shaders? w)
+  (and (member "shader" (or (get w 'capabilities) '())) #t))
+
+;; It keeps its place while the tree in front of it pans.
 (define (tree-backdrop w)
-  (image-node "tree-room" 0 0 (get w 'width) (get w 'height) "woodland/tree/room.png"
-              #:extra '((order . -10))))
+  (match (art-rect (get w 'width) (get w 'height))
+    ((x y width height)
+     (map (lambda (node) (with node 'order -10))
+          ((module-ref (resolve-interface '(burl panels dashboard)) 'scene-nodes)
+           (world-shaders? w) (get w 'width) (get w 'height) x y width height
+           (if (animated?) 12 0))))))
 
 (define (tree-nodes w)
   (if (world-room w 'tree)

@@ -130,19 +130,28 @@
   (let ((seed (branch-seed name)))
     (map (lambda (i)
            (let* ((at (+ seed (* i 31)))
-                  (x (+ 92 (* i tip-step) (* 14 (random-at at))))
+                  (x (+ (if (= count 1) 132 92) (* i tip-step) (* 14 (random-at at))))
                   (inset (+ row-inset (* 12 (random-at (+ at 77)))))
                   (y (if (even? (+ i seed)) inset (- panel-height inset))))
              (list x y (inexact->exact
                         (round (growth-time (+ (strand-start x) (* 0.85 strand-span))))))))
          (iota count))))
 
+;; How far COUNT strands share one limb: many leave the trunk on their own and twist
+;; together, a few would only cross.
+(define (gather count)
+  (case count ((0 1 2) 1) ((3) 0.7) ((4) 0.35) (else 0)))
+
 ;; Tips of leafy strands that hold no window, as far as the shader's eight allow.
 (define (leafy-tips name limbs root)
   (let* ((seed (branch-seed name))
          (last-x (if (pair? limbs) (car (last limbs)) 60))
          (first-up? (and (pair? limbs) (< (cadr (car limbs)) (/ panel-height 2))))
-         (tips (list (list (+ last-x 74) (+ (/ panel-height 2) (* 40 (- (random-at seed) 0.5))))
+         (last-up? (and (pair? limbs) (< (cadr (last limbs)) (/ panel-height 2))))
+         ;; A lone limb's leader rises away from its last window.
+         (lift (* (gather (length limbs)) (if last-up? 26 -34)))
+         (tips (list (list (+ last-x 74)
+                           (+ (/ panel-height 2) lift (* 40 (- (random-at seed) 0.5))))
                      (list 66 (if first-up?
                                   (min (- panel-height 40) (+ root 74))
                                   (max 40 (- root 74)))))))
@@ -183,7 +192,9 @@
                                           (list (- bar 8) (root-y model) seed
                                                 (if (mirrored? model) 1 0)
                                                 (vector-ref accent 0) (vector-ref accent 1)
-                                                (vector-ref accent 2) mode)))))
+                                                (vector-ref accent 2)
+                                                (+ mode (/ (gather (length (windows model)))
+                                                           2)))))))
                  (fps . ,fps)
                  ,@(if progress `((progress . ,progress)) '())))
       (layout . ((position . "absolute") (top . 0) (height . ,panel-height)

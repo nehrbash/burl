@@ -6,8 +6,10 @@
   #:use-module ((burl panels display)
                 #:select (make-display-ui display-ui-update! display-ui-nodes display-ui-activate!
                           display-ui-input! display-ui-tick! display-canvas-width))
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
+  #:use-module ((srfi srfi-43) #:select (vector-map))
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
             page-tick! page-message! page-worker-specs))
 
@@ -46,12 +48,21 @@
 ;; the popout's staged edits so Apply, Keep and Revert cover it.
 (define (vrr-button ui caption)
   (let* ((config ((@@ (burl panels display) selected-config) ui))
-         ;; The caption's key stays, as its column lists its children by key.
          (nodes (pk-button "vrr-policy"
                            (format #f "VRR: ~a" ((@@ (burl panels display) vrr-label) config))
                            #:icon "cached")))
     (cons (acons 'parent (assq-ref caption 'parent) (car nodes))
           (cdr nodes))))
+
+;; The button's outer box stands where the caption was, and columns list children by key.
+(define (list-vrr-button node)
+  (map (match-lambda
+         (('children . keys)
+          (cons 'children
+                (vector-map (lambda (_ key) (if (equal? key "vrr-policy") "vrr-policy-box" key))
+                            keys)))
+         (entry entry))
+       node))
 
 (define (cycle-vrr! ui)
   (and ((@@ (burl panels display) idle?) ui)
@@ -70,7 +81,7 @@
           (lambda (node)
             (cond ((member (assq-ref node 'key) '("display-focus" "title")) '())
                   ((equal? (assq-ref node 'key) "vrr-policy") (vrr-button (page-ui model) node))
-                  (else (list node))))
+                  (else (list (list-vrr-button node)))))
           (vector->list (display-ui-nodes (page-ui model)))))))
 
 (define (page-activate! model key send!)

@@ -669,12 +669,38 @@
              (session-actions (config model))
              (iota (length (session-actions (config model))))))))))
 
-(define (backdrop-nodes model width height)
+;; The room behind the tree painted at AX AY AW AH.  FPS 0 holds it still.
+(define (scene-nodes shaders? width height ax ay aw ah fps)
+  (if shaders?
+      (list (scene-shader "tree-room" 0 0 width height "woodland/tree/tree-fog.png" fps 0.0
+                          (vector ax ay aw ah)))
+      (image-node "tree-room" 0 0 width height "woodland/tree/room.png")))
+
+(define (scene-shader key x y width height fog fps veil art)
+  `((key . ,key) (kind . "shader") (bounds . ,(vector x y width height))
+    (shader . ((name . "tree-scene.wgsl")
+               (images . ,(vector fog "woodland/tree/scenery.png"))
+               (params . ,(list->vector
+                           (map exact->inexact
+                                (append (list (if (zero? fps) 1 0) veil 0 0)
+                                        (vector->list art)))))
+               (fps . ,fps)))))
+
+;; Fog lying over the roots.
+(define (veil-nodes model width ay aw ah)
+  (if (shaders? model)
+      (list (scene-shader "tree-veil" 0 (+ ay (* 0.78 ah)) width (* 0.22 ah)
+                          "woodland/tree/veil-fog.png" (scene-fps model) 1.0 #(0 0 0 0)))
+      '()))
+
+(define (scene-fps model) (if (or (still? model) (away? model)) 0 pulse-fps))
+
+(define (backdrop-nodes model width height ax ay aw ah)
   (define (focus-node key focused?)
     (rect-node key 0 0 1 1 #(0 0 0 0)
                #:extra `((input . #t) ,@(if focused? '((autofocus . #t)) '()))))
   (append
-   (image-node "tree-room" 0 0 width height "woodland/tree/room.png")
+   (scene-nodes (shaders? model) width height ax ay aw ah (scene-fps model))
    (rect-node "tree-ground" 0 (* 0.84 height) width (* 0.16 height) #(0 0 0 0)
               #:extra '((input . #t)))
    (focus-node "tree-focus" (not (refocus model)))
@@ -910,8 +936,8 @@
           (append
            (image-node (string-append key "-cradle") (- cx (* d 0.675)) (- cy (* d 0.7))
                        (* d 1.35) (* d 1.4)
-                       (if lit "woodland/BranchCradle-selected.png"
-                           "woodland/BranchCradle-idle.png")
+                       (if lit "woodland/tree/cradle-selected.png"
+                           "woodland/tree/cradle-idle.png")
                        #:alpha (exact->inexact reveal))
            (if (shaders? model)
                (living-medallion model key cx cy d (rgba (section-hue index)) (+ index 1)
@@ -1336,8 +1362,9 @@
         (let ((actions (session-actions (config model))))
           (list->vector
            (append
-            (backdrop-nodes model width height)
+            (backdrop-nodes model width height ax ay aw ah)
             (tree-nodes model ax ay aw ah)
+            (veil-nodes model width ay aw ah)
             (rune-nodes model ax ay aw ah)
             (mote-nodes model width height)
             (rect-node "tree-trunk" (- (/ width 2) (* height 0.04)) (* height 0.7)
@@ -1608,7 +1635,7 @@
 
 ;;; The dashboard's room of the world, and the panel that opens in it
 
-(export make-panel tree-room)
+(export make-panel tree-room scene-nodes)
 
 ;; The camera pans to a tree that has already grown.
 (define (dashboard-arrive! model time)

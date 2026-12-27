@@ -6,7 +6,7 @@
 // none, a negative one bears leaves instead of a window.
 // params[2] root x and y in pixels, seed, 1 when mirrored for a bar on the right.
 // params[3] accent (linear), mode: 0 still, 1 ambient, 2 embers along the strand in
-// params[0].x.
+// params[0].x; its fraction is half of how far the strands gather into one forking limb.
 // RING, `strand_start` and SPAN must match panels/workspace.scm.
 
 const TAU: f32 = 6.28318530718;
@@ -56,6 +56,10 @@ fn strand_start(x: f32) -> f32 {
     return 0.22 * clamp(x / 760.0, 0.0, 1.0);
 }
 
+fn gathered() -> f32 {
+    return fract(u.params[3].w) * 2.0;
+}
+
 fn strand(packed: f32, index: i32) -> Strand {
     let root = u.params[2].xy;
     let whole = abs(packed);
@@ -71,12 +75,17 @@ fn strand(packed: f32, index: i32) -> Strand {
     s.centre = tip;
     // An upper strand rises along the grain from below the root and a lower one drops from
     // above it, so the two cross where they leave the trunk.
-    s.a = root + vec2(-5.0 + 6.0 * hash(seed), side * (58.0 + 34.0 * hash(seed + 1.0)));
-    s.b = root + vec2(-1.0, side * (4.0 + 14.0 * hash(seed + 2.0)));
+    let g = gathered();
+    let run = tip.x - root.x;
+    // A few strands instead share one limb that rises off the trunk and forks further out.
+    s.a = root + mix(vec2(-5.0 + 6.0 * hash(seed), side * (58.0 + 34.0 * hash(seed + 1.0))),
+                     vec2(-5.0, 74.0 + 5.0 * hash(seed + 1.0)), g);
+    s.b = root + mix(vec2(-1.0, side * (4.0 + 14.0 * hash(seed + 2.0))),
+                     vec2(min(24.0, run * 0.3), 4.0), g);
     s.d = select(tip, tip + vec2(0.0, side * RING), coils);
-    let run = s.d.x - root.x;
     s.c = s.d - vec2(clamp(run * 0.42, 24.0, 170.0), select(0.0, -side * 16.0, !coils));
     s.girth = select(4.6, 6.2, coils) + 4.0 * clamp(run / 700.0, 0.0, 1.0);
+    s.girth *= 1.0 + 0.25 * g;
     s.start = strand_start(tip.x);
     return s;
 }
@@ -89,7 +98,8 @@ fn along(s: Strand, t: f32) -> vec2<f32> {
         let q = 1.0 - p;
         var at = q * q * q * s.a + 3.0 * q * q * p * s.b + 3.0 * q * p * p * s.c + p * p * p * s.d;
         // Neighbours swing round each other until they part.
-        let twist = sin(p * 11.0 + s.seed * 2.1) * 5.5 * smoothstep(0.08, 0.3, p)
+        let twist = sin(p * 11.0 + s.seed * 2.1) * mix(5.5, 3.0, gathered())
+            * smoothstep(0.08, 0.3, p)
             * (1.0 - smoothstep(0.55, 0.95, p));
         at.y += twist;
         return at;
@@ -310,7 +320,7 @@ fn strand_progress(s: Strand, growth: f32) -> f32 {
 @fragment
 fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let accent = to_srgb(u.params[3].rgb);
-    let mode = u.params[3].w;
+    let mode = floor(u.params[3].w);
     let ink = mix(vec3(0.953, 0.906, 0.788), accent, 0.6);
     var px = input.uv * u.size;
     if u.params[2].w > 0.5 {

@@ -4,7 +4,8 @@
 of the woodland frame as vectors at the destination size; its colors follow the
 palette in `tokens.json`. The source license is retained in `LICENSE-BURL`.
 
-The ornaments and `bar-atlas.png` were rendered from Burl's Quickshell bar,
+`ornaments/build.mjs` draws the ornaments as vectors and rasterises them at twice their
+logical size, for scaled outputs. `bar-atlas.png` was rendered from Burl's Quickshell bar,
 which the `archive/quickshell` branch keeps together with its render scripts.
 
 ## Native geometry
@@ -28,11 +29,7 @@ Other-monitor marker: right inset 1, width 3, height 24, vertically centered, da
 - Original bark: `assets/images/tree/rendered/sidebar-grown.png`, 724×2172, SHA256 `4f1a53aa5a8b302ce9a5bc671b8e8337ad2daee11af1feb86c3c2dbe8de05643`. Preserve it unchanged. SidebarTrunk stretches source (0,0,724,1800) into the top 91% and (0,1800,724,372) into the bottom 9%; brightness -0.16, saturation -0.35.
 - `trunk-60x1440.png`: reusable texture-only foreground strip, including BarWrapper's horizontal darkening gradient. Probe geometry follows the requested trunkWidth=358.4 and trunkX=30-358.4*.265; four-pixel bark overhang. The composed wrapper's own content offset can add 2px to the trunk origin.
 - `roots.png`: the whole 359×1440 trunk at 2×, with alpha and the same effect and gradient, for the boughs and roots outside the strip. `settings.json` `wallpaper_overlays` has `hearth-wallpaper` composite it at offset -63. `trunk.py` writes it and the strip.
-- `BranchCradle-{idle,selected}.png`: 56×72, directly rendered Canvas ornaments.
-- `BranchMount-{idle,selected}.png`: 50×70, directly rendered Canvas ornaments.
-- `focused-eye.png`: 30×19.
-- `socket.png`: 22×22 bark bezel, no app icon.
-- `special-seal-{idle,active}.png`: 40×40, the bark bezel, arcs and seven radial marks; no letter or app icon.
+- Ornaments, at 2×: `BranchCradle-{idle,selected}.png` 56×72, `BranchMount-{idle,selected}.png` 50×70, `focused-eye.png` 30×19, `socket.png` 22×22 and `special-seal-{idle,active}.png` 40×40, the last two without letter or app icon. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
 
 Woodland bark colours are #6b5040/#4a3425/#2f2117; parchment is #f3e7c9/#ead9b5/#d9c391. BranchCradle uses bark and parchmentEdge. BranchMount mixes parchmentEdge toward current m3primary by 0.35; selected alpha .9 versus .48. Therefore ornaments containing palette colours should be regenerated if the palette changes.
 
