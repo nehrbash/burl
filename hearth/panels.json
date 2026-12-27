@@ -25,6 +25,7 @@
   "session": {"surface": "popout", "max_width": 744, "max_height": 784},
   "share": {"surface": "overlay", "max_width": 744, "max_height": 784},
   "switcher": {"surface": "overlay", "max_width": 744, "max_height": 784},
+  "canopy": {"surface": "overlay", "max_width": 744, "max_height": 784},
   "windowinfo": {"surface": "popout", "max_width": 744, "max_height": 784},
   "areapicker": {"surface": "overlay", "max_width": 744, "max_height": 784, "every_output": true},
   "areapicker-freeze": {"surface": "overlay", "max_width": 744, "max_height": 784, "every_output": true},

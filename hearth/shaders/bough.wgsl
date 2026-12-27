@@ -60,10 +60,15 @@ fn gathered() -> f32 {
     return fract(u.params[3].w) * 2.0;
 }
 
+// The bough's size in logical pixels, which everything here is measured in.
+fn extent() -> vec2<f32> {
+    return u.size / u.scale;
+}
+
 fn strand(packed: f32, index: i32) -> Strand {
     let root = u.params[2].xy;
     let whole = abs(packed);
-    let tip = vec2(floor(whole / 4096.0) / 2047.0, (whole % 4096.0) / 4095.0) * u.size;
+    let tip = vec2(floor(whole / 4096.0) / 2047.0, (whole % 4096.0) / 4095.0) * extent();
     let up = tip.y < root.y;
     let side = select(-1.0, 1.0, up);
     let seed = u.params[2].z + f32(index) * 7.0;
@@ -322,9 +327,9 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let accent = to_srgb(u.params[3].rgb);
     let mode = floor(u.params[3].w);
     let ink = mix(vec3(0.953, 0.906, 0.788), accent, 0.6);
-    var px = input.uv * u.size;
+    var px = input.uv * extent();
     if u.params[2].w > 0.5 {
-        px.x = u.size.x - px.x;
+        px.x = extent().x - px.x;
     }
     var out = vec4(0.0);
 

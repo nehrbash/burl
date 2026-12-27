@@ -7,7 +7,7 @@
     (kblayout) (media) (network network) (notifications notifications) (power system upower)
     (reminders) (session system) (settings) (share previews) (sidebar) (switcher previews)
     (syncthing syncthing) (tailscale tailscale) (tasks) (tray tray) (utilities session capture)
-    (wallpaper wallpaper) (weather) (windowinfo previews) (workspace)))
+    (wallpaper wallpaper) (weather) (windowinfo previews) (workspace) (canopy previews)))
 
 ;; One module serves every launcher mode; make-panel reads the mode from the name.
 (define launcher-panels '(apps windows clipboard emoji))

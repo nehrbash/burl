@@ -58,6 +58,33 @@ M.Shell = {
 
 local lock = "hearth-env " .. root .. "/libexec/lock"
 
+-- The window switcher that lasts while Alt is held. Its panel reads this file: whether Alt
+-- is still down, then how many windows on or back the presses so far have asked for.
+local canopy = { held = false, steps = 0 }
+
+local function canopy_write()
+  local file = io.open((os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/burl-canopy", "w")
+  if not file then return end
+  file:write(canopy.held and 1 or 0, " ", canopy.steps, "\n")
+  file:close()
+end
+
+function M.Shell.canopy_step(step)
+  return function()
+    local open = canopy.held
+    canopy.steps = open and canopy.steps + step or step
+    canopy.held = true
+    canopy_write()
+    if not open then hl.dispatch(panel("canopy")) end
+  end
+end
+
+function M.Shell.canopy_release()
+  if not canopy.held then return end
+  canopy.held = false
+  canopy_write()
+end
+
 M.Sys = {
   lock      = function() return exec(lock) end,
   picker    = function() return exec("hyprpicker -a") end,

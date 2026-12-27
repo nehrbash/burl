@@ -14,7 +14,9 @@
   #:use-module (srfi srfi-13)
   #:export (workspace-windows make-workspace-ui workspace-nodes workspace-data
             workspace-activate! workspace-input! workspace-tick! workspace-closed?
-            workspace-capabilities! workspace-limbs))
+            workspace-capabilities! workspace-limbs
+            bough-shader bough-slot bough-gather bough-seed bough-growth-share
+            leafy-tips pack-tip random-at ambient? max-windows panel-height))
 
 (define max-windows 8)
 
@@ -112,50 +114,51 @@
   (let ((n (* (sin (+ (* seed 127.1) 311.7)) 43758.5453)))
     (- n (floor n))))
 
-(define (branch-seed name)
+(define (bough-seed name)
   (fold (lambda (char seed) (modulo (+ (* seed 31) (char->integer char)) 65521))
         13 (string->list name)))
 
-;; The inverse of the renderer's in_out_cubic, as milliseconds into the growth.
-(define (growth-time growth)
-  (* growth-ms (if (< growth 0.5)
-                   (expt (/ growth 4) 1/3)
-                   (- 1 (/ (expt (* 2 (- 1 growth)) 1/3) 2)))))
-
 (define (strand-start x) (* 0.22 (max 0 (min 1 (/ x 760)))))
+
+;; How much of the growing time has gone when the strand to X closes on its window:
+;; the inverse of the renderer's in_out_cubic.
+(define (bough-growth-share x)
+  (let ((growth (+ (strand-start x) (* 0.85 strand-span))))
+    (if (< growth 0.5)
+        (expt (/ growth 4) 1/3)
+        (- 1 (/ (expt (* 2 (- 1 growth)) 1/3) 2)))))
 
 ;; (X Y DELAY-MS) per window, in pixels from the bar's inner edge and the panel's
 ;; top: the middle of the ring round its icon, and when the strand has closed on it.
 (define (workspace-limbs name count)
-  (let ((seed (branch-seed name)))
+  (let ((seed (bough-seed name)))
     (map (lambda (i)
            (let* ((at (+ seed (* i 31)))
                   (x (+ (if (= count 1) 132 92) (* i tip-step) (* 14 (random-at at))))
                   (inset (+ row-inset (* 12 (random-at (+ at 77)))))
                   (y (if (even? (+ i seed)) inset (- panel-height inset))))
-             (list x y (inexact->exact
-                        (round (growth-time (+ (strand-start x) (* 0.85 strand-span))))))))
+             (list x y (inexact->exact (round (* growth-ms (bough-growth-share x)))))))
          (iota count))))
 
 ;; How far COUNT strands share one limb: many leave the trunk on their own and twist
 ;; together, a few would only cross.
-(define (gather count)
+(define (bough-gather count)
   (case count ((0 1 2) 1) ((3) 0.7) ((4) 0.35) (else 0)))
 
 ;; Tips of leafy strands that hold no window, as far as the shader's eight allow.
 (define (leafy-tips name limbs root)
-  (let* ((seed (branch-seed name))
+  (let* ((seed (bough-seed name))
          (last-x (if (pair? limbs) (car (last limbs)) 60))
          (first-up? (and (pair? limbs) (< (cadr (car limbs)) (/ panel-height 2))))
          (last-up? (and (pair? limbs) (< (cadr (last limbs)) (/ panel-height 2))))
          ;; A lone limb's leader rises away from its last window.
-         (lift (* (gather (length limbs)) (if last-up? 26 -34)))
+         (lift (* (bough-gather (length limbs)) (if last-up? 26 -34)))
          (tips (list (list (+ last-x 74)
                            (+ (/ panel-height 2) lift (* 40 (- (random-at seed) 0.5))))
                      (list 66 (if first-up?
                                   (min (- panel-height 40) (+ root 74))
                                   (max 40 (- root 74)))))))
-    (take tips (min 2 (- max-windows (length limbs))))))
+    (take tips (max 0 (min 2 (- max-windows (length limbs)))))))
 
 (define (panel-width limbs)
   (inexact->exact (round (+ 90 (if (pair? limbs) (car (last limbs)) 60)))))
@@ -180,25 +183,34 @@
 
 (define (ambient?) (and (ambience? 'sway) (not (motion-paused?))))
 
-;; Reaches back over the bar, so the strands leave the trunk itself.
-(define (shader-node model key order tips seed mode width fps progress)
-  (let ((accent (theme-color 'primary)) (bar (bar-width model)))
+;; A bough PANEL-HEIGHT tall laid out by STYLE, WIDTH across from the bar's outer edge.
+;; TIPS are packed over that width; ROOT is where it leaves a BAR so wide.
+(define* (bough-shader key order tips #:key style width bar root seed mode gather fps
+                       progress mirrored?)
+  (let ((accent (theme-color 'primary)))
     `((key . ,key) (kind . "shader") (order . ,order)
       (shader . ((name . "bough.wgsl")
                  (images . #("woodland/roots.png"))
                  (params . ,(list->vector
                              (map exact->inexact
-                                  (append tips (make-list (- 8 (length tips)) 0)
-                                          (list (- bar 8) (root-y model) seed
-                                                (if (mirrored? model) 1 0)
+                                  (append tips (make-list (- max-windows (length tips)) 0)
+                                          (list (- bar 8) root seed (if mirrored? 1 0)
                                                 (vector-ref accent 0) (vector-ref accent 1)
                                                 (vector-ref accent 2)
-                                                (+ mode (/ (gather (length (windows model)))
-                                                           2)))))))
+                                                (+ mode (/ gather 2)))))))
                  (fps . ,fps)
                  ,@(if progress `((progress . ,progress)) '())))
-      (layout . ((position . "absolute") (top . 0) (height . ,panel-height)
-                 (left . ,(if (mirrored? model) 0 (- bar))) (width . ,(+ width bar)))))))
+      (layout . ((position . "absolute") (width . ,width) (height . ,panel-height)
+                 ,@style)))))
+
+;; Reaches back over the bar, so the strands leave the trunk itself.
+(define (shader-node model key order tips seed mode width fps progress)
+  (let ((bar (bar-width model)))
+    (bough-shader key order tips
+                  #:style `((top . 0) (left . ,(if (mirrored? model) 0 (- bar))))
+                  #:width (+ width bar) #:bar bar #:root (root-y model) #:seed seed
+                  #:mode mode #:gather (bough-gather (length (windows model)))
+                  #:fps fps #:progress progress #:mirrored? (mirrored? model))))
 
 (define (bough-nodes model width limbs)
   (case (shaders model)
@@ -211,7 +223,7 @@
      (let* ((bar (bar-width model))
             (pack (lambda (tip) (pack-tip (cons (+ bar (car tip)) (cdr tip)) (+ width bar))))
             (name (workspace-name model))
-            (seed (modulo (branch-seed name) 97))
+            (seed (modulo (bough-seed name) 97))
             (tips (map pack limbs))
             (leafy (map (lambda (tip) (- (pack tip))) (leafy-tips name limbs (root-y model))))
             (hover (hovered model))
@@ -319,15 +331,13 @@
 (define (absolute-fill)
   '((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))
 
-(define (medallion model key client hovered?)
-  (let* ((class (window-class client))
-         (image (assoc-ref (icons model) class))
-         (inset (/ (- heart-size icon-size) 2)))
+(define (medallion key label class image lit?)
+  (let ((inset (/ (- heart-size icon-size) 2)))
     (layout-column (string-append key "-medallion")
                    `((width . ,heart-size) (height . ,heart-size) (shrink . 0)
                      (align . "center") (justify . "center"))
       (layout-fill (string-append key "-heart")
-                   (if hovered? (theme-color 'primary-soft) (tint 'surface 0.94))
+                   (if lit? (theme-color 'primary-soft) (tint 'surface 0.94))
                    #:radius 999
                    #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
       (and (pair? image)
@@ -336,27 +346,22 @@
                                    (width . ,icon-size) (height . ,icon-size))))
       ;; Kept under the icon, unseen: a click in flight is refused if the button's words change.
       (layout-text (string-append key "-letter")
-                   (string-upcase (string-take (if (string-null? class) (window-label client) class)
-                                               1))
+                   (string-upcase (string-take (if (string-null? class) label class) 1))
                    #:size (theme-font-size 'extra-large) #:order 2
                    #:color (if (pair? image) (tint 'text 0.0) (theme-color 'text))))))
 
-(define (name-plate key client)
+(define (name-plate key label)
   (layout-column (string-append key "-plate")
                  '((max_width . 136) (align . "center") (padding . #(3 10 3 10)))
     (layout-fill (string-append key "-plate-bg") (tint 'surface 0.98)
                  #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
-    (layout-text (string-append key "-title") (window-label client)
+    (layout-text (string-append key "-title") label
                  #:size (theme-font-size 'small))))
 
-(define (window-slot model index client limb width)
-  (let* ((key (string-append "workspace-window-" (number->string index)))
-         (away? (not (memv index (arrived model))))
-         ;; The plate goes on the side its strand does not come from.
-         (above? (< (cadr limb) (root-y model)))
-         (x (if (mirrored? model) (- width (car limb)) (car limb)))
-         (parts (list (medallion model key client (eqv? index (hovered model)))
-                      (name-plate key client)))
+;; A window's button with its icon in the ring at X Y and its name ABOVE? or below it.
+(define* (bough-slot key label class image x y #:key lit? away? above? (plate? #t))
+  (let* ((medal (medallion key label class image lit?))
+         (parts (if plate? (list medal (name-plate key label)) (list medal)))
          (body
           (apply layout-column
                  (string-append key "-body")
@@ -369,11 +374,21 @@
        (layout . ((position . "absolute")
                   (left . ,(- x (/ slot-width 2)))
                   (top . ,(if above?
-                              (- (+ (cadr limb) (/ heart-size 2)) slot-height)
-                              (- (cadr limb) (/ heart-size 2))))
+                              (- (+ y (/ heart-size 2)) slot-height)
+                              (- y (/ heart-size 2))))
                   (width . ,slot-width) (height . ,slot-height))))
      (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
           (pk-arriving body away?)))))
+
+(define (window-slot model index client limb width)
+  (let ((class (window-class client)))
+    (bough-slot (string-append "workspace-window-" (number->string index))
+                (window-label client) class (assoc-ref (icons model) class)
+                (if (mirrored? model) (- width (car limb)) (car limb)) (cadr limb)
+                #:lit? (eqv? index (hovered model))
+                #:away? (not (memv index (arrived model)))
+                ;; The plate goes on the side its strand does not come from.
+                #:above? (< (cadr limb) (root-y model)))))
 
 (define (workspace-nodes model)
   (let* ((count (length (windows model)))

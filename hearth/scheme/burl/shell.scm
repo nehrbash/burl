@@ -63,6 +63,7 @@
        (and section (second section) `(toggle-section ,(second section)))))
     (("cheatsheet" "toggle") '(panel "cheatsheet"))
     (("switcher" "toggle") '(panel "switcher"))
+    (("canopy" "toggle") '(panel "canopy"))
     (("switcher" "show") '(open "switcher"))
     (("switcher" "hide") '(close "switcher"))
     (("picker" "open") '(panel "areapicker"))
