@@ -364,7 +364,9 @@
               (page-call page 'panel-visible! #f #f (page-send model page))
               (page-call page 'panel-start! #f (page-send model page)))
             (pages model))
-  (start-avatar! model))
+  (start-avatar! model)
+  (let ((section (getenv "BURL_DASHBOARD_SECTION")))
+    (when section (open-section! model section))))
 
 (define (dashboard-viewport! model width height)
   (set-size! model (cons width height))
@@ -418,8 +420,7 @@
 (define (open-section! model id)
   (cond
     ((equal? id "settings")
-     ;; Delayed, since `hearth panel` dismisses a panel that is still open.
-     ((env model 'run) '("sh" "-c" "sleep 0.3; exec hearth panel settings"))
+     ((env model 'run) '("hearth" "panel" "settings"))
      (close! model))
     ((assoc id (orbs model))
      (unless (equal? id (dashboard-open-section model))
@@ -467,7 +468,7 @@
 
 ;; Decoration moves only on a grown tree that is in sight and not paused.
 (define (ambient? model)
-  (and (not (still? model)) (not (away? model)) (>= (growth model) 0.99)))
+  (and (not (still? model)) (not (away? model)) (>= (growth model) 0.99) (ambience? 'sway)))
 
 ;;; Session roots
 

@@ -10,7 +10,8 @@ in the consuming Home/System configuration.
 
 `hearth panel NAME` opens a panel, such as `apps`, `dashboard` or `settings`;
 the desktop's Shepherd services do the rest. `burl scheme` and
-`burl wallpaper` manage appearance. User settings and state
+`burl wallpaper` manage appearance, and `burl shell TARGET FUNCTION` drives the
+running desktop from scripts and keybinds. User settings and state
 live under the XDG configuration, state and cache directories. The shell's
 settings UI writes `~/.config/burl/shell.json`; keep that file writable.
 

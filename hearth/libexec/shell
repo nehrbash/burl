@@ -1,0 +1,18 @@
+#!/bin/sh
+# Drives the running desktop: shell TARGET FUNCTION [ARG...]
+root=$(cd "$(dirname "$0")/.." && pwd)
+# A keybind's environment names none of these.
+PATH="${HEARTH_BIN:+$HEARTH_BIN:}${PATH:+$PATH:}${HOME:-}/.guix-home/profile/bin:/run/current-system/profile/bin"
+hearth_scheme=$HEARTH_SCHEME_PATH
+if [ -z "$hearth_scheme" ]; then
+  hearth=$(command -v hearth)
+  hearth_scheme=${hearth%/bin/hearth}/share/hearth/scheme
+fi
+GUILE_LOAD_PATH="$root/scheme${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}:$hearth_scheme"
+GUILE_LOAD_PATH="$GUILE_LOAD_PATH:${HOME:-}/.guix-home/profile/share/guile/site/3.0"
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+LC_CTYPE=C.UTF-8
+export GUILE_LOAD_PATH PATH XDG_RUNTIME_DIR LC_CTYPE
+exec guile --no-auto-compile -c \
+    '(let ((words (cdr (command-line)))) (exit ((@ (burl shell) shell-main) (car words) (cdr words))))' \
+    "$root" "$@"

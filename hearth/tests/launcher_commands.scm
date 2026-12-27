@@ -31,14 +31,12 @@
 ;; Effects
 (check (eq? 'error (car (command-effect (command "Lock") "lock now"))) "Extra argument accepted")
 
-;; `burl shell' commands map onto Hearth
-(define (shell . words) (shell-action (cons* "burl" "shell" words)))
-(check (equal? '(panel "settings") (shell "controlCenter" "open")) "Settings panel")
-(check (not (shell "brightness" "set" "50%")) "An unmapped command was mapped")
-(check (not (shell-action '("firefox" "shell"))) "Another program's shell")
+;; `burl shell' commands
 (define (shell-effect . words)
   (command-effect `((keyword . "x") (command . ,(cons* "burl" "shell" words))) ""))
-(check (eq? 'error (car (shell-effect "ambience" "off"))) "Unmapped command sent")
+(check (eq? 'error (car (shell-effect "lock" "unlock"))) "Unknown command sent")
+(check (equal? '(set-text "clip x") (shell-effect "launcher" "query" "clip x")) "Query")
+(check (eq? 'request (car (shell-effect "ambience" "off"))) "Known command refused")
 
 ;; Arguments
 (let-values (((arguments problem) (parse-arguments "a \"b c\" 'd\\' e\\ f")))

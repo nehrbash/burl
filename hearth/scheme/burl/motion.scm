@@ -2,7 +2,8 @@
   #:use-module (burl system-worker)
   #:use-module (json)
   #:use-module (srfi srfi-1)
-  #:export (motion-paused? ambience? motion-pauses? motion-sysfs-root motion-clock))
+  #:export (motion-paused? ambience? ambience-set! motion-pauses? motion-sysfs-root
+            motion-clock))
 
 ;; Whether decorative animation should stand still, for game mode and the
 ;; Ambience settings, read from files so nothing is spawned.
@@ -66,6 +67,18 @@
       (set! cache (cons* now sources (read-paused))))
     (cddr cache)))
 
-;; NAME is grow, sway or leaves; BURL_NO_AMBIENT=1 stills all of them.
+;; Present while `burl shell ambience off' holds, until the session ends.
+(define (still-file)
+  (let ((runtime (getenv "XDG_RUNTIME_DIR")))
+    (and runtime (string-append runtime "/burl-still"))))
+
+(define (ambience-set! on?)
+  (let ((file (still-file)))
+    (cond ((not file) #f)
+          ((not on?) (call-with-output-file file (const #t)))
+          ((file-exists? file) (delete-file file)))))
+
+;; NAME is grow, sway or leaves; BURL_NO_AMBIENT=1 or the file above stills all of them.
 (define (ambience? name)
-  (not (equal? "1" (getenv "BURL_NO_AMBIENT"))))
+  (not (or (equal? "1" (getenv "BURL_NO_AMBIENT"))
+           (let ((file (still-file))) (and file (file-exists? file))))))

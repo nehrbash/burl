@@ -246,8 +246,8 @@
         (waiting #f))             ; the deadline while the child is `waiting`
     (define (now) (panel-monotonic-ms))
     (define (free?) (panel-lock-free? (panel-file drawer "lock")))
-    ;; `hearth panel` only dismisses a panel that is already up, so that one
-    ;; has to be gone before the new one starts.
+    ;; `hearth panel` only dismisses this panel when it is already up, so it has
+    ;; to be gone before it starts again.
     (define (launch! drawer hover?)
       (if (or hover? (free?))
           (start! drawer hover?)

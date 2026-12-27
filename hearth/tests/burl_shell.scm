@@ -1,0 +1,46 @@
+(use-modules (burl shell) (srfi srfi-1))
+(define (check value message) (unless value (error message)))
+
+(for-each
+ (lambda (case)
+   (let ((plan (shell-plan (car case))))
+     (check (equal? plan (cdr case)) (format #f "~s gave ~s" (car case) plan))))
+ '((("drawers" "toggle" "launcher") . (panel "apps"))
+   (("dashboard" "open" "settings") . (open "settings"))
+   (("dashboard" "open" "media") . (section "media"))
+   (("dashboard" "open" "nothing") . #f)
+   (("notifs" "enableDnd") . (set "dnd" #t))
+   (("notifs" "clear") . (clear-notifications))
+   (("idleInhibitor" "isEnabled") . (get "keepAwake"))
+   (("wallpaper" "setVideoSpeed" "0") . #f)
+   (("brightness" "set" "+10%") . (brightness "active" (step . 10)))
+   (("toaster" "warn" "a" "b" "") . (toast "warning" "a" "b" "info"))
+   ;; Nothing but the lock itself may unlock.
+   (("lock" "unlock") . #f)
+   (() . #f)))
+
+(for-each
+ (lambda (case)
+   (check (equal? (brightness-request (car case)) (cdr case)) (car case)))
+ '(("0.1" . (set . 10)) ("50%" . (set . 50)) ("+0.1" . (step . 10)) ("10%-" . (step . -10))
+   ("110%" . #f) ("" . #f) ("-5" . #f) ("1e3" . #f)))
+
+(define (sink name default?)
+  `(("kind" . "sink") ("name" . ,name) ("capabilities" . (("default" . ,default?)))))
+(define (sinks current)
+  `(("defaults" . (("sink" . ,current)))
+    ("nodes" . ,(vector (sink "a" #t) (sink "fixed" #f) (sink "b" #t)))))
+(define (next-name current) (assoc-ref (next-sink (sinks current)) "name"))
+(check (equal? '("b" "a" "a") (map next-name '("a" "b" "gone"))) "cycling outputs")
+(check (not (next-sink '(("nodes" . #())))) "no outputs")
+
+(define specials
+  (vector '(("name" . "1") ("windows" . 2)) '(("name" . "special:x") ("windows" . 1))
+          '(("name" . "special:empty") ("windows" . 0)) '(("name" . "special:y") ("windows" . 3))))
+(define (showing name) `(("specialWorkspace" . (("name" . ,name)))))
+(check (equal? '("x" "y" "x" "y")
+               (list (next-special specials (showing "") "next")
+                     (next-special specials (showing "special:x") "next")
+                     (next-special specials (showing "special:y") "next")
+                     (next-special specials (showing "") "prev")))
+       "cycling special workspaces")

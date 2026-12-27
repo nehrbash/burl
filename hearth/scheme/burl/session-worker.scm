@@ -1,6 +1,7 @@
 (define-module (burl session-worker)
   #:use-module (burl battery-policy)
   #:use-module (burl hypr-ipc)
+  #:use-module ((burl icons) #:select (icon-text))
   #:use-module (burl job)
   #:use-module ((burl system-worker) #:select (parse-action-line))
   #:use-module ((burl settings store) #:select (make-store store-set!))
@@ -30,6 +31,7 @@
 ;; suspend, hibernate and screen-power change through its `power` procedure.
 
 (define max-toasts-kept 16)
+(define max-toast-text 1000)
 (define max-window-queue 32)
 (define window-attempts 3)
 (define lock-settle-ms 1000)
@@ -733,15 +735,7 @@
                `(("action" . "set_profile") ("profile" . ,(if on? "performance" "balanced"))))
               "Power service unavailable"))
    ((equal? id "dnd")
-    (let ((snapshot (ref s 'notifications)))
-      (put! s 'serial (+ 1 (ref s 'serial)))
-      (accepted reply
-                ((fx-notify fx)
-                 `(("request_id" . ,(ref s 'serial))
-                   ("epoch" . ,(field snapshot "epoch"))
-                   ("revision" . ,(field snapshot "revision"))
-                   ("command" . (("type" . "set_dnd") ("value" . ,on?)))))
-                "Notification server unavailable")))
+    (notify! s `(("type" . "set_dnd") ("value" . ,on?)) reply))
    ((equal? id "keepAwake") (set-keep-awake! s on? announce?) (reply "applied" #f))
    ((equal? id "focusMode") (set-focus! s on?) (reply "applied" #f))
    ((equal? id "vpn") (set-vpn! s on? reply))
@@ -766,7 +760,35 @@
         (reply "rejected" "No floating window")
         (begin ((fx-dispatch fx) commands) (reply "applied" #f)))))
 
-;; REQUEST is {"action": "toggle"|"set"|"pip", "id", "value", "announce"}.
+;; COMMAND goes to the notification server, against the state last seen from it.
+(define (notify! s command reply)
+  (let ((snapshot (ref s 'notifications)))
+    (put! s 'serial (+ 1 (ref s 'serial)))
+    (accepted reply
+              ((fx-notify (session-fx s))
+               `(("request_id" . ,(ref s 'serial))
+                 ("epoch" . ,(field snapshot "epoch"))
+                 ("revision" . ,(field snapshot "revision"))
+                 ("command" . ,command)))
+              "Notification server unavailable")))
+
+(define (requested-toast! s request reply)
+  (let ((type (field request "type")) (title (field request "title"))
+        (message (field request "message")) (icon (field request "icon")))
+    (define (text? value) (and (string? value) (<= (string-length value) max-toast-text)))
+    (if (and (member type '("info" "success" "warning" "error")) (text? title) (text? message))
+        (begin
+          (toast! s (make-toast title message
+                                (if (and (string? icon) (false-if-exception (icon-text icon)))
+                                    icon
+                                    "info")
+                                #:type type))
+          (reply "applied" #f))
+        (reply "rejected" "Not a toast"))))
+
+;; REQUEST is {"action": "toggle"|"set"|"pip"|"clear_notifications"|"toast", ...}:
+;; the toggles take "id", "value" and "announce", a toast "type", "title",
+;; "message" and "icon".
 (define (session-action! s request reply)
   (let ((id (field request "id")) (announce? (eq? #t (field request "announce"))))
     (match (field request "action")
@@ -778,6 +800,8 @@
                ((and value (boolean? (cdr value))) (set-toggle! s id (cdr value) announce? reply))
                (else (reply "rejected" "Value must be a boolean")))))
       ("pip" (pip! s reply))
+      ("clear_notifications" (notify! s '(("type" . "clear_all")) reply))
+      ("toast" (requested-toast! s request reply))
       (_ (reply "rejected" "Unknown action")))))
 
 ;;; Settings, time and state
@@ -824,7 +848,8 @@
       ("focus" . ,(ref s 'focus))
       ("toggle_order" . ,(list->vector toggles))
       ("toggles" . ,(map (lambda (id) (cons id (toggle-value s id)))
-                         (delete-duplicates (append toggles '("keepAwake" "focusMode")))))
+                         (delete-duplicates
+                          (append toggles '("keepAwake" "focusMode" "dnd" "gameMode")))))
       ("fullscreen" . ,(ref s 'fullscreen))
       ("toast_fullscreen" . ,(setting s 'toast-fullscreen))
       ("max_toasts" . ,(setting s 'max-toasts))

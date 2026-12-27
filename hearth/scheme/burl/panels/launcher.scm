@@ -1072,6 +1072,8 @@
     (layout-async-set! #t)
     (layout-set! (layout-native-provider (string-append (panel-bin-directory) "/hearth")))
     (put! m 'provider (lambda (text width) (layout-carets text width 18)))
+    (let ((query (getenv "BURL_LAUNCHER_QUERY")))
+      (when query (editor-set-text! (get m 'editor) query)))
     m))
 
 (define (sky-specs _m)

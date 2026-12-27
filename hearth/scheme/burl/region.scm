@@ -443,17 +443,19 @@
   (let ((value (field (hypr-json (string-append "getoption " name)) "int")))
     (and (integer? value) value)))
 
-(define (focused-monitor)
-  (let ((monitors (hypr-monitors)))
+;; The monitor this picker covers, or the focused one when it was not told.
+(define (own-monitor)
+  (let ((monitors (hypr-monitors)) (output (getenv "HEARTH_PANEL_OUTPUT")))
     (and monitors
-         (or (find (lambda (m) (eq? #t (field m "focused"))) monitors)
+         (or (and output (find (lambda (m) (equal? output (field m "name"))) monitors))
+             (find (lambda (m) (eq? #t (field m "focused"))) monitors)
              (and (pair? monitors) (car monitors))))))
 
 (define outputs (make-weak-key-hash-table))
 
 (define (make-panel name)
   (let* ((parts (string-split name #\-))
-         (monitor (focused-monitor))
+         (monitor (own-monitor))
          (position (hypr-json "cursorpos"))
          (model (make-picker
                  #:freeze? (and (member "freeze" parts) #t)
@@ -465,7 +467,7 @@
                  #:border (or (hypr-option "general:border_size") 1)
                  #:rounding (or (hypr-option "decoration:rounding") 0)
                  #:requery (lambda ()
-                             (let ((monitor (focused-monitor))
+                             (let ((monitor (own-monitor))
                                    (clients (hypr-json "clients")))
                                (and monitor clients (picker-windows clients monitor)))))))
     (hashq-set! outputs model (output-name monitor))
