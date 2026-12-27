@@ -236,6 +236,14 @@ int main(int argc, char* argv[]) {
         expectNext = expectNext == wallB ? wallA : wallB;
     }
 
+    // `shell` becomes the desktop's own command, arguments and status intact.
+    const auto entry = sandbox.config + u"/hearth/active/libexec/shell";
+    check(runBurl({u"shell"_s, u"lock"_s, u"lock"_s}).exitCode == 1, u"shell without a desktop fails"_s);
+    writeText(entry, shebang() + "printf '%s|' \"$@\"\nexit 7\n");
+    QFile::setPermissions(entry, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const auto passed = runBurl({u"shell"_s, u"toaster"_s, u"info"_s, u"a b"_s, u"-x"_s});
+    check(passed.exitCode == 7 && passed.out == u"toaster|info|a b|-x|", u"shell passes through: " + passed.out);
+
     // Floats in shell.json parse under a comma-decimal locale.
     const auto locale = commaLocale();
     if (locale.isEmpty()) {

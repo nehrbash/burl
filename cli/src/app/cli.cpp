@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <map>
 #include <optional>
+#include <qfile.h>
+#include <unistd.h>
+#include <vector>
 
 using Qt::StringLiterals::operator""_s;
 
@@ -201,6 +204,7 @@ subcommands:
   COMMAND        the subcommand to run
     scheme       manage the colour scheme
     wallpaper    manage the wallpaper
+    shell        drive the running desktop
 )"_s;
 
 const QString schemeHelp = uR"(usage: burl scheme [-h] {list,get,set} ...
@@ -417,6 +421,22 @@ int wallpaperCommand(const Paths& paths, const QStringList& arguments) {
     return 0;
 }
 
+// Hands over to the desktop's own command, which knows what it can do.
+[[noreturn]] void shellCommand(const Paths& paths, const QStringList& arguments) {
+    const auto program = paths.configDir + u"/hearth/active/libexec/shell";
+    QList<QByteArray> words{QFile::encodeName(program)};
+    for (const auto& argument : arguments) {
+        words.append(argument.toUtf8());
+    }
+    std::vector<char*> argv;
+    for (auto& word : words) {
+        argv.push_back(word.data());
+    }
+    argv.push_back(nullptr);
+    execv(argv[0], argv.data());
+    throw Error(u"cannot run "_s + program);
+}
+
 int dispatch(const QStringList& arguments) {
     // Top-level options precede the command word.
     qsizetype commandIndex = 0;
@@ -453,8 +473,13 @@ int dispatch(const QStringList& arguments) {
         return wallpaperCommand(Paths::fromEnvironment(), rest);
     }
 
+    if (command == u"shell") {
+        shellCommand(Paths::fromEnvironment(), rest);
+    }
+
     if (command != u"scheme") {
-        throw UsageError(("argument COMMAND: invalid choice: '" + command + "' (choose from 'scheme', 'wallpaper')")
+        throw UsageError(("argument COMMAND: invalid choice: '" + command
+                          + "' (choose from 'scheme', 'wallpaper', 'shell')")
                              .toStdString());
     }
 
