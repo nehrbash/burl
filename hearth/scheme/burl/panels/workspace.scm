@@ -73,7 +73,7 @@
 
 (define-record-type <workspace-ui>
   (%make-workspace-ui name windows icons jobs lookup dispatch closed?
-                      shaders started arrived hovered)
+                      shaders started arrived hovered anchor viewport-height)
   workspace-ui?
   (name workspace-name)
   (windows windows)
@@ -85,13 +85,15 @@
   (shaders shaders set-shaders!)        ; unknown until the renderer says
   (started started set-started!)        ; when the bough began to grow
   (arrived arrived set-arrived!)        ; windows the bough has reached
-  (hovered hovered set-hovered!))
+  (hovered hovered set-hovered!)
+  (anchor anchor)                       ; ((EDGE . BAR-WIDTH) . Y), or #f
+  (viewport-height viewport-height set-viewport-height!))
 
 ;; LOOKUP takes a window class and returns a poll thunk, see spawn-icon-lookup.
 (define* (make-workspace-ui name clients #:key (lookup spawn-icon-lookup)
-                            (dispatch hypr-dispatch!))
+                            (dispatch hypr-dispatch!) (anchor #f))
   (%make-workspace-ui name (workspace-windows clients name) '() #f lookup dispatch #f
-                      'unknown #f '() #f))
+                      'unknown #f '() #f anchor #f))
 
 (define (workspace-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -100,18 +102,11 @@
 ;;; The bough
 
 (define growth-ms 1250)
-;; (u . arrival) along the bough, as `knot` in shaders/bough.wgsl has them.
-(define bough-arrivals
-  '((0.01 . 0.0) (0.1 . 0.098) (0.2 . 0.2) (0.3 . 0.298) (0.4 . 0.4078) (0.5 . 0.5098)
-    (0.6 . 0.6196) (0.7 . 0.7216) (0.8 . 0.8235) (0.9 . 0.9294) (0.95 . 0.9922)))
-
-(define (bough-arrival u)
-  (let loop ((before (car bough-arrivals)) (rest (cdr bough-arrivals)))
-    (let ((after (car rest)))
-      (if (and (> u (car after)) (pair? (cdr rest)))
-          (loop after (cdr rest))
-          (let ((p (max 0 (min 1 (/ (- u (car before)) (max 0.001 (- (car after) (car before))))))))
-            (+ (cdr before) (* (- (cdr after) (cdr before)) p)))))))
+(define panel-height 300)               ; panels.json centres the popout on this
+(define tip-step 92)
+(define row-inset 68)                   ; from the panel's edge to a row of tips
+(define ring 29)
+(define strand-span 0.62)
 
 (define (random-at seed)
   (let ((n (* (sin (+ (* seed 127.1) 311.7)) 43758.5453)))
@@ -127,88 +122,98 @@
                    (expt (/ growth 4) 1/3)
                    (- 1 (/ (expt (* 2 (- 1 growth)) 1/3) 2)))))
 
-;; (X Y DELAY-MS) per window: the limb's tip as fractions of the panel, and when
-;; the growing limb is far enough along to carry its medallion.
+(define (strand-start x) (* 0.22 (max 0 (min 1 (/ x 760)))))
+
+;; (X Y DELAY-MS) per window, in pixels from the bar's inner edge and the panel's
+;; top: the middle of the ring round its icon, and when the strand has closed on it.
 (define (workspace-limbs name count)
   (let ((seed (branch-seed name)))
     (map (lambda (i)
            (let* ((at (+ seed (* i 31)))
-                  (x (if (= count 1)
-                         (+ 0.45 (* (random-at at) 0.16))
-                         (+ 0.19 (/ (* i 0.68) (- count 1)) (* (- (random-at at) 0.5) 0.045))))
-                  (y (if (even? (+ i seed))
-                         (+ 0.16 (* (random-at (+ at 77)) 0.07))
-                         (+ 0.71 (* (random-at (+ at 41)) 0.06))))
-                  (start (min 0.72 (* (/ (+ (bough-arrival (max 0.08 (- x 0.09))) 0.038) 1.04) 0.72)))
-                  (span (min 0.38 (- 1 start))))
-             (list x y (inexact->exact (round (growth-time (+ start (* 0.42 span))))))))
+                  (x (+ 92 (* i tip-step) (* 14 (random-at at))))
+                  (inset (+ row-inset (* 12 (random-at (+ at 77)))))
+                  (y (if (even? (+ i seed)) inset (- panel-height inset))))
+             (list x y (inexact->exact
+                        (round (growth-time (+ (strand-start x) (* 0.85 strand-span))))))))
          (iota count))))
 
-(define (pack-tip tip)
-  (+ (* 4096 (inexact->exact (round (* 2047 (max 0 (min 1 (car tip)))))))
-     (inexact->exact (round (* 4095 (max 0 (min 1 (cadr tip))))))))
-
-(define (panel-size name count)
-  (let* ((width (inexact->exact
-                 (round (min 760 (max 340 (+ 140 (* count 86)
-                                             (* 70 (random-at (+ 5 (branch-seed name))))))))))
-         (height (max 250 (+ 20 (quotient (* width 809) 1942)))))
-    (values width height)))
-
-(define (bough-shape name width height)
+;; Tips of leafy strands that hold no window, as far as the shader's eight allow.
+(define (leafy-tips name limbs root)
   (let* ((seed (branch-seed name))
-         (flipped? (zero? (modulo seed 3)))
-         (silhouette (list-ref '(-0.1 0.1 0) (modulo seed 3)))
-         (tall (* width (+ 0.32 (* 0.16 (random-at seed))))))
-    (values (- (/ height 2) (* tall (if flipped? 0.47 0.53))) tall flipped?
-            (if flipped? silhouette (- silhouette)))))
+         (last-x (if (pair? limbs) (car (last limbs)) 60))
+         (first-up? (and (pair? limbs) (< (cadr (car limbs)) (/ panel-height 2))))
+         (tips (list (list (+ last-x 74) (+ (/ panel-height 2) (* 40 (- (random-at seed) 0.5))))
+                     (list 66 (if first-up?
+                                  (min (- panel-height 40) (+ root 74))
+                                  (max 40 (- root 74)))))))
+    (take tips (min 2 (- max-windows (length limbs))))))
+
+(define (panel-width limbs)
+  (inexact->exact (round (+ 90 (if (pair? limbs) (car (last limbs)) 60)))))
+
+;; The hovered control's middle, down from the panel's top as the host places it.
+(define (root-y model)
+  (match (anchor model)
+    ((_ . y)
+     (let* ((top (- y (/ panel-height 2)))
+            (height (viewport-height model))
+            (top (if height (min top (- height 8 panel-height)) top)))
+       (max 12 (min (- panel-height 12) (- y (max 8 top))))))
+    (_ (/ panel-height 2))))
+
+(define (bar-width model) (match (anchor model) (((_ . width) . _) width) (_ 60)))
+(define (mirrored? model) (match (anchor model) ((("right" . _) . _) #t) (_ #f)))
+
+(define (pack-tip tip width)
+  (define (share value size) (max 0 (min 1 (/ value size))))
+  (+ (* 4096 (inexact->exact (round (* 2047 (share (car tip) width)))))
+     (inexact->exact (round (* 4095 (share (cadr tip) panel-height))))))
 
 (define (ambient?) (and (ambience? 'sway) (not (motion-paused?))))
 
-(define (shader-params model width height tips mode)
-  (call-with-values (lambda () (bough-shape (workspace-name model) width height))
-    (lambda (top tall flipped? bend)
-      (let ((accent (theme-color 'primary)))
-        (list->vector
-         (map exact->inexact
-              (append tips (make-list (- 8 (length tips)) 0)
-                      (list (/ top height) (/ tall height) (if flipped? 1 0) bend
-                            (vector-ref accent 0) (vector-ref accent 1) (vector-ref accent 2)
-                            mode))))))))
+;; Reaches back over the bar, so the strands leave the trunk itself.
+(define (shader-node model key order tips seed mode width fps progress)
+  (let ((accent (theme-color 'primary)) (bar (bar-width model)))
+    `((key . ,key) (kind . "shader") (order . ,order)
+      (shader . ((name . "bough.wgsl")
+                 (images . #("woodland/roots.png"))
+                 (params . ,(list->vector
+                             (map exact->inexact
+                                  (append tips (make-list (- 8 (length tips)) 0)
+                                          (list (- bar 8) (root-y model) seed
+                                                (if (mirrored? model) 1 0)
+                                                (vector-ref accent 0) (vector-ref accent 1)
+                                                (vector-ref accent 2) mode)))))
+                 (fps . ,fps)
+                 ,@(if progress `((progress . ,progress)) '())))
+      (layout . ((position . "absolute") (top . 0) (height . ,panel-height)
+                 (left . ,(if (mirrored? model) 0 (- bar))) (width . ,(+ width bar)))))))
 
-(define (shader-node key order params fps progress)
-  `((key . ,key) (kind . "shader") (order . ,order)
-    (shader . ((name . "bough.wgsl")
-               (images . #("woodland/bough.png" "woodland/bough/growth.png"))
-               (params . ,params)
-               (fps . ,fps)
-               ,@(if progress `((progress . ,progress)) '())))
-    (layout . ,(absolute-fill))))
-
-(define (bough-nodes model width height limbs)
+(define (bough-nodes model width limbs)
   (case (shaders model)
     ((unknown) '())
     ((#f)
-     (call-with-values (lambda () (bough-shape (workspace-name model) width height))
-       (lambda (top tall flipped? bend)
-         (list `((key . "workspace-bough") (kind . "image") (order . 0)
-                 (image . ((asset . "woodland/bough.png")))
-                 (color . #(1.0 1.0 1.0 0.9))
-                 (layout . ((position . "absolute") (left . 0) (top . ,top)
-                            (width . ,width) (height . ,tall))))))))
+     (list `((key . "workspace-bough") (kind . "image") (order . 0)
+             (image . ((asset . "woodland/bough.png")))
+             (layout . ,(absolute-fill)))))
     (else
-     (let ((tips (map pack-tip limbs))
-           (hover (hovered model))
-           (grow? (pk-motion?))
-           (ambient (if (ambient?) 1 0)))
+     (let* ((bar (bar-width model))
+            (pack (lambda (tip) (pack-tip (cons (+ bar (car tip)) (cdr tip)) (+ width bar))))
+            (name (workspace-name model))
+            (seed (modulo (branch-seed name) 97))
+            (tips (map pack limbs))
+            (leafy (map (lambda (tip) (- (pack tip))) (leafy-tips name limbs (root-y model))))
+            (hover (hovered model))
+            (grow? (pk-motion?))
+            (ambient (if (ambient?) 1 0)))
        (cons
-        (shader-node "workspace-growth" 0 (shader-params model width height tips ambient)
+        (shader-node model "workspace-growth" 0 (append tips leafy) seed ambient width
                      (if (positive? ambient) 20 0)
                      `((from . ,(if grow? 0 1)) (to . 1) (ms . ,growth-ms) (easing . "in_out_cubic")))
         (if (and grow? hover (< hover (length tips)))
-            (list (shader-node (format #f "workspace-embers-~a" hover) 1
-                               (shader-params model width height (list (list-ref tips hover)) 2)
-                               24 #f))
+            ;; The shader seeds each strand by its place in the list.
+            (list (shader-node model (format #f "workspace-embers-~a" hover) 1
+                               (list (list-ref tips hover)) (+ seed (* 7 hover)) 2 width 24 #f))
             '()))))))
 
 ;;; Lookups and input
@@ -289,33 +294,31 @@
       #t)
      (else #f))))
 
+;; Its own reveal: the host's would draw a panel behind the bough and slide both.
 (define (workspace-data model)
-  `((surface . "workspace") (workspace . ,(workspace-name model))))
+  `((surface . "workspace") (workspace . ,(workspace-name model))
+    (reveal . ((key . "panel-body")))))
 
 (define medallion-size 56)
-(define icon-size 36)
+(define heart-size 54)                  ; what the ring closes on
+(define icon-size 34)
 (define slot-width 140)
+(define slot-height 104)
 
 (define (absolute-fill)
   '((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))
 
-(define (seal key file order opacity states)
-  (list `((key . ,key) (kind . "image") (order . ,order)
-          (image . ((asset . ,(string-append "woodland/" file))))
-          (color . #(1.0 1.0 1.0 ,opacity))
-          ,@states
-          (layout . ,(absolute-fill)))))
-
 (define (medallion model key client hovered?)
   (let* ((class (window-class client))
          (image (assoc-ref (icons model) class))
-         (inset (/ (- medallion-size icon-size) 2)))
+         (inset (/ (- heart-size icon-size) 2)))
     (layout-column (string-append key "-medallion")
-                   `((width . ,medallion-size) (height . ,medallion-size)
+                   `((width . ,heart-size) (height . ,heart-size) (shrink . 0)
                      (align . "center") (justify . "center"))
-      (seal (string-append key "-seal") "special-seal-idle.png" 0 1.0 '())
-      (seal (string-append key "-glow") "special-seal-active.png" 1 (if hovered? 1.0 0.0)
-            '((states . ((focus . ((color . #(1.0 1.0 1.0 1.0))))))))
+      (layout-fill (string-append key "-heart")
+                   (if hovered? (theme-color 'primary-soft) (tint 'surface 0.94))
+                   #:radius 999
+                   #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
       (and (pair? image)
            (layout-image (string-append key "-icon") image
                          #:style `((position . "absolute") (left . ,inset) (top . ,inset)
@@ -327,52 +330,71 @@
                    #:size (theme-font-size 'extra-large) #:order 2
                    #:color (if (pair? image) (tint 'text 0.0) (theme-color 'text))))))
 
-(define (window-slot model index client limb width height)
+(define (name-plate key client)
+  (layout-column (string-append key "-plate")
+                 '((max_width . 136) (align . "center") (padding . #(3 10 3 10)))
+    (layout-fill (string-append key "-plate-bg") (tint 'surface 0.98)
+                 #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
+    (layout-text (string-append key "-title") (window-label client)
+                 #:size (theme-font-size 'small))))
+
+(define (window-slot model index client limb width)
   (let* ((key (string-append "workspace-window-" (number->string index)))
          (away? (not (memv index (arrived model))))
+         ;; The plate goes on the side its strand does not come from.
+         (above? (< (cadr limb) (root-y model)))
+         (x (if (mirrored? model) (- width (car limb)) (car limb)))
+         (parts (list (medallion model key client (eqv? index (hovered model)))
+                      (name-plate key client)))
          (body
-          (layout-column
-           (string-append key "-body")
-           `((align . "center") (gap . 4) (width . ,slot-width))
-           (medallion model key client (eqv? index (hovered model)))
-           (layout-column (string-append key "-plate")
-                          '((max_width . 136) (self . "center") (align . "center") (padding . #(4 9 4 9)))
-             (layout-fill (string-append key "-plate-bg") (theme-color 'surface-raised)
-                          #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
-             (layout-text (string-append key "-title") (window-label client)
-                          #:size (theme-font-size 'small))))))
+          (apply layout-column
+                 (string-append key "-body")
+                 `((align . "center") (gap . 11) (width . ,slot-width) (height . ,slot-height)
+                   (justify . ,(if above? "end" "start")))
+                 (if above? (reverse parts) parts))))
     (cons
      `((key . ,key) (kind . "group") (input . #t) (input_role . "button") (order . 2)
-       (transitions . ((offset . 150)))
-       (states . ((hover . ((offset . #(0 -3)))) (pressed . ((offset . #(0 1))))))
+       (states . ((pressed . ((offset . #(0 1))))))
        (layout . ((position . "absolute")
-                  (left . ,(- (* (car limb) width) (/ slot-width 2)))
-                  (top . ,(- (* (cadr limb) height) (/ medallion-size 2)))
-                  (width . ,slot-width))))
+                  (left . ,(- x (/ slot-width 2)))
+                  (top . ,(if above?
+                              (- (+ (cadr limb) (/ heart-size 2)) slot-height)
+                              (- (cadr limb) (/ heart-size 2))))
+                  (width . ,slot-width) (height . ,slot-height))))
      (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
           (pk-arriving body away?)))))
 
 (define (workspace-nodes model)
-  (let ((count (length (windows model))))
-    (call-with-values (lambda () (panel-size (workspace-name model) count))
-      (lambda (width height)
-        (let ((limbs (workspace-limbs (workspace-name model) count)))
-          (list->vector
-           (cons
-            `((key . "workspace-focus") (parent . "workspace-panel") (kind . "rect")
-              (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
-            (apply layout-column "workspace-panel" `((width . ,width) (height . ,height))
-                   (bough-nodes model width height limbs)
-                   (map (lambda (index client limb)
-                          (window-slot model index client limb width height))
-                        (iota count) (windows model) limbs)))))))))
+  (let* ((count (length (windows model)))
+         (limbs (workspace-limbs (workspace-name model) count))
+         (width (panel-width limbs)))
+    (list->vector
+     (cons
+      `((key . "workspace-focus") (parent . "workspace-panel") (kind . "rect")
+        (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
+      (apply layout-column "workspace-panel" `((width . ,width) (height . ,panel-height))
+             (bough-nodes model width limbs)
+             (map (lambda (index client limb) (window-slot model index client limb width))
+                  (iota count) (windows model) limbs))))))
 
 ;;; Panel hooks for (hearth panel-host)
 
 (export make-panel panel-nodes panel-data panel-activate! panel-input! panel-input-stale? panel-tick!
-        panel-closed? panel-capabilities!)
+        panel-closed? panel-capabilities! panel-viewport!)
 (define (make-panel _name)
-  (make-workspace-ui (or (getenv "HEARTH_WORKSPACE") "") (hypr-json "clients")))
+  (make-workspace-ui (or (getenv "HEARTH_WORKSPACE") "") (hypr-json "clients")
+                     #:anchor (parse-anchor (getenv "BURL_PANEL_ANCHOR"))))
+(define (panel-viewport! model _width height)
+  (and (not (eqv? height (viewport-height model)))
+       (begin (set-viewport-height! model height) #t)))
+;; TEXT is the --anchor fields, "OUTPUT EDGE X Y W H", as bar.scm passes them.
+(define (parse-anchor text)
+  (match (string-split (or text "") #\space)
+    ((_ edge _ y width height)
+     (let ((y (string->number y)) (width (string->number width)) (height (string->number height)))
+       (and (real? y) (real? width) (real? height)
+            (cons (cons edge width) (+ y (/ height 2))))))
+    (_ #f)))
 (define (panel-capabilities! model capabilities) (workspace-capabilities! model capabilities))
 (define (panel-nodes model) (workspace-nodes model))
 (define (panel-data model) (workspace-data model))

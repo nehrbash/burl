@@ -691,7 +691,10 @@
   (spawn (string-append bin "/hearth")
          `("hearth" "panel" ,name ,@(if anchor (cons "--anchor" anchor) '())
            ,@(if hover? '("--hover") '()) "--config" ,root)
-         #:environment (append extra-environment
+         #:environment (append (if anchor
+                                   (list (string-append "BURL_PANEL_ANCHOR=" (string-join anchor " ")))
+                                   '())
+                               extra-environment
                                (filter (lambda (entry) (not (string-prefix? "HEARTH_PANEL_ANCHOR=" entry)))
                                        (environ)))
          #:input (open-input-file "/dev/null")))

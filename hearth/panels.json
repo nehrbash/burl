@@ -19,7 +19,7 @@
   "focustimer": {"surface": "popout", "align": "center", "max_width": 744, "max_height": 380},
   "settings": {"surface": "window", "max_width": 1344, "max_height": 756},
   "power": {"surface": "popout", "align": "center", "max_width": 744, "max_height": 180},
-  "workspace": {"surface": "popout", "align": "center", "max_width": 744, "max_height": 264},
+  "workspace": {"surface": "popout", "align": "center", "max_width": 860, "max_height": 300},
   "cheatsheet": {"surface": "popout", "max_width": 1240, "max_height": 840},
   "reminders": {"surface": "popout", "align": "center", "max_width": 744, "max_height": 320},
   "session": {"surface": "popout", "max_width": 744, "max_height": 784},

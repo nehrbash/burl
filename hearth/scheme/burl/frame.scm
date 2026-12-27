@@ -89,11 +89,14 @@
 
 ;; Nodes behind a popout's content: the surface fill, then the corner and edge
 ;; ornaments placed by layout so they follow a panel whose height is not known here.
+;; The workspace bough grows over the desktop itself.
 (define (burl-frame root-key _width _height)
-  (cons `((key . "burl-panel-surface") (parent . ,root-key) (kind . "rect") (order . -100)
-          (color . ,(theme-color 'surface))
-          (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))
-        (laid-out-frame-nodes root-key)))
+  (if (equal? root-key "workspace-panel")
+      '()
+      (cons `((key . "burl-panel-surface") (parent . ,root-key) (kind . "rect") (order . -100)
+              (color . ,(theme-color 'surface))
+              (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))
+            (laid-out-frame-nodes root-key))))
 
 (define (install-frame!)
   (theme-frame-set! burl-frame)

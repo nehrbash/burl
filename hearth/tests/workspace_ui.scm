@@ -94,4 +94,16 @@
        "Escape was ignored")
 (check (workspace-closed? empty) "Escape did not close the panel")
 
+;; The bough leaves the trunk level with the hovered card, also once the panel is
+;; pushed down from the output's top edge, and reaches back over the bar.
+(define (root-at y)
+  (let ((model (make-workspace-ui "2" clients #:lookup lookup #:dispatch dispatch
+                                  #:anchor `(("left" . 60) . ,y))))
+    (workspace-capabilities! model '("shader"))
+    (panel-viewport! model 1000 760)
+    (let ((bough (node model "workspace-growth")))
+      (check (= -60 (assq-ref (assq-ref bough 'layout) 'left)) "Bough does not start in the bar")
+      (vector-ref (assq-ref (assq-ref bough 'shader) 'params) 9))))
+(check (equal? '(150.0 92.0 178.0) (map root-at '(400 100 630))) "Bough is not level with its card")
+
 (format #t "workspace ui tests passed\n")

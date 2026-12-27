@@ -75,10 +75,10 @@ sleep 2
 timeout 10 grim -o BAR "$out/workspace.png"
 focused() { hyprctl -j activewindow | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("address"))'; }
 before=$(focused)
-pointer 257 431 move
+pointer 165 457 move
 # Long enough for the bar to be asking the popout about the pointer as it closes.
 sleep 0.3
-pointer 257 431 click
+pointer 165 457 click
 await gone || fail "choosing a window did not close the list"
 sleep 0.5
 [ "$(focused)" != "$before" ] || fail "choosing a window did not focus it"
