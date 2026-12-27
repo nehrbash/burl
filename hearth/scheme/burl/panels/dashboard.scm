@@ -729,22 +729,44 @@
                              (parchment 1))))))
 
 (define pulse-fps 12)
+(define tree-fps 24)
+
+;; The light sent up a limb, as shader parameters: its hue and strength, then its head,
+;; middle and tail in painting fractions.
+(define (sent-light model)
+  (let* ((target (and (ember model) (car (ember model))))
+         (route (and target (ember-route model target)))
+         (travel (if route (ember-travel model) 0)))
+    (if (or (<= travel 0) (>= travel 1.3))
+        (make-list 10 0.0)
+        (let ((hue (if (string-prefix? "root:" target)
+                       (color 'primary)
+                       (rgba (section-hue (list-index (lambda (s) (equal? (section-id s) target))
+                                                      (orbs model))))))
+              (at (lambda (back)
+                    (let ((point (route-point (cdr route) (- travel back))))
+                      (list (exact->inexact (car point)) (exact->inexact (cdr point)))))))
+          (append (list (vector-ref hue 0) (vector-ref hue 1) (vector-ref hue 2)
+                        (exact->inexact (clamp (min (* travel 6) (* (- 1.3 travel) 4)) 0 1)))
+                  (at 0) (at 0.12) (at 0.28))))))
 
 (define (tree-nodes model ax ay aw ah)
   (if (not (shaders? model))
       (image-node "tree-art" ax ay aw ah "woodland/tree/tree.png"
                   #:alpha (growth model) #:extra '((transitions . ((color . 60)))))
       (let* ((accent (color 'primary))
-             (still (or (still? model) (away? model)))
              (sprout (and (sprout? model) (not (still? model)))))
         (list
          `((key . "tree-growth") (kind . "shader") (bounds . ,(vector ax ay aw ah))
            (shader
             . ((name . "tree.wgsl")
-               (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"))
-               (params . ,(vector (vector-ref accent 0) (vector-ref accent 1)
-                                  (vector-ref accent 2) 1.0 (if still 0.0 1.0)))
-               (fps . ,(if still 0 pulse-fps))
+               (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"
+                           "woodland/tree/veins.png"))
+               (params . ,(list->vector
+                           (cons* (vector-ref accent 0) (vector-ref accent 1)
+                                  (vector-ref accent 2) (if (still? model) 0.0 1.0)
+                                  (sent-light model))))
+               (fps . ,(if (or (still? model) (away? model)) 0 tree-fps))
                (progress . ((from . ,(if sprout 0.0 1.0)) (to . 1.0)
                             (ms . ,(if sprout grow-ms 0)) (easing . "out_cubic"))))))))))
 
@@ -1034,12 +1056,16 @@
   (when (and (not (shown model)) (not (still? model)))
     (set-ember! model (cons target (now model)))))
 
+;; How far along its route the ember has come; past 1 only its tail is left.
+(define (ember-travel model)
+  (let ((p (clamp (/ (- (now model) (cdr (ember model))) ember-ms) 0 1)))
+    (* 1.3 (- 0.5 (* 0.5 (cos (* p (acos -1))))))))
+
 (define (ember-nodes model ax ay aw ah)
   (let ((route (and (ember model) (ember-route model (car (ember model))))))
     (if (not route)
         '()
-        (let* ((p (clamp (/ (- (now model) (cdr (ember model))) ember-ms) 0 1))
-               (travel (* 1.3 (- 0.5 (* 0.5 (cos (* p (acos -1)))))))
+        (let* ((travel (ember-travel model))
                (size (* 5 (max 5 (min 8 (* aw 0.006))))))
           (append-map
            (lambda (i)

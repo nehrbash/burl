@@ -1,13 +1,19 @@
-// The world tree revealed from its arrival map, a port of the Qt tree-growth
-// shader. image0 is the painting with goldMix and brightness already applied,
-// image1 the arrival map. params[0] = gilt accent (linear rgb), params[1].x = 1
-// when the resting light pulse may travel.
+// The world tree: a painting that sways, with light running through its gold lines.
+// image0 is the painting with goldMix and brightness already applied, image1 the arrival
+// map it grows by, image2 its gold lines (red) and the glow round them (green).
+// params[0] gilt accent (linear rgb), 1 when it may move.
+// params[1] the hue of the light sent up a limb (linear rgb), its strength.
+// params[2] that light's head and middle, params[3].xy its tail, in uv.
 
-const GOLD_MIX = 0.16;
-const BRIGHTNESS = 0.78;
-const PULSE_SECONDS = 48.0;
-const LUMA = vec3(0.2126, 0.7152, 0.0722);
-const GOLD = vec3(1.55, 1.08, 0.46);
+const SWAY = 0.0068;
+const PULSE_SECONDS = 11.0;
+const EMBER = vec3(1.0, 0.72, 0.30);
+const GILT = vec3(1.0, 0.86, 0.55);
+
+// The orbs, which the wood holds still. Keep in step with the ends in routes.json.
+const ORBS = array<vec2<f32>, 6>(
+    vec2(0.2545, 0.2072), vec2(0.6460, 0.2132), vec2(0.6860, 0.3894),
+    vec2(0.1648, 0.4070), vec2(0.8200, 0.5273), vec2(0.2115, 0.5926));
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
     let low = c * 12.92;
@@ -46,38 +52,78 @@ fn painting(uv: vec2<f32>) -> vec4<f32> {
     return vec4(min(texel.rgb, vec3(texel.a)), texel.a);
 }
 
+// How far the wood at P has bent, in uv: nothing at the roots, most at the twigs.
+fn bend(p: vec2<f32>, t: f32) -> vec2<f32> {
+    let aspect = vec2(u.size.x / u.size.y, 1.0);
+    let arm = (p - vec2(0.51, 0.60)) * aspect;
+    let reach = length(arm);
+    var give = pow(smoothstep(0.10, 0.75, reach), 1.3) * (1.0 - smoothstep(0.62, 0.78, p.y));
+    for (var i = 0; i < 6; i++) {
+        let d = (p - ORBS[i]) * aspect;
+        give *= 1.0 - exp(-dot(d, d) / 0.0036);
+    }
+    // A gust crosses from the left; each limb answers a little after its neighbour.
+    let gust = 0.65 + 0.35 * sin(t * 0.23 - p.x * 2.2);
+    let limb = sin(t * 0.85 - p.x * 3.1 + p.y * 1.7) + 0.35 * sin(t * 1.37 + p.x * 5.0);
+    let twig = sin(t * 2.3 + p.x * 23.0 + p.y * 17.0) * smoothstep(0.35, 0.8, reach);
+    let across = vec2(-arm.y, arm.x) / max(reach, 0.001);
+    let push = across * (limb * gust + 0.22 * twig) + vec2(0.35 * gust * limb, 0.0);
+    return push * give * SWAY / aspect;
+}
+
+// Light round the stretch from A to B, its brightness going from KA to KB.
+fn stretch(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, ka: f32, kb: f32) -> f32 {
+    let aspect = vec2(u.size.x / u.size.y, 1.0);
+    let along = (b - a) * aspect;
+    let from_a = (p - a) * aspect;
+    let h = clamp(dot(from_a, along) / max(dot(along, along), 0.00001), 0.0, 1.0);
+    let off = from_a - along * h;
+    return mix(ka, kb, h) * exp(-dot(off, off) / 0.0021);
+}
+
 @fragment
 fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
-    let texel = painting(input.uv);
-    // The Qt arithmetic works on gamma-encoded premultiplied colour.
+    let moving = u.params[0].w;
+    let uv = input.uv - bend(input.uv, u.age) * moving * smoothstep(0.0, 4.0, u.age);
+    let texel = painting(uv);
     let alpha = texel.a;
-    let bark = encode(texel.rgb) * alpha;
-    let arrival = encode(textureSampleLevel(image1, samp, input.uv, 0.0).rgb).r;
-
-    // Undoes the baked gilding for the masks that read the raw painting.
-    let graded = bark / BRIGHTNESS;
-    let ridge = dot(graded, LUMA) / ((1.0 - GOLD_MIX) + GOLD_MIX * dot(LUMA, GOLD));
-    let raw = (graded - GOLD_MIX * GOLD * ridge) / (1.0 - GOLD_MIX);
+    let arrival = encode(textureSampleLevel(image1, samp, uv, 0.0).rgb).r;
 
     let progress = u.progress;
     let threshold = progress * 1.04 - 0.02;
     let reveal = smoothstep(arrival - 0.018, arrival + 0.018, threshold)
         * smoothstep(0.0, 0.025, progress);
-    let edge = (arrival - threshold + 0.018) / 0.026;
-    let front = exp(-edge * edge) * (1.0 - smoothstep(0.92, 1.0, progress));
-    var phase = 0.0;
-    if u.params[1].x > 0.5 && progress > 0.98 {
-        phase = fract(u.age / PULSE_SECONDS);
-    }
-    let pulse = pow(0.5 + 0.5 * cos(6.283185 * (arrival * 1.5 - phase)), 18.0);
-    let inscription = smoothstep(0.025, 0.13, raw.r - raw.b);
-    let light = encode(u.params[0].rgb) * alpha
-        * (front * 0.45 + pulse * (ridge * 0.24 + inscription * 0.32));
-
     let shown = alpha * reveal;
     if shown <= 0.0 {
         return vec4(0.0);
     }
-    let straight = min(bark + light, vec3(alpha)) / alpha;
+
+    // The arithmetic works on gamma-encoded colour.
+    let bark = encode(texel.rgb / alpha);
+    let masks = encode(textureSampleLevel(image2, samp, uv, 0.0).rgb);
+    let vein = masks.r;
+    let glow = masks.g;
+
+    let edge = (arrival - threshold + 0.018) / 0.05;
+    let front = exp(-edge * edge) * (1.0 - smoothstep(0.92, 1.0, progress));
+
+    // Sap rising from the roots: a sharp head and a long tail.
+    let head = fract(u.age / PULSE_SECONDS) * 1.75 - 0.15;
+    let behind = head - arrival;
+    let rise = select(exp(-behind * behind / 0.0010), exp(-behind / 0.11), behind > 0.0)
+        * moving;
+    let flow = 0.78 + 0.22 * sin(arrival * 95.0 - u.age * 2.6);
+    let rest = 0.03 + 0.03 * sin(u.age * 0.7 - arrival * 5.0) * moving;
+
+    let sap = (rest + rise * 2.0 * flow + front * 1.6);
+    let sent = u.params[1].w * max(stretch(uv, u.params[2].xy, u.params[2].zw, 1.0, 0.75),
+                                   stretch(uv, u.params[2].zw, u.params[3].xy, 0.75, 0.0));
+    let hue = encode(u.params[1].rgb);
+
+    // Lines burn, and the bark beside them catches the light.
+    let lit = sap * (vein * GILT + glow * (EMBER * 0.16 + bark * EMBER * 1.7))
+        + sent * (vein * mix(GILT, hue, 0.5) * 2.4
+                  + glow * (hue * 0.4 + bark * hue * 3.0) + bark * hue * 0.9);
+    let straight = 1.0 - (1.0 - min(bark, vec3(1.0))) * exp(-lit);
     return vec4(decode(straight) * shown, shown);
 }

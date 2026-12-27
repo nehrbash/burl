@@ -17,6 +17,16 @@ convert "$rendered/world-tree-astral.png" -channel RGB -color-matrix \
 # The arrival map the growth shader reveals the painting from.
 cp -f "$rendered/world-tree-growth.png" "$out/arrival.png"
 
+# Where light runs: the painting's gold lines and runes in red, the glow round them in green.
+convert "$rendered/world-tree-astral.png" -alpha extract -morphology Erode Disk:2.5 \
+  "$tmp/inside.png"
+convert "$rendered/world-tree-astral.png" -alpha off -colorspace sRGB -fx 'r-b' \
+  -level '9%,30%' "$tmp/inside.png" -compose Multiply -composite -colorspace Gray \
+  "$tmp/gold.png"
+convert "$tmp/gold.png" -blur 0x9 -evaluate multiply 2.2 "$tmp/glow.png"
+convert "$tmp/gold.png" "$tmp/glow.png" "$tmp/inside.png" -set colorspace sRGB -combine \
+  -strip "PNG24:$out/veins.png"
+
 # Medallions: the glow, disc and two rings of SpiritMedallion on a 260px canvas
 # around a 100px disc, for a renderer without shaders/medallion.wgsl.
 arc() { # radius start sweep
