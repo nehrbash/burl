@@ -25,7 +25,7 @@
     (projects . #(((key . "/org/empty.org") (project . "empty"))))))
 (define sample
   (list (task "a" "Write tests" "ACTIVE" "alpha" "")
-        (task "b" "Ship it" "TODO" "alpha" "")
+        (acons 'note #t (task "b" "Ship it" "TODO" "alpha" ""))
         (task "c" "Old thing" "DONE" "alpha" "Chores")
         (task "d" "Elsewhere" "TODO" "beta" "")))
 (define parsed (parse-tasks-state (scm->json-string (snapshot sample))))
@@ -99,6 +99,18 @@
 (check (equal? "archive" (field (last-request) "action")) "archive")
 (tasks-ui-activate! model "tasks-clock-out" send)
 (check (equal? "clock_out" (field (last-request) "action")) "clock out")
+
+(render model)
+(tasks-ui-activate! model "tasks-row-1-note" send)
+(check (equal? '("note" "b") (map (lambda (name) (field (last-request) name)) '("action" "id")))
+       "the note is asked for")
+(answer! model)
+(tasks-ui-message! model (wire `((service . "burl-agenda")
+                                 (state . (("tasks" . ,parsed)
+                                           ("note" . (("id" . "b") ("text" . "- [ ] *one*"))))))))
+(check (string-contains (render model) "- [ ] *one*") "the note opens")
+(tasks-ui-activate! model "tasks-row-1-note" send)
+(check (not (string-contains (render model) "- [ ] *one*")) "the note closes")
 
 (define (type key text)
   (check (tasks-ui-stale? model `(("key" . ,key) ("event" . "text"))) "typing dropped")

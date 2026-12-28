@@ -10,7 +10,7 @@
   #:use-module ((burl panels notifications)
                 #:select (make-notifications-ui notifications-message! notifications-snapshot
                           notifications-disconnected! notifications-open-control
-                          notification-reader body-nodes word-budget))
+                          notification-reader body-node))
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -21,7 +21,8 @@
   #:use-module (srfi srfi-13)
   #:export (make-sidebar-ui sidebar-message! sidebar-groups sidebar-nodes sidebar-activate!
             sidebar-input! sidebar-step! sidebar-closing? sidebar-expanded time-text notification-icon
-            make-panel panel-nodes panel-data panel-activate! panel-input! panel-input-stale?
+            make-panel panel-nodes panel-data panel-activate! panel-input!
+            panel-input-stale?
             panel-tick! panel-viewport! panel-closed? panel-worker-specs))
 
 ;; The notification drawer: what is still waiting to be dismissed, grouped by
@@ -335,10 +336,9 @@
                         (let ((button-key (string-append key suffix)))
                           (add! button-key action)
                           (icon-button button-key name fallback 'surface-raised ink '((grow . 1))))))
-              (text (body-nodes (string-append key "-body")
-                                (if (string-null? body) "No body here! :/" (field item "body"))
-                                (theme-font-size 'normal) muted)))
-          (for-each (match-lambda ((node . action) (add! node action))) (cdr text))
+              (text (body-node (string-append key "-body")
+                               (if (string-null? body) "No body here! :/" (field item "body"))
+                               (theme-font-size 'normal) muted)))
           (layout-column key '((gap . 6) (padding . #(12 12 12 12)) (shrink . 0))
             (layout-fill (string-append key "-bg")
                          (theme-color (if critical? 'primary-soft 'surface))
@@ -350,7 +350,7 @@
                            (time-text (field item "created_at_ms") ((now model)))
                            #:size small #:color (theme-color 'text-muted)
                            #:style '((shrink . 0))))
-            (car text)
+            text
             (apply layout-row (string-append key "-actions") '((gap . 8) (wrap . #t))
               (append
                (list (button "-close" "close" "×" `(command ((type . "dismiss") (id . ,id)))))
@@ -459,10 +459,9 @@
         (unswipe! model (map group-key came))
         (and (pair? entries)
              (let* ((blocks
-                     (parameterize ((word-budget (vector 800)))
-                       (map (lambda (entry index)
-                              (group-nodes model (motion-value entry) (< index max-images) add!))
-                            entries (iota (length entries)))))
+                     (map (lambda (entry index)
+                            (group-nodes model (motion-value entry) (< index max-images) add!))
+                          entries (iota (length entries))))
                     (lifts (motion-lifts! motion (map car blocks) card-gap)))
                (map (lambda (entry block lift)
                       (placed model (group-key (motion-key entry)) (cdr block)
@@ -600,7 +599,6 @@
     (('command command) (command! model command send))
     (('expand app) (toggle! model app (not (member app (sidebar-expanded model)))) #t)
     (('copy text) ((copy! model) text) #t)
-    (('link url) (open-link! url))
     (_ #f)))
 
 ;; The group or notification a pointer-following node stands for.

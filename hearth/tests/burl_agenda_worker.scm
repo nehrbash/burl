@@ -130,6 +130,7 @@
                  "  *sn-gcal/upcoming*) printf '\"%s\"\\n' \"$(printf '%s'"
                  " '[{\"title\":\"Call\",\"start\":\"2026-12-22T10:00:00Z\"}]' | base64 -w0)\" ;;\n"
                  "  *clock-in-by-id*) echo t ;;\n"
+                 "  *note-by-id*) echo '\"KmhpKg==\"' ;;\n"
                  "  *clock-out*) echo '*ERROR*: No active clock' >&2; exit 1 ;;\n"
                  "esac\n")))
 (setenv "BURL_CURL"
@@ -192,6 +193,12 @@
       (check (equal? "emacs" (field (field state "agenda") "source")) "agenda source"))
     (send "1" '("action" . "clock_in") '("id" . "open\"id"))
     (check (equal? "applied" (field (await (result "1")) "status")) "clock in")
+    (send "3" '("action" . "note") '("id" . "open\"id"))
+    (check (equal? "*hi*" (field (field (field (await (lambda (m) (list? (field (field m "state") "note"))))
+                                               "state")
+                                        "note")
+                                 "text"))
+           "note")
     (send "2" '("action" . "clock_out"))
     (let ((reply (await (result "2"))))
       (check (equal? '("failed" "No active clock")

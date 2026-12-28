@@ -25,6 +25,7 @@
 (define panel-width 960)
 (define body-height 640)
 (define row-estimate 44)
+(define note-line-estimate 20)
 
 ;;; Pure views of the snapshot
 
@@ -105,7 +106,7 @@
 (define-record-type <tasks-ui>
   (%make-tasks-ui client tab expanded selected project-open? editors field areas
                   numbers row-numbers area-numbers targets actions rows nav scroll now closed?
-                  grown)
+                  grown noted)
   tasks-ui?
   (client client)
   (tab tab set-tab!)
@@ -128,11 +129,13 @@
   (now now set-now!)
   (closed? closed? set-closed!)
   ;; (GROUP . STATE) of each open group: pending, drawn, then when its rows set off.
-  (grown grown set-grown!))
+  (grown grown set-grown!)
+  ;; The id of the task whose note is open, or #f.
+  (noted noted set-noted!))
 
 (define* (make-tasks-ui #:optional (now-ms (panel-wall-ms)))
   (%make-tasks-ui (make-agenda-client) "tasks" '() 0 #f '() #f '() '() '(0) '(0) '() '() '() '()
-                  0 now-ms #f '()))
+                  0 now-ms #f '() #f))
 
 (define (state model) (agenda-client-state (client model)))
 
@@ -224,6 +227,11 @@
          (set-active-field! model (and (project-open? model) "tasks-field-project"))
          #t)
         (('clock task) (clock-in! model send task))
+        (('note id)
+         (cond ((equal? id (noted model)) (set-noted! model #f))
+               (else (set-noted! model id)
+                     (request! model send `((action . "note") (id . ,id)))))
+         #t)
         (('send action) (request! model send action)))))
 
 (define (tasks-ui-stale? model message)
@@ -416,6 +424,11 @@
                                       #:color (dim (theme-color 'text))))))
                    (vector-items (field-of task "tags"))
                    (iota (length (vector-items (field-of task "tags")))))
+                  (if (eq? #t (field-of task "note"))
+                      (pill-button (act (string-append key "-note") `(note ,id))
+                                   #:icon "description" #:fallback "Note" #:fill (clear)
+                                   #:ink (muted) #:padding #(4 6 4 6))
+                      '())
                   (if off?
                       (set-state "resume" "restart_alt" "Resume" "TODO")
                       (append (set-state "done" "check_circle" "Done" "DONE")
@@ -428,6 +441,16 @@
       (let ((next (length (numbers model))))
         (set-numbers! model (acons key next (numbers model)))
         next)))
+
+;; The open note's text, or #f until it arrives.
+(define (note-text model)
+  (let ((note (field-of (state model) "note")))
+    (and (equal? (field-of note "id") (noted model)) (field-of note "text"))))
+
+(define (note-nodes model key)
+  (layout-column (string-append key "-note-body") '((padding . #(0 12 8 32)))
+    (layout-document (string-append key "-note-text") "org" (or (note-text model) "Loading…")
+                     #:links? #t)))
 
 (define max-numbered 4000)
 
@@ -501,7 +524,13 @@
             (set! row-keys (acons (string-append "tasks-" key) index row-keys))
             (when (= index (selected model)) (set! selected-offset offset))
             (set! offset (+ offset row-estimate))
-            (task-row act key task (= index (selected model))))
+            (let ((line (task-row act key task (= index (selected model)))))
+              (cond ((equal? (field-of task "id") (noted model))
+                     (set! offset (+ offset (* note-line-estimate
+                                               (+ 1 (string-count (or (note-text model) "")
+                                                                  #\newline)))))
+                     (append line (note-nodes model key)))
+                    (else line))))
           (begin (set! hidden (+ 1 hidden)) '())))
     (define (group entry)
       (match entry

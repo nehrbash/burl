@@ -38,6 +38,7 @@
 (define max-line 16384)
 (define max-file-bytes 4194304)
 (define max-title 240)
+(define max-note 16000)           ; under the renderer's 64 KiB in any script
 (define org-horizon-days 7)
 
 (define (field object key)
@@ -213,6 +214,7 @@
                                ("projectKey" . ,(field task "projectKey"))
                                ("area" . ,(short-field raw "area" max-title))
                                ("areaKey" . ,(short-field raw "areaKey" 1024))
+                               ("note" . ,(eq? #t (field raw "note")))
                                ("tags" . ,(list->vector
                                            (map (lambda (tag) (clip tag 32))
                                                 (vector-items (field task "tags") 8))))))
@@ -465,8 +467,8 @@
              (vector-items (field tasks "tasks") max-tasks)))))
 
 ;; What REQUEST does given the last published STATE: (emacs EXPRESSION),
-;; (clock-in EXPRESSION), (open URL), (report PERIOD), (refresh), (weather), or
-;; an error string.
+;; (clock-in EXPRESSION), (open URL), (report PERIOD), (note ID), (refresh),
+;; (weather), or an error string.
 (define (action-command state request)
   (define (value key) (field request key))
   (define (emacs . parts) (list 'emacs (string-concatenate parts)))
@@ -488,8 +490,9 @@
                     (string-append
                      "(if (sn-tasks/clock-in-by-id " (elisp-string (value "id"))
                      ") (progn (sn-tasks/write-state) t) (error \"Task was not found\"))"))))))
-    ((member action '("set_state" "archive"))
+    ((member action '("set_state" "archive" "note"))
      (cond ((not (find-task state (value "id"))) "Task is not in the snapshot")
+           ((equal? action "note") (list 'note (value "id")))
            ((equal? action "archive")
             (emacs "(sn-tasks/archive-by-id " (elisp-string (value "id")) ")"))
            ((member (value "state") task-states)
@@ -755,6 +758,7 @@
         (weather-due 0)
         (weather-running? #f)
         (reports '())
+        (note 'null)
         (files-due 0)
         (last-state #f)
         (last-emit 0))
@@ -909,6 +913,17 @@
                     (reply! id (if rows "applied" "failed")
                             (and (not rows) "Emacs report request failed"))))
                 #:limit-ms 10000)))
+    (define (note! id task)
+      (emacs! (elisp-base64 (string-append "(sn-tasks/note-by-id " (elisp-string task) ")"))
+              (lambda (status output)
+                (let ((text (and (eqv? status 0) (decode-elisp-output output))))
+                  (when text
+                    (set! note `(("id" . ,task)
+                                 ("text" . ,(if (> (string-length text) max-note)
+                                                (string-append (clip text max-note) "…")
+                                                text)))))
+                  (reply! id (if text "applied" "failed")
+                          (and (not text) "Emacs could not read the note"))))))
     (define (run-emacs! id expression clock-in?)
       (emacs! expression
               (lambda (status output)
@@ -936,13 +951,15 @@
         ("weather_error" . ,weather-error)
         ("unit" . ,(config-unit config))
         ("twelve_hour" . ,(config-twelve-hour? config))
-        ("reports" . ,reports)))
+        ("reports" . ,reports)
+        ("note" . ,note)))
     (define (act! id request)
       (match (action-command (current-state) request)
         ((? string? refusal) (reply! id "rejected" refusal))
         (('emacs expression) (run-emacs! id expression #f))
         (('clock-in expression) (run-emacs! id expression #t))
         (('report period) (report! id period))
+        (('note task) (note! id task))
         (('refresh)
          (refresh-agenda!)
          (emacs! "(progn (setq sn-tasks--last-state-json nil) (sn-tasks/write-state))"

@@ -7,6 +7,7 @@
   #:use-module (burl panel-kit)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
+  #:use-module (hearth links)
   #:use-module (hearth theme)
   #:use-module (json)
   #:use-module (services)
@@ -24,7 +25,7 @@
             gesture-start gesture-move gesture-dx gesture-dy gesture-moved? gesture-end
             fold-duplicates time-text notification-glyph-name
             note-card note-height make-art art-poll! notification-copier notification-icon-lookup
-            copy-text! reap-copies! body-nodes word-budget))
+            copy-text! reap-copies! body-node))
 
 ;;; Snapshot
 
@@ -395,19 +396,9 @@
 (define (hit key)
   (layout-fill (string-append key "-hit") clear #:input? #t))
 
-;; #(N): how many more words one scene may split into nodes, to stay inside the
-;; protocol's node limit.
-(define word-budget (make-parameter #f))
-
-;; Body text NODES and the (KEY VERB URL) entries of its links.
-(define (body-nodes key body size color)
-  (let* ((budget (word-budget))
-         (built (markup-nodes key (markup-lines body 4096) #:size size #:color color
-                              #:words (if budget (min 200 (vector-ref budget 0)) 200))))
-    (when (and budget (pair? (cdr (car built))))
-      (vector-set! budget 0 (max 0 (- (vector-ref budget 0) (length (car built))))))
-    (cons (car built)
-          (map (match-lambda ((node url) (list node 'link url))) (cdr built)))))
+(define (body-node key body size color)
+  (layout-document key "notification" (substring body 0 (min 4096 (string-length body)))
+                   #:size size #:color color #:links? #t))
 
 (define card-width 400)
 
@@ -437,11 +428,10 @@
          (preview (markup-plain (field record "body") 1024))
          (when-text (string-append "• " (time-text (field record "created_at_ms") now)))
          (row (and expanded? (action-row key record (field record "actionable") copied?)))
-         (body (cond ((string-null? preview) (cons #f '()))
-                     (expanded? (body-nodes (string-append key "-body") (field record "body")
-                                            12 (ink-soft)))
-                     (else (cons (text (string-append key "-body") (short preview 160) 12 (ink-soft))
-                                 '()))))
+         (body (cond ((string-null? preview) #f)
+                     (expanded? (body-node (string-append key "-body") (field record "body")
+                                           12 (ink-soft)))
+                     (else (text (string-append key "-body") (short preview 160) 12 (ink-soft)))))
          (chevron (string-append key "-chevron"))
          (nodes
           (layout-column key `((padding . #(12 12 12 20)))
@@ -467,7 +457,7 @@
                      (list `((key . ,(string-append key "-gap")) (kind . "group") (layout . ((grow . 1)))))
                      (icon-button chevron (if expanded? "expand_less" "expand_more") (if expanded? "▴" "▾")
                                   #:style (if urgent? 'surface 'primary-soft)))
-                    (car body)
+                    body
                     (and row (car row))))))
          (nodes (faded nodes away? ease))
          (root (car nodes)))
@@ -477,7 +467,6 @@
                 (cdr nodes))
           (append (list (list (string-append key "-hit") 'card)
                         (list chevron 'toggle))
-                  (cdr body)
                   (if row (cdr row) '())))))
 
 ;;; Notification centre
@@ -599,11 +588,11 @@
          (row (and open? (action-row key record (and active? (field record "actionable"))
                                      (eqv? id (and=> (copied model) car)))))
          (body (and open?
-                    (body-nodes (string-append key "-body")
-                                (if (string-null? (markup-plain (field record "body") 1024))
-                                    "No body here! :/"
-                                    (field record "body"))
-                                12 (ink-soft))))
+                    (body-node (string-append key "-body")
+                               (if (string-null? (markup-plain (field record "body") 1024))
+                                   "No body here! :/"
+                                   (field record "body"))
+                               12 (ink-soft))))
          (nodes
           (if open?
               (layout-column
@@ -616,7 +605,7 @@
                       #:style '((grow . 1) (shrink . 1) (min_width . 0)))
                 (text (string-append key "-time") (time-text (field record "created_at_ms") (now-ms)) 12 (ink-soft)
                       #:style '((shrink . 0))))
-               (car body)
+               body
                (car row))
               (layout-row
                key '((gap . 8))
@@ -629,13 +618,11 @@
     (cons (with-root nodes (slide model key))
           (cons (list (string-append key "-hit") 'item id)
                 (if row
-                    (append
-                     (cdr body)
-                     (map (match-lambda
-                            ((button 'close) (list button 'dismiss id))
-                            ((button 'copy) (list button 'copy id))
-                            ((button 'invoke action) (list button 'invoke id action)))
-                          (cdr row)))
+                    (map (match-lambda
+                           ((button 'close) (list button 'dismiss id))
+                           ((button 'copy) (list button 'copy id))
+                           ((button 'invoke action) (list button 'invoke id action)))
+                         (cdr row))
                     '())))))
 
 (define (group-block model app items open? shown images?)
@@ -711,19 +698,18 @@
             (images 0))
         (motion-sync! motion groups (panel-monotonic-ms))
         (let* ((blocks
-                (parameterize ((word-budget (vector 800)))
-                  (map (lambda (entry)
-                         (match (cons (motion-key entry) (motion-value entry))
-                           ((app . records)
-                            (let* ((open? (and (member app (expanded model)) #t))
-                                   (shown (min (if open? budget preview) (length records))))
-                              (when open? (set! budget (- budget shown)))
-                              (set! images (+ images 1))
-                              (let ((block (group-block model app records open? shown
-                                                        (<= images max-scene-images))))
-                                (set! table (append table (cdr block)))
-                                (cons (group-height (take records shown) open?) (car block)))))))
-                       (motion-list motion))))
+                (map (lambda (entry)
+                       (match (cons (motion-key entry) (motion-value entry))
+                         ((app . records)
+                          (let* ((open? (and (member app (expanded model)) #t))
+                                 (shown (min (if open? budget preview) (length records))))
+                            (when open? (set! budget (- budget shown)))
+                            (set! images (+ images 1))
+                            (let ((block (group-block model app records open? shown
+                                                      (<= images max-scene-images))))
+                              (set! table (append table (cdr block)))
+                              (cons (group-height (take records shown) open?) (car block)))))))
+                     (motion-list motion)))
                (lifts (motion-lifts! motion (map car blocks) 8)))
           (values (map (lambda (entry block lift)
                          (placed model (app-key model (motion-key entry)) (cdr block)
@@ -837,7 +823,6 @@
     (('dnd value) (request! model `((type . "set_dnd") (value . ,value)) send))
     (('pause value) (request! model `((type . "set_fullscreen") (value . ,value)) send))
     (('clear-all) (request! model '((type . "clear_all")) send))
-    (('link url) (open-link! url))
     (_ #f)))
 
 (define (target-app model target)
@@ -889,7 +874,11 @@
          (string? key) (exact-integer? seq) (<= seq sequence)
          (cond ((or (equal? event "activate") (control-key-activate? message))
                 (and (= seq applied sequence)
-                     (begin (notifications-activate! model key send) #t)))
+                     (let ((link (field message "link")))
+                       (if link
+                           (open-link! link)
+                           (notifications-activate! model key send))
+                       #t)))
                (else (gesture-event! model key event (field message "x") (field message "y") send))))))
 
 ;; #t when the view changed with time.
