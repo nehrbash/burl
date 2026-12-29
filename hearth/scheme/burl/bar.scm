@@ -13,6 +13,7 @@
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (burl places)
+  #:use-module ((burl tokens) #:select (art-color))
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
@@ -56,12 +57,12 @@
 (define-ink parchment (wood 243 231 201))
 (define-ink parchment-edge (wood 217 195 145))
 (define-ink clock-ink (wood 248 232 200))
-(define-ink backdrop (theme-color 'background))
-(define-ink brass (theme-color 'primary))
-(define-ink break-ink (theme-color 'accent))
-(define-ink ivory (theme-color 'text))
-(define-ink alert (theme-color 'danger))
-(define-ink hover-wash (with-alpha (theme-color 'primary) 0.16))
+(define-ink backdrop (art-color 'background))
+(define-ink brass (art-color 'primary))
+(define-ink break-ink (art-color 'accent))
+(define-ink ivory (art-color 'text))
+(define-ink alert (art-color 'danger))
+(define-ink hover-wash (with-alpha (art-color 'primary) 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
 
 ;; The grid of cards.png, which assets/woodland/cards.py writes.
@@ -695,9 +696,9 @@
 ;;; Scene
 
 (define (unavailable-nodes width message)
-  (list (text-node "bar-unavailable" "Unavailable" 2 116 (- width 4) 24 8 (theme-color 'accent)
+  (list (text-node "bar-unavailable" "Unavailable" 2 116 (- width 4) 24 8 (art-color 'accent)
                    #:overflow "wrap")
-        (text-node "bar-message" message 4 142 (- width 8) 96 9 (theme-color 'text) #:overflow "wrap")))
+        (text-node "bar-message" message 4 142 (- width 8) 96 9 (art-color 'text) #:overflow "wrap")))
 
 ;; The strip left at the screen edge while the bar is hidden.
 (define (hidden-nodes width height edge strip)

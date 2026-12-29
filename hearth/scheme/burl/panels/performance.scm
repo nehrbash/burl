@@ -4,6 +4,7 @@
   #:use-module (burl panel-kit)
   #:use-module (burl performance-worker)
   #:use-module ((burl popout-kit) #:select (pk-capabilities! pk-shaders? pk-motion?))
+  #:use-module ((burl tokens) #:select (art-color wash))
   #:use-module (burl tree)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -179,7 +180,7 @@
                           #:extra (if (pair? (disks model))
                                       '((input . #t) (input_role . "button"))
                                       '()))
-                (rounded-rect "perf-disk-bg" 0 0 160 26 13 (faded (theme-color 'accent) 0.18)
+                (rounded-rect "perf-disk-bg" 0 0 160 26 13 (wash (theme-color 'accent) 0.18)
                               #:parent "perf-disk")
                 (centered-text "perf-disk-name" 0 0 160 26
                                (if entry (field entry "name") "No disks")
@@ -305,15 +306,16 @@
      (layout-column "perf-panel" '((width . 840) (gap . 12))
        (cond
          ((failure model)
-          (layout-text "perf-error" (failure model) #:color (theme-color 'danger)))
+          (layout-text "perf-error" (failure model) #:color (art-color 'danger)))
          ((not (state model))
-          (layout-text "perf-waiting" "Measuring…" #:color (theme-color 'text-muted)))
+          (layout-text "perf-waiting" "Measuring…" #:color (art-color 'text)))
          (else '()))
        (if (null? shown)
            (layout-column "perf-empty" '((align . "center") (gap . 8) (padding . 32))
-             (layout-text "perf-empty-title" "No widgets enabled" #:size (font 'large))
+             (layout-text "perf-empty-title" "No widgets enabled" #:size (font 'large)
+                          #:color (art-color 'text))
              (layout-text "perf-empty-hint" "Enable widgets in the dashboard settings"
-                          #:color (theme-color 'text-muted)))
+                          #:color (art-color 'text)))
            (apply layout-row "perf-cards" '((wrap . #t) (gap . 12) (justify . "center")) shown))))))
 
 ;;; Panel hooks for (hearth panel-host); panel-visible! is the dashboard's.

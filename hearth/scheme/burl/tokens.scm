@@ -1,7 +1,7 @@
 (define-module (burl tokens)
   #:use-module (burl schemes)
   #:use-module (hearth theme)
-  #:export (burl-root install-tokens! refresh-tokens!))
+  #:export (burl-root install-tokens! refresh-tokens! art-color wash))
 
 ;; The config root is the directory above scheme/burl/, which holds this module.
 (define (burl-root)
@@ -10,6 +10,21 @@
 
 (define installed-root #f)
 (define installed-colours #f)
+(define woodland '())
+
+;; Theme token NAME for ink over the painted wood, pages and night sky, which stay dark
+;; under a light scheme: there it is the woodland colour.
+(define (art-color name)
+  (or (and (light-scheme?) (assq-ref woodland name))
+      (theme-color name)))
+
+(define (light-scheme?) (> (vector-ref (theme-color 'surface) 1) 0.2))
+
+;; COLOR as a tint of strength ALPHA under text.  The renderer blends linearly, where
+;; light over dark looks far stronger than ALPHA says.
+(define (wash color alpha)
+  (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2)
+          (if (light-scheme?) alpha (expt alpha 1.6))))
 
 ;; The current scheme's overrides: none without a state file, #f when it cannot
 ;; be read.
@@ -21,7 +36,10 @@
         '())))
 
 (define (load-tokens! dir colours)
-  (theme-load-json! (string-append dir "/tokens.json") #:colors colours)
+  (let ((file (string-append dir "/tokens.json")))
+    (theme-load-json! file)
+    (set! woodland (map (lambda (name) (cons name (theme-color name))) core-color-tokens))
+    (theme-load-json! file #:colors colours))
   (set! installed-root dir)
   (set! installed-colours colours))
 

@@ -23,9 +23,6 @@
 (define usable-layouts 4)
 (define max-rules 2097152)
 
-;; oliveLight: the accent Burl gives the active choice.
-(define active-ink (vector (/ #x68 255.0) (/ #x8a 255.0) (/ #x41 255.0) 1.0))
-
 ;;; XKB names
 
 ;; The text of element TAG between START and END of XML, or #f.
@@ -226,8 +223,9 @@
        (and label
             (pk-arriving
              (layout-row "kblayout-active" '((gap . 8) (align . "center") (padding . #(0 12 0 12)))
-               (pk-icon "kblayout-active-icon" "keyboard" #:size 20 #:color active-ink)
-               (layout-text "kblayout-active-label" label #:color active-ink
+               (pk-icon "kblayout-active-icon" "keyboard" #:size 20
+                        #:color (theme-color 'primary))
+               (layout-text "kblayout-active-label" label #:color (theme-color 'primary)
                             #:style '((grow . 1) (shrink . 1))))
              popping? #:from 0.92))
        (and (not (string-null? (status model)))

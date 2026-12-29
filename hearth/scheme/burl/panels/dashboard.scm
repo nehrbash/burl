@@ -733,7 +733,7 @@
 
 ;;; Drawing the tree
 
-(define (color name) (theme-color name))
+(define (color name) (art-color name))
 (define (font name) (theme-font-size name))
 (define (parchment alpha) (rgba '(243 231 201) alpha))
 
@@ -1194,7 +1194,7 @@
       (rect-node "user-face" 0 2 128 128 (faded (color 'primary) 0)
                  #:extra `((input . #t) (input_role . "button") (radius . 64) (order . 1)
                            (states . ((hover . ((color . ,(faded (color 'primary) 0.18))))))))
-      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.2)
+      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.08)
                  #:extra '((radius . 15)))
       (glyph-node "user-wm-icon" 146 11 24 24 "select_window" 18 (color 'accent))
       (text-node "user-wm" 176 14 156 20 (string-append (env model 'desktop) "...")
@@ -1235,7 +1235,8 @@
         (layout-text "dash-clock" clock #:size (font 'extra-large) #:color (color 'primary))
         (layout-row "dash-weather-row" '((gap . 8) (align . "center"))
           (weather-symbol model)
-          (layout-text "dash-weather" (weather-summary model) #:size (font 'larger)))))))
+          (layout-text "dash-weather" (weather-summary model) #:size (font 'larger)
+                       #:color (color 'text)))))))
 
 (define (media-strip model)
   (let* ((player (current-player model))
@@ -1254,7 +1255,7 @@
                      (if (and (vector? artists) (> (vector-length artists) 0))
                          (string-join (vector->list artists) ", ")
                          "Open Media to choose a player")
-                     #:size (font 'small)))
+                     #:size (font 'small) #:color (color 'text)))
       (small-button "dash-previous" "Previous" (can 'previous))
       (small-button "dash-play" (if playing? "Pause" "Play") (can (if playing? 'pause 'play)))
       (small-button "dash-next" "Next" (can 'next)))))

@@ -1,4 +1,5 @@
-(use-modules (burl schemes) (ice-9 textual-ports) (srfi srfi-1))
+(use-modules (burl schemes) (ice-9 format) (ice-9 ftw) (ice-9 match) (ice-9 textual-ports)
+             (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 
 (define catalog
@@ -28,4 +29,38 @@
   (check (equal? (scheme-theme-overrides scheme) '((primary . #(1.0 0.0 0.0 1))))
          "only the colours the scheme has become theme tokens"))
 (system* "rm" "-rf" directory)
+
+;; Every bundled palette stays readable in the pairings the panels draw.
+(define schemes (string-append (dirname (dirname (dirname (canonicalize-path (car (command-line))))))
+                               "/cli/data/schemes"))
+(define (palette file)
+  (call-with-input-file file
+    (lambda (port)
+      (let loop ((entries '()))
+        (let ((line (get-line port)))
+          (if (eof-object? line)
+              entries
+              (loop (match (string-tokenize line)
+                      ((name colour) (acons name colour entries))
+                      (_ entries)))))))))
+(define pairings
+  '(("onSurface" "surfaceContainer" 4.5) ("onSurface" "surfaceContainerHigh" 4.5)
+    ("onSurface" "primaryContainer" 4.5) ("onSurfaceVariant" "surfaceContainerHigh" 4.5)
+    ("onSurfaceVariant" "primaryContainer" 3) ("onPrimary" "primary" 4.5)
+    ("onError" "error" 4.5) ("primary" "surfaceContainerHigh" 3)
+    ("tertiary" "surfaceContainerHigh" 3) ("error" "surfaceContainerHigh" 3)))
+(define checked 0)
+(ftw schemes
+     (lambda (file info flag)
+       (when (and (eq? flag 'regular) (string-suffix? ".txt" file))
+         (let ((colours (legible-colours (palette file))))
+           (set! checked (+ checked 1))
+           (for-each (match-lambda
+                       ((ink back ratio)
+                        (let ((got (colour-contrast (assoc-ref colours ink) (assoc-ref colours back))))
+                          (check (>= got ratio)
+                                 (format #f "~a: ~a on ~a is ~,1f:1" file ink back got)))))
+                     pairings)))
+       #t))
+(check (> checked 20) "bundled schemes found")
 (display "Scheme tests passed\n")

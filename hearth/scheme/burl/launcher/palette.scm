@@ -5,7 +5,7 @@
   #:use-module (hearth theme)
   #:use-module (ice-9 format)
   #:use-module (srfi srfi-1)
-  #:export (hex-linear mix-hex ui scheme-hex scheme-ink palette-stamp veil))
+  #:export (hex-linear mix-hex ui scheme-hex scheme-ink ink-over palette-stamp veil))
 
 (define (channels hex)
   (map (lambda (at) (string->number (substring hex at (+ at 2)) 16)) '(0 2 4)))
@@ -51,3 +51,10 @@
 
 (define* (scheme-ink name fallback #:optional (alpha 1.0))
   (hex-linear (scheme-hex name fallback) alpha))
+
+;; The scheme's text or deepest surface, whichever reads better over FILL.
+(define (ink-over fill)
+  (let ((text (scheme-hex "onSurface" "efe3ca"))
+        (surface (scheme-hex "surfaceContainerLowest" "0c0e13")))
+    (hex-linear (if (> (colour-contrast text fill) (colour-contrast surface fill))
+                    text surface))))

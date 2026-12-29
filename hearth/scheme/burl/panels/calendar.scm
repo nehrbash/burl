@@ -3,6 +3,7 @@
   #:use-module (burl agenda-worker)
   #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module ((burl tokens) #:select (wash))
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -199,7 +200,7 @@
          (place (and next (car (string-split (or (field-of next "location") "") #\,))))
          (color (if next (calendar-color (field-of next "calendar")) (theme-color 'text))))
     (layout-column "agenda" '((gap . 8))
-      (card "agenda-next" (with-alpha color 0.12) '((padding . 12))
+      (card "agenda-next" (wash color 0.12) '((padding . 12))
         (layout-row "agenda-next-row" '((gap . 8) (align . "center"))
           (and next (dot "agenda-next-dot" 10 color))
           (stack "agenda-next-text" 0
@@ -255,7 +256,7 @@
 ;; The next seven days, day by day.
 (define (week-agenda-nodes act events now-ms twelve-hour?)
   (define (event-card key event)
-    (card key (with-alpha (calendar-color (field-of event "calendar")) 0.1) '((padding . 12))
+    (card key (wash (calendar-color (field-of event "calendar")) 0.1) '((padding . 12))
       (layout-row (string-append key "-row") '((gap . 16) (align . "center"))
         (layout-text (string-append key "-time")
                      (if (field-of event "allDay")
