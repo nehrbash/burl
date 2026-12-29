@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 WIDTH, HEIGHT = 60, 1440
+STRIP_SCALE = 2
 CONTENT_X = 2
 TRUNK_WIDTH = (WIDTH + 4) * 5.6
 TRUNK_X = CONTENT_X + WIDTH / 2 - TRUNK_WIDTH * 0.265
@@ -40,18 +41,20 @@ def trunk_art(scale):
 
 
 def shade_at(x):
-    """BarWrapper's darkening gradient at logical screen positions x."""
+    """Darkening at logical screen positions x: the bark stays lit at the bar's edges
+    and sinks behind its cards."""
     at = (x - (CONTENT_X - 4)) / (WIDTH + 8)
-    return np.interp(at, [0, 0.28, 0.5, 0.72, 1], [0, 0.3, 0.44, 0.3, 0])[None, :, None]
+    return np.interp(at, [0, 0.2, 0.5, 0.8, 1], [0, 0.62, 0.8, 0.62, 0])[None, :, None]
 
 
 def save(pixels, path):
     Image.fromarray((pixels * 255).round().astype(np.uint8)).save(path, optimize=True)
 
 
-rgb, alpha = (a[:, round(-TRUNK_X):round(-TRUNK_X) + WIDTH] for a in trunk_art(1))
+left, width = round(-TRUNK_X * STRIP_SCALE), WIDTH * STRIP_SCALE
+rgb, alpha = (a[:, left:left + width] for a in trunk_art(STRIP_SCALE))
 out = rgb * alpha + FRAME * (1 - alpha)
-shade = shade_at(np.arange(WIDTH) + 0.5)
+shade = shade_at((np.arange(width) + 0.5) / STRIP_SCALE)
 save(out * (1 - shade) + SHADE * shade, sys.argv[2])
 
 rgb, alpha = trunk_art(ROOTS_SCALE)

@@ -53,6 +53,7 @@
   (define-syntax name (identifier-syntax expression)))
 
 (define-ink card-backing (wood 47 33 23))
+(define-ink idle-tint (wood 200 196 190))
 (define-ink parchment (wood 243 231 201))
 (define-ink parchment-edge (wood 217 195 145))
 (define-ink clock-ink (wood 248 232 200))
@@ -67,9 +68,10 @@
 (define-ink monitor-accents
   (list (theme-color 'primary) (theme-color 'accent) (theme-color 'text-muted)))
 
+;; The grid of cards.png, which assets/woodland/cards.py writes.
 (define deck-columns 5)
-(define deck-rows 2)
-(define deck-size '(1619 . 971))
+(define deck-cards 10)
+(define deck-cell '(88 . 132))
 
 (define (rect-node key x y w h color . extra)
   `((key . ,key) (kind . "rect") (bounds . ,(box x y w h)) (color . ,color) ,@extra))
@@ -377,45 +379,45 @@
          (key (lambda (part) (format #f "ws:~a:~a" id part))))
     (append
      (if (>= id 0)
-         (let* ((sc (* s (if active? 1 0.94)))
-                (bx (+ x (/ (- card-w (* 40 sc)) 2) (* -2 s))) (by (+ y (/ (- card-h (* 60 sc)) 2)))
-                (cw (quotient (car deck-size) deck-columns)) (ch (quotient (cdr deck-size) deck-rows))
-                (index (modulo (- id 1) 10))
+         (let* ((w (* s (if active? 44 34))) (h (* w 3/2))
+                (bx (+ x (/ (- card-w w) 2) (* -2 s))) (by (+ y (/ (- card-h h) 2)))
+                (cw (car deck-cell)) (ch (cdr deck-cell))
+                (index (modulo (- id 1) deck-cards))
                 (label (number->string id))
-                (tag-w (* sc (max 11 (+ 4 (* 7 (string-length label)))))) (tag-h (* 12 sc))
-                (tag-x (- (+ bx (* 36 sc)) tag-w)) (tag-y (- (+ by (* 56 sc)) tag-h)))
+                (tag-w (* s (max 11 (+ 4 (* 7 (string-length label)))))) (tag-h (* 12 s))
+                (tag-x (- (+ bx w (* -2 s)) tag-w)) (tag-y (+ by (* 2 s))))
            (append
-            (list (asset-node (key "cradle") (if active? "BranchCradle-selected.png" "BranchCradle-idle.png")
-                              (- x (* 8 s)) (- y (* 3 s)) (* 56 s) (* 72 s))
-                  (rect-node (key "backing") bx by (* 40 sc) (* 60 sc) card-backing
-                             `(radius . ,(f (* 4 sc))))
-                  (asset-node (key "deck") "deck.png" bx by (* 40 sc) (* 60 sc)
+            (list (rect-node (key "backing") (- bx s) (- by s) (+ w (* 2 s)) (+ h (* 2 s)) card-backing
+                             `(radius . ,(f (* 4 s))))
+                  (asset-node (key "deck") "cards.png" bx by w h
                               #:source (vector (* (remainder index deck-columns) cw)
-                                               (* (quotient index deck-columns) ch) cw ch)))
+                                               (* (quotient index deck-columns) ch) cw ch)
+                              #:extra (if active? '() `((color . ,idle-tint)))))
             (if other
-                (list (rect-node (key "other-shade") (+ bx (* 36 sc)) (+ by (* 18 sc)) (* 3 sc) (* 24 sc)
+                (list (rect-node (key "other-shade") (+ bx w (* -4 s)) (+ by (/ h 2) (* -12 s)) (* 3 s) (* 24 s)
                                  (wood 47 33 23 0.55))
-                      (rect-node (key "other") (+ bx (* 37 sc)) (+ by (* 19 sc)) (max 1 sc) (* 22 sc)
+                      (rect-node (key "other") (+ bx w (* -3 s)) (+ by (/ h 2) (* -11 s)) (max 1 s) (* 22 s)
                                  (list-ref monitor-accents (modulo other (length monitor-accents)))))
                 '())
-            (list (asset-node (key "mount") (if active? "BranchMount-selected.png" "BranchMount-idle.png")
-                              (- bx (* 5 sc)) (- by (* 5 sc)) (* 50 sc) (* 70 sc))
+            (list (if active?
+                      (asset-node (key "frame") "card-frame.png"
+                                  (- bx (* 6 s)) (- by (* 6 s)) (* 56 s) (* 78 s))
+                      (asset-node (key "frame") "card-edge.png" bx by w h))
                   (rect-node (key "tag") tag-x tag-y tag-w tag-h
                              (if active? (wood 33 23 40 0.87) (wood 21 18 28 0.87))
-                             `(radius . ,(f (* 3 sc)))))
-            (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 sc)
+                             `(radius . ,(f (* 3 s)))))
+            (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 s)
                           (if active? (wood 255 240 190) (wood 232 200 125))
                           #:family "DejaVu Sans" #:weight 700)
             (if (and active? (eq? #t (field me "focused")))
                 (list (asset-node (key "eye") "focused-eye.png"
-                                  (+ x (* 5 s)) (- y (* 7 s)) (* 30 s) (* 19 s)))
+                                  (+ x (* 3 s)) (- y (* 13 s)) (* 30 s) (* 19 s)))
                 '())))
          (let* ((bare (if (string-prefix? "special:" name) (substring name 8) name))
                 (icon (special-workspace-icon bare))
                 (cx (+ x (/ card-w 2))) (cy (+ y (/ card-h 2))))
            (append
-            (list (asset-node (key "socket") "socket.png" (+ x (* 5.6 s)) (+ y (* 5.6 s)) (* 28.8 s) (* 28.8 s))
-                  (asset-node (key "seal") (if active? "special-seal-active.png" "special-seal-idle.png")
+            (list (asset-node (key "seal") (if active? "special-seal-active.png" "special-seal-idle.png")
                               x y card-w card-h))
             (if icon
                 (icon-nodes (key "letter") icon cx cy (* 20 s) parchment #:filled? #t)
@@ -426,8 +428,7 @@
          (let* ((sx (+ x (* 9 s))) (sy (+ y card-h (* -0.45 socket-size s)))
                 (icon (assoc-ref icons (or (assoc-ref classes name) ""))))
            (append
-            (list (asset-node (key "occupied") "bar-atlas.png" (- sx (* 6 s)) (- sy (* 6 s)) (* 34 s) (* 34 s)
-                              #:source (vector 280 0 68 68)))
+            (list (asset-node (key "occupied") "socket.png" sx sy (* 22 s) (* 22.7 s)))
             (if (pair? icon)
                 (list `((key . ,(key "app")) (kind . "image")
                         (bounds . ,(box (+ sx (* 3.5 s)) (+ sy (* 3.5 s)) (* 15 s) (* 15 s)))
@@ -477,7 +478,7 @@
     (call-with-values (lambda () (slot-offsets hypr ids))
       (lambda (offsets content)
         ;; The first card's eye and the last seal's mount overhang the column.
-        (let* ((head 10) (tail 8)
+        (let* ((head 14) (tail 8)
                (scale (max 0.65 (min 1 (/ (- room head tail) (max 1 content)))))
                (parent (lambda (node) (if (assq 'parent node) node (acons 'parent "workspace-cards" node)))))
           (append
@@ -564,7 +565,7 @@
       (map (lambda (key) (string-append key ":slot")) keys)
       (map (lambda (y) (box (- cx 22) (- y 22) 44 44)) tops)
       (map (lambda (key entry y)
-             (list (sprite-node (string-append key ":socket") 180 0 44 44 (- cx 22) (- y 22))
+             (list (asset-node (string-append key ":socket") "socket.png" (- cx 16) (- y 16) 32 33)
                    `((key . ,(string-append key ":icon")) (kind . "image")
                      (bounds . ,(box (- cx 10) (- y 10) 20 20))
                      (image . ,(image-value (cdr entry))))
@@ -637,7 +638,7 @@
       ;; A bar that can hide must see the pointer over its gaps too.
       (list (rect-node "bar-bg" 0 0 width height backdrop
                        (cons 'input (if (bar-hidden? settings services now-ms #f) #t "wheel")))
-            (asset-node "bar-trunk" "trunk-60x1440.png" 0 0 width height)
+            (asset-node "bar-trunk" "trunk-strip.png" 0 0 width height)
             (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
                         #:source (vector 0 140 313 480)
                         #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))

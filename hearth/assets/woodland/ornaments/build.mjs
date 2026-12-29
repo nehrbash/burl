@@ -13,7 +13,6 @@ const Branch = new Function(
 const bark = { edge: "#2f2117", shaded: "#4a3425", lit: "#6b5040" };
 const parchment = "#d9c391";
 const brass = "#c7ae7b";
-const mountInk = "#d3bc89";
 
 // As much of a 2D canvas as the ornaments use, collecting SVG.
 class Canvas {
@@ -112,37 +111,47 @@ function diamond(c, x, y, dx, dy) {
   c.closePath();
 }
 
-function mount(c, x0, y0, width, height, selected, corners = true) {
-  c.save();
-  c.translate(x0, y0);
-  c.strokeStyle = mountInk;
-  c.globalAlpha = selected ? 0.9 : 0.48;
-  c.lineWidth = 1;
-  const cx = width / 2;
+function outline(c, x, y, w, h, r) {
   c.beginPath();
-  for (const side of [-1, 1]) {
-    const y = side < 0 ? 3 : height - 3;
-    c.moveTo(cx - 10, y - side * 2);
-    c.quadraticCurveTo(cx - 5, y + side * 4, cx, y);
-    c.quadraticCurveTo(cx + 5, y + side * 4, cx + 10, y - side * 2);
-    c.moveTo(cx, y - 3); c.lineTo(cx + 3, y); c.lineTo(cx, y + 3); c.lineTo(cx - 3, y);
-    c.closePath();
-  }
-  const length = Math.min(9, height * 0.18);
-  for (const x of corners ? [2, width - 2] : []) {
-    const direction = x < cx ? 1 : -1;
-    for (const y of [7, height - 7]) {
-      const down = y < height / 2 ? 1 : -1;
-      c.moveTo(x + direction * 5, y); c.lineTo(x, y); c.lineTo(x, y + down * length);
-    }
+  c.moveTo(x + r, y);
+  c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+  c.closePath();
+}
+
+function cardEdge() {
+  const c = new Canvas(34, 51);
+  outline(c, 0.5, 0.5, 33, 50, 3);
+  Object.assign(c, { strokeStyle: brass, globalAlpha: 0.45, lineWidth: 1 });
+  c.stroke();
+  return c;
+}
+
+// A 44x66 card's gold frame, with scrollwork in the 6px around it.
+function cardFrame() {
+  const c = new Canvas(56, 78), gold = "#ecd596";
+  outline(c, 6, 6, 44, 66, 4);
+  Object.assign(c, { strokeStyle: "#1a120c", lineWidth: 4 });
+  c.stroke();
+  Object.assign(c, { strokeStyle: gold, lineWidth: 1.6 });
+  c.stroke();
+  Object.assign(c, { lineCap: "round", lineWidth: 0.8, globalAlpha: 0.6 });
+  c.beginPath();
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const at = (x, y) => [28 + sx * x, 39 + sy * y];
+    c.moveTo(...at(4, 36));
+    c.bezierCurveTo(...at(10, 38.5), ...at(15, 34.5), ...at(20, 36));
+    c.bezierCurveTo(...at(25, 37.5), ...at(27, 34), ...at(25, 29));
+    c.bezierCurveTo(...at(24, 25), ...at(26.5, 20), ...at(25, 14));
   }
   c.stroke();
   c.globalAlpha = 1;
-  if (selected) {
-    c.fillStyle = mountInk;
-    for (const x of [2, width - 2]) { diamond(c, x, height / 2, 2, 4); c.fill(); }
+  c.fillStyle = gold;
+  for (const [x, y, dx, dy] of [[28, 3, 2.5, 3], [28, 75, 2.5, 3], [3, 39, 2, 4], [53, 39, 2, 4]]) {
+    diamond(c, x, y, dx, dy); c.fill();
   }
-  c.restore();
   return c;
 }
 
@@ -195,13 +204,14 @@ function eye() {
   return c;
 }
 
-// A socket under an arc open at the foot, with seven marks.
+// A socket under an arc open at the foot; the active one carries seven marks.
 function seal(active) {
-  const c = new Canvas(40, 40), ink = active ? "#bea9de" : parchment, alpha = active ? 1 : 0.5;
-  mount(socket(c, 5.6, 5.6, 28.8), 2.6, 2.6, 34.8, 34.8, false, false);
+  const c = new Canvas(40, 40), ink = active ? "#bea9de" : parchment, alpha = active ? 1 : 0.35;
+  socket(c, 5.6, 5.6, 28.8);
   const from = 0.75 * Math.PI, span = 1.5 * Math.PI;
   c.lineCap = "round";
   ring(c, 20, 20, 18.5, ink, alpha, active ? 1.8 : 1.2, from, from + span);
+  if (!active) return c;
   c.beginPath();
   for (let i = 0; i < 7; ++i) {
     const a = from + span * i / 6;
@@ -211,16 +221,16 @@ function seal(active) {
   Object.assign(c, { strokeStyle: ink, globalAlpha: alpha, lineWidth: 1 });
   c.stroke();
   c.globalAlpha = 1;
-  if (active) ring(c, 20, 20, 11.4, ink, 0.6, 1.2, 0.1 * Math.PI, 0.38 * Math.PI);
+  ring(c, 20, 20, 11.4, ink, 0.6, 1.2, 0.1 * Math.PI, 0.38 * Math.PI);
   return c;
 }
 
 for (const [name, selected] of [["idle", false], ["selected", true]]) {
-  cradle(56, 72, selected).write(`BranchCradle-${name}.png`, 2);
   cradle(135, 140, selected).write(`tree/cradle-${name}.png`, 2);
-  mount(new Canvas(50, 70), 0, 0, 50, 70, selected).write(`BranchMount-${name}.png`, 2);
 }
+cardEdge().write("card-edge.png", 2);
+cardFrame().write("card-frame.png", 2);
 eye().write("focused-eye.png", 2);
-mount(socket(new Canvas(22, 22), 0, 0, 22), -3, -3, 28, 28, false).write("socket.png", 2);
+socket(new Canvas(32, 33), 0, 0, 32).write("socket.png", 2);
 seal(false).write("special-seal-idle.png", 2);
 seal(true).write("special-seal-active.png", 2);

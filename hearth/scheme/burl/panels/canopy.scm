@@ -342,7 +342,7 @@
            (bounds . ,(vector 0 0 width height))
            (color . ,(with-alpha (theme-color 'background) 0.8)))
          (apply layout-column "canopy" `((width . ,width) (height . ,height))
-                (layout-image "canopy-trunk" '((asset . "woodland/trunk-60x1440.png")) #:order 0
+                (layout-image "canopy-trunk" '((asset . "woodland/trunk-strip.png")) #:order 0
                               #:style `((position . "absolute") (left . 0) (top . 0)
                                         (width . ,bar-width) (height . ,height)))
                 (append
