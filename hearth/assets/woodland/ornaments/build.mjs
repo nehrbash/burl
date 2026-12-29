@@ -166,7 +166,7 @@ function hollow(name, w, h, r, { inlay = brass, alpha = 0.3, width = 0.8, extra 
 // that is the same on every line, so it stretches to any height.
 function ebonyPanel() {
   let grain = "";
-  for (let i = 0; i < 48; ++i) {
+  for (let i = 0; i < 44; ++i) {
     const light = (i * 7919 % 13) / 13;
     grain += `<rect x="${8 + i}" y="4" width="1" height="92" fill="${light > 0.5 ? "#6b5040" : "#000"}"
  fill-opacity="${(0.05 + 0.13 * Math.abs(light - 0.5)).toFixed(3)}"/>`;
@@ -182,11 +182,11 @@ function ebonyPanel() {
   <stop offset="1" stop-color="#c08f5e" stop-opacity="0.75"/></linearGradient>
  <filter id="worn" x="-20%" y="-20%" width="140%" height="140%">
   <feGaussianBlur stdDeviation="0.55"/></filter>
- <clipPath id="panel"><rect ${box(7, 4, 50, 92, 9)}/></clipPath>
- <rect ${box(6.5, 3.6, 51, 93.2, 9.5)} fill="none" stroke="url(#lip)" stroke-width="1.5" filter="url(#worn)"/>
- <g clip-path="url(#panel)"><rect x="7" y="4" width="50" height="92" fill="#15100d"/>${grain}</g>
- ${castShade(7, 4, 50, 92, 9, 2)}
- <g fill="none" stroke="${brass}" stroke-width="0.9">${end}
+ <clipPath id="panel"><rect ${box(7, 4, 46, 92, 9)}/></clipPath>
+ <rect ${box(6.5, 3.6, 47, 93.2, 9.5)} fill="none" stroke="url(#lip)" stroke-width="1.5" filter="url(#worn)"/>
+ <g clip-path="url(#panel)"><rect x="7" y="4" width="46" height="92" fill="#15100d"/>${grain}</g>
+ ${castShade(7, 4, 46, 92, 9, 2)}
+ <g fill="none" stroke="${brass}" stroke-width="0.9" transform="matrix(0.9 0 0 1 1.2 0)">${end}
   <g transform="matrix(1 0 0 -1 0 100)">${end}</g></g>`);
 }
 

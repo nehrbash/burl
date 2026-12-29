@@ -6,6 +6,6 @@
   "wallpaper_fallback": "~/.local/state/burl/wallpaper/path.txt",
   "guix_defaults": "~/.config/burl/defaults.json",
   "wallpaper_overlays": [
-    {"image": "assets/woodland/roots.png", "edge": "left", "offset": -63, "width": 359}
+    {"image": "assets/woodland/roots.png", "edge": "left", "offset": -65, "width": 359}
   ]
 }

@@ -117,7 +117,7 @@
 
 ;; The inlay from TOP to BOTTOM behind the controls; build.mjs draws its ends and middle.
 (define (panel-nodes cx top bottom)
-  (let* ((x (- cx 32)) (end (min 40 (/ (- bottom top) 2)))
+  (let* ((x (- cx 30)) (end (min 40 (/ (- bottom top) 2)))
          (slice (lambda (key y height from length)
                   (asset-node key "ebony-panel.png" x y 60 height #:source (vector 0 from 120 length)))))
     ;; The middle runs under the ends, whose edges are blended on a scaled output.
@@ -723,7 +723,7 @@
                     motion)
   (let* ((state (lambda (name) (bar-envelope-state (assoc-ref services name) now-ms)))
          (hypr (state "hyprland"))
-         (cx (+ (/ width 2) (if (equal? edge "right") -2 2)))
+         (cx (/ width 2))
          (status (status-icons services now-ms indicators settings))
          (status-y (- height status-bottom (* status-step (max 0 (- (length status) 1)))))
          (clock-top (- status-y 53.5 clock-height))
