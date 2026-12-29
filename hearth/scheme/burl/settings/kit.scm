@@ -9,7 +9,7 @@
   #:export (make-context context? context-store context-home context-env
             context-run context-poll context-setting context-set!
             kit-width kit-left
-            kit-palette! kit-light? kit-color kit-mix
+            kit-palette! kit-light? kit-dark kit-color kit-mix
             kit-field-of kit-suffix
             kit-text kit-icon kit-image kit-shape rounded-commands circle-commands
             kit-column kit-line kit-row kit-section kit-note kit-placeholder
@@ -95,6 +95,10 @@
 
 (define (kit-light?) light?)
 
+;; Set while drawing over dark art, which a light scheme's colours vanish into.
+(define kit-dark (make-parameter #f))
+(define (light-surface?) (and light? (not (kit-dark))))
+
 (define (hex->srgb text)
   (and (string? text) (= (string-length text) 6) (string-every char-set:hex-digit text)
        (map (lambda (index)
@@ -103,7 +107,7 @@
 
 (define (srgb name)
   (or (hex->srgb (assoc-ref fixed-palette name))
-      (hex->srgb (assoc-ref palette name))
+      (hex->srgb (assoc-ref (if (and light? (kit-dark)) '() palette) name))
       (hex->srgb (assoc-ref default-palette name))
       (error "Unknown settings colour" name)))
 
@@ -232,9 +236,9 @@
 (define absolute
   '((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))
 
-(define (row-surface) (if light? "parchmentMid" "barkEdge"))
+(define (row-surface) (if (light-surface?) "parchmentMid" "barkEdge"))
 
-(define (row-fill) (kit-mix (row-surface) "scrim" (if light? 0.035 0.16)))
+(define (row-fill) (kit-mix (row-surface) "scrim" (if (light-surface?) 0.035 0.16)))
 
 ;; A framed line of the page.  With INPUT? the frame is the control: it takes
 ;; the pointer and keyboard under KEY, and the content paints above it.

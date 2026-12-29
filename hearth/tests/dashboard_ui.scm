@@ -1,3 +1,6 @@
+;; The settings page is real: keep it off the owner's shell.json and binaries.
+(setenv "XDG_CONFIG_HOME" "/nonexistent")
+(setenv "HEARTH_BIN" "/nonexistent")
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels dashboard) ((burl tree) #:select (sheet-source))
              (dashboard-fixtures) (hearth ui) (json)
@@ -103,6 +106,7 @@
 (set! now (settle! model now))
 (key model "End")
 (key model "Left")
+(key model "Left")
 (key model "Return")
 (check (equal? (dashboard-open-section model) "weather") "Return did not open the focus")
 (dashboard-activate! model "book-close")
@@ -197,6 +201,21 @@
 (check (equal? (hit book 960 400) "book-stage") "a click mid-flight fell through")
 (settle! book 2020)
 (check (equal? (hit book 300 500) "book-stage") "a click on the cover fell through")
+
+;; Settings is a book: its workers wait for the first open and typing reaches it.
+(define settings (grown-fixture))
+(define (spawned) (filter (lambda (entry) (eq? (car entry) 'spawn)) (fixture-log)))
+(check (null? (spawned)) "settings workers started with the tree")
+(dashboard-activate! settings "orb-settings")
+(settle! settings 3000)
+(check (pair? (spawned)) "settings workers not started by its book")
+(check (and (node settings "pg.settings/settings-panel")
+            (not (node settings "pg.settings/settings-cover")))
+       "settings not embedded in the book")
+(dashboard-activate! settings "pg.settings/settings-search")
+(input settings "text" '((key . "tree-focus") (text . "audio")))
+(check (contains? settings "audio│") "typed text did not reach settings")
+(check (valid-scene? settings) "settings scene invalid")
 
 ;; Changing section: the old page flies home without its sheet beside the new book.
 (define switching (grown-fixture))

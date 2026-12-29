@@ -16,6 +16,7 @@
   #:use-module (burl launcher actions-sheet)
   #:use-module (burl launcher scene)
   #:use-module (burl launcher palette)
+  #:use-module (burl launcher planets)
   #:use-module (burl launcher world)
   #:use-module (burl motion)
   #:autoload (burl launcher query) (parse-query query-mode query-text query-segments
@@ -127,8 +128,14 @@
 (define (parsed m) (call m 'query (launcher-query m)))
 (define (query-kind m) (assq-ref (parsed m) 'mode))
 
+;; Seconds in which the slowest planet goes once round.
+(define orbit-seconds 5400)
+
 (define* (make-launcher-ui name #:key deps (clock panel-monotonic-ms) path output
-                           (phase (moon-phase (current-time))))
+                           (phase (moon-phase (current-time)))
+                           (orbit (exact->inexact
+                                   (/ (modulo (current-time) orbit-seconds) orbit-seconds)))
+                           (dice (random:uniform (random-state-from-platform))))
   (let ((m (make-hash-table)))
     (for-each (match-lambda ((key . value) (put! m key value)))
               `((deps . ,(or deps (default-dependencies)))
@@ -147,6 +154,7 @@
                 (playlist-request . #f) (playlist-state . #f)
                 (menu . #f) (row . 0) (page . 0) (confirmation . #f)
                 (restore . #f) (provider . #f) (pointer . #f) (dragging? . #f)
+                (flight . ,(at-rest -1)) (orbit . ,orbit) (dice . ,dice)
                 (send . #f)))
     (let ((scope (assoc-ref '(("windows" . "clients ") ("clipboard" . "clip ")
                               ("emoji" . "emoji "))
@@ -942,6 +950,22 @@
       (when rescore? (rescore! m))
       (or rebuild? rescore?))))
 
+;;; Flights between the planets
+
+;; AROUND? is whether the camera rests in the sky.  #t when the scene changed.
+(define (launcher-fly! m now around?)
+  (let* ((flight (get m 'flight))
+         (planet (segments->planet (graph-segments (parsed m))))
+         (next (cond ((or (not around?) (launcher-closing? m)) (flight-hold flight now))
+                     ((flight-landed? flight now) (flight-land flight))
+                     ((or (flight-moving? flight)
+                          (and (= planet (flight-to flight)) (= 1 (flight-held flight))))
+                      flight)
+                     ((and (ambience? 'grow) (not (motion-paused?))) (fly flight planet now))
+                     (else (at-rest planet)))))
+    (put! m 'flight next)
+    (not (eq? next flight))))
+
 ;;; Scene
 
 (define (glyph name)
@@ -970,7 +994,8 @@
                  #:closing? (launcher-closing? m)
                  #:still? (motion-paused?)
                  #:sway? (ambience? 'sway)
-                 #:grow? (ambience? 'grow))))
+                 #:grow? (ambience? 'grow)
+                 #:spin (* 7 (- (* 2 (get m 'dice)) 1)))))
 
 (define (preview-layer m)
   (let ((node (current-node m)))
@@ -1039,7 +1064,8 @@
     (list->vector
      (append
       (sky-nodes width height #:shaders? (get m 'shaders?) #:camera? (and model #t)
-                 #:closing? (launcher-closing? m) #:phase (get m 'phase)
+                 #:phase (get m 'phase) #:flight (get m 'flight)
+                 #:orbit (get m 'orbit) #:dice (get m 'dice)
                  #:still? (or (motion-paused?) (not (ambience? 'sway))))
       (if model (graph-nodes width height (wire m) (graph-wire m)) '())
       (if model (preview-layer m) '())
@@ -1130,6 +1156,7 @@
                 #t))
     (stale? . ,launcher-input-stale?)
     (tick . ,sky-tick!)
+    (fly . ,launcher-fly!)
     (closing? . ,launcher-closing?)
     (closed? . ,launcher-closed?)
     (viewport . ,sky-viewport!)

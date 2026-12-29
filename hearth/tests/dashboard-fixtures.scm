@@ -72,7 +72,7 @@
     (and=> (module-variable (resolve-module (list 'burl 'panels name)) hook) variable-ref)))
 
 (define (loader name)
-  (cond ((member name '("performance" "media")) (real-page (string->symbol name)))
+  (cond ((member name '("performance" "media" "settings")) (real-page (string->symbol name)))
         ((equal? name "tasks") #f)
         (else (fake-page name))))
 
@@ -101,6 +101,7 @@
                                          (iota 14)))
                               '())))
      (set-face . ,(lambda (source home) (record! (list 'set-face source home))))
+     (spawn-worker . ,(lambda (spec) (record! (list 'spawn (assq-ref spec 'name))) #f))
      (wall . ,(lambda () 1800000000))
      (still . ,(lambda () paused?))
      ;; Halfway through every range.

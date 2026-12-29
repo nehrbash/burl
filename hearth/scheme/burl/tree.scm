@@ -6,7 +6,7 @@
   #:use-module (srfi srfi-9)
   #:export (grow-ms flight-ms hold-ms
             sections section-id section-icon section-label section-hue enabled-sections
-            art-rect ease-out-cubic ease-in-out-cubic clamp
+            section-art art-rect ease-out-cubic ease-in-out-cubic clamp
             make-routes load-routes orb-route root-route route-point
             orb-reveal root-route-progress root-reveal
             orb-radius root-radius
@@ -253,8 +253,12 @@
                (list (- cx (/ (* w scale) 2)) (- cy (/ (* h scale) 2)) (* w scale) (* h scale))))
            rect)))
 
+;; The section whose book and page-turn sheet SECTION borrows.
+(define (section-art section)
+  (if (equal? section "settings") "dashboard" section))
+
 (define (sheet-layout section)
-  (if (equal? section "tasks") '(49 7 360 250) '(25 5 475 330)))
+  (if (equal? (section-art section) "tasks") '(49 7 360 250) '(25 5 475 330)))
 
 (define (sheet-frame section flight)
   (let ((frames (car (sheet-layout section))))

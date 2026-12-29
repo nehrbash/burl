@@ -1,8 +1,9 @@
-;; The launcher's fixed layers: sky, moon, graph, search pill and captions.
+;; The launcher's fixed layers: sky, graph, search pill and captions.
 (define-module (burl launcher scene)
   #:use-module (srfi srfi-1)
   #:use-module (burl launcher model)
   #:use-module (burl launcher palette)
+  #:use-module (burl launcher planets)
   #:use-module (burl launcher preview-card)
   #:use-module (burl launcher quick-grid)
   #:export (moon-phase sky-nodes graph-nodes search-geometry search-nodes caption-nodes
@@ -20,14 +21,10 @@
 (define asset-directory "woodland/launcher/")
 (define (asset name) (string-append asset-directory name))
 
-(define (progress closing?)
-  (if closing?
-      '((from . 1) (to . 0) (ms . 300) (easing . "in_cubic"))
-      '((from . 0) (to . 1) (ms . 480) (easing . "out_cubic"))))
-
 ;; SHADERS? is whether the renderer can run them; CAMERA? whether the graph is up.
-;; STILL? holds the sky's clock, so that nothing in it drifts.
-(define* (sky-nodes width height #:key shaders? camera? closing? phase still?)
+;; STILL? holds the sky's clock, so that nothing in it drifts.  ORBIT and DICE set
+;; where the planets are and what this opening looks like.
+(define* (sky-nodes width height #:key shaders? camera? phase still? flight orbit dice)
   (if (not shaders?)
       ;; The colour tints the gradient.
       (list (rect-node "sky" 0 0 width height #(1 1 1 1)
@@ -36,24 +33,21 @@
                                      (stops . ,(vector (vector 0 (hex-linear "070c1d"))
                                                        (vector 0.5 (hex-linear "172435"))
                                                        (vector 1 (hex-linear "261c30")))))))))
-      (let ((node (lambda (key name images params)
-                    `((key . ,key) (kind . "shader") (bounds . ,(vector 0 0 width height))
-                      (shader . ((name . ,name)
-                                 (images . ,images)
-                                 (params . ,params)
-                                 ,@(if camera? '((camera_of . "graph")) '())
-                                 (fps . ,(if still? 0 30))
-                                 (progress . ,(progress closing?))))))))
-        ;; The shaders read the second `params' vector's and the first one's x.
-        (list
-         (node "sky" "launcher-sky.wgsl"
-               (vector (asset "sky-clouds.png") (asset "veil-clouds.png")
-                       (asset "fragments.png") (asset "islands.png"))
-               (if still? (vector 1) #()))
-         (let ((size (max 180 (* height 0.36))))
-           (node "moon" "launcher-moon.wgsl" (vector (asset "moon.png"))
-                 (vector phase size (* width 0.72) (+ (* height 0.13) (/ size 2))
-                         (if still? 1 0))))))))
+      `(((key . "sky") (kind . "shader") (bounds . ,(vector 0 0 width height))
+         (shader . ((name . "launcher-sky.wgsl")
+                    (images . ,(vector (asset "sky-clouds.png") (asset "veil-clouds.png")
+                                       (asset "fragments.png") (asset "islands.png")))
+                    (params . ,(vector (if still? 1 0) phase
+                                       (flight-from flight) (flight-to flight)
+                                       orbit dice (flight-held flight)))
+                    ,@(if camera? '((camera_of . "graph")) '())
+                    (fps . ,(if still? 0 30))
+                    ;; The world replaces it while the camera pans.
+                    (progress . ,(if (flight-moving? flight)
+                                     `((from . 1) (to . 2) (ms . ,flight-ms)
+                                       (easing . "in_out_cubic"))
+                                     '((from . 1) (to . 1) (ms . 1)
+                                       (easing . "linear"))))))))))
 
 (define (graph-nodes width height wire state)
   (list `((key . "gm") (kind . "graph_model") (model . ,wire))

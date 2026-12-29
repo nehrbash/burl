@@ -319,7 +319,7 @@
 
 (define (sky-layer key)
   (let ((starts? (lambda (prefix) (string-prefix? prefix key))))
-    (cond ((member key '("sky" "moon")) 'backdrop)
+    (cond ((equal? key "sky") 'backdrop)
           ((equal? key "gm") 'model)
           ((or (equal? key "graph") (starts? "preview")) 'world)
           ((or (starts? "twig-") (starts? "grid-")) 'grid)
@@ -375,10 +375,10 @@
            (cond
              ((assq-ref node 'shader)
               => (lambda (shader)
-                   (with node 'shader
-                         (with shader 'progress
-                               (or spec '((from . 0.0) (to . 0.0) (ms . 1)
-                                          (easing . "linear")))))))
+                   ;; At rest in the sky its planets fly by the shader's own progress.
+                   (if (and (resting? w) (eq? (get w 'at) 'sky))
+                       node
+                       (with node 'shader (with shader 'progress (camera-spec w))))))
              ((equal? (assq-ref node 'key) "sky")
               (with (with node 'color clear) 'transitions `((color . ,(get w 'ms)))))
              ((graph-of node)
@@ -453,40 +453,57 @@
 (define (world-shaders? w)
   (and (member "shader" (or (get w 'capabilities) '())) #t))
 
-;; It keeps its place while the tree in front of it pans.
-(define (tree-backdrop w)
+(define (camera-spec w)
+  (or (get w 'spec) '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear"))))
+
+;; The night both rooms share, whose layers sink by their distance as the camera climbs.
+(define (backdrop w)
   (match (art-rect (get w 'width) (get w 'height))
     ((x y width height)
-     (map (lambda (node) (with node 'order -10))
+     (map (lambda (node)
+            (let ((node (with node 'order -10)) (shader (assq-ref node 'shader)))
+              (if shader
+                  (with node 'shader (with shader 'progress (camera-spec w)))
+                  node)))
           ((module-ref (resolve-interface '(burl panels dashboard)) 'scene-nodes)
            (world-shaders? w) (get w 'width) (get w 'height) x y width height
-           (if (animated?) 12 0))))))
+           (if (animated?) 12 0) #:camera? #t)))))
 
 (define (tree-nodes w)
   (if (world-room w 'tree)
       (let* ((rest? (and (resting? w) (eq? (get w 'at) 'tree)))
              (scene (remove (lambda (node) (equal? (assq-ref node 'key) "tree-room"))
                             (room-scene w 'tree))))
-        (append (tree-backdrop w)
-                (adopt (append (if rest?
-                                   scene
-                                   (hushed scene (eq? (get w 'at) 'tree)))
-                               (if rest? (ascend-band w) '()))
-                       "room-tree")))
+        (adopt (append (if rest?
+                           scene
+                           (hushed scene (eq? (get w 'at) 'tree)))
+                       (if rest? (ascend-band w) '()))
+               "room-tree"))
       ;; The launcher rises past a bare tree; its orbs come with the first visit.
       (match (art-rect (get w 'width) (get w 'height))
         ((x y width height)
-         (append (tree-backdrop w)
-                 (adopt (image-node "tree-tree" x y width height "woodland/tree/tree.png")
-                        "room-tree"))))))
+         (adopt (image-node "tree-tree" x y width height "woodland/tree/tree.png")
+                "room-tree")))))
+
+;; Until the output's size is known the pictures only load, out of the frame.
+(define (sized? w)
+  (or (get w 'viewport-at) (not (waiting? w))))
+
+(define (offstage nodes)
+  (map (lambda (node)
+         (if (or (assq-ref node 'shader) (assq-ref node 'image))
+             (with node 'bounds (vector -8 -8 1 1))
+             node))
+       nodes))
 
 (define (panel-nodes w)
   (shut-sync! w)
-  (list->vector
-   (append
-    (list (room-group w "room-sky" 1 1) (room-group w "room-tree" 2 0))
-    (if (visible? w 'tree) (leaving w (tree-nodes w)) '())
-    (if (visible? w 'sky) (sky-nodes w) (parked-nodes w)))))
+  (let ((nodes (append
+                (list (room-group w "room-sky" 1 1) (room-group w "room-tree" 2 0))
+                (if (or (world-shaders? w) (visible? w 'tree)) (leaving w (backdrop w)) '())
+                (if (visible? w 'tree) (leaving w (tree-nodes w)) '())
+                (if (visible? w 'sky) (sky-nodes w) (parked-nodes w)))))
+    (list->vector (if (sized? w) nodes (offstage nodes)))))
 
 ;;; Panel hooks
 
@@ -584,6 +601,7 @@
           ((get w 'guest) (mark! (and (guest-messages! w) (visible? w (get w 'guest))))))
     (for-each (lambda (id) (mark! (and (call w id 'tick time) (visible? w id))))
               '(sky tree))
+    (mark! (call w 'sky 'fly time (and (resting? w) (eq? (get w 'at) 'sky))))
     changed?))
 
 (define (panel-closed? w)

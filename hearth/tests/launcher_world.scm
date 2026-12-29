@@ -126,6 +126,26 @@
 (check (= 0 (count (lambda (_) (set! now (+ now 20)) (panel-tick! w now)) (iota 20)))
        "the resting sky repaints")
 
+;; A filter flies to its planet, and closing on the way holds the view where it was.
+(let ((w (open 'sky)))
+  (define (shader field) (assq-ref (ui-field (node w "sky") "shader") field))
+  (define (planets) (map (lambda (i) (vector-ref (shader 'params) i)) '(2 3 6)))
+  (run! w 900)
+  (check (equal? '(-1 -1 1.0) (planets)) "the sky opens near a planet")
+  (input! w "text" '("key" . "search-box") '("text" . ">games "))
+  (run! w 40)
+  (check (equal? '(-1 1 1.0) (planets)) "a filter does not fly to its planet")
+  (check (= 2 (assq-ref (shader 'progress) 'to)) "the flight has no progress")
+  (run! w 1000)
+  (check (equal? '(1 1 1.0) (planets)) "the flight does not land")
+  (input! w "text" '("key" . "search-box") '("text" . "|web "))
+  (key! w "u" "ctrl")
+  (run! w 300)
+  (key! w "Escape")
+  (run! w 40)
+  (check (and (= 1 (car (planets)) (cadr (planets))) (< 0 (caddr (planets)) 1))
+         "closing in flight jumps"))
+
 ;; A launcher closing from the sky flies back down as it fades.
 (let ((w (open 'sky)))
   (run! w 900)

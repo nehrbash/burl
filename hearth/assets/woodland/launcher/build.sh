@@ -12,14 +12,15 @@ trap 'rm -rf "$tmp"' EXIT
 convert "$art/sky-clouds.png" -resize '3072x864!' -strip "PNG32:$out/sky-clouds.png"
 convert "$art/veil-clouds.png" -resize '3072x864!' -strip "PNG32:$out/veil-clouds.png"
 
-# Fragment cells 1, 4, 6 and 7 of the 3x3 sheet, as a 2x2 sheet.
-for cell in 1 4 6 7; do
+# Fragment cells 1, 4 and 6 of the 3x3 sheet and the moon, as a 2x2 sheet.
+for cell in 1 4 6; do
   convert "$art/astral-fragments.png" \
     -crop "1254x1254+$((cell % 3 * 1254))+$((cell / 3 * 1254))" +repage \
     -resize '768x768!' "PNG32:$tmp/fragment-$cell.png"
 done
+convert "$art/crimson-moon.png" -resize '768x768!' "PNG32:$tmp/moon.png"
 convert \( "$tmp/fragment-1.png" "$tmp/fragment-4.png" +append \) \
-  \( "$tmp/fragment-6.png" "$tmp/fragment-7.png" +append \) \
+  \( "$tmp/fragment-6.png" "$tmp/moon.png" +append \) \
   -background none -append -strip "PNG32:$out/fragments.png"
 
 # The cloud island on the left; the glass shards, celestial above jewels, right.
@@ -38,5 +39,4 @@ convert -size 2048x1024 xc:none \
   "$tmp/jewels.png" -geometry +1024+256 -composite \
   -strip "PNG32:$out/islands.png"
 
-convert "$art/crimson-moon.png" -resize '1024x1024!' -strip "PNG32:$out/moon.png"
 cp "$burl/assets/images/ui/node-glow.png" "$out/node-glow.png"

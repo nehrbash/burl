@@ -9,7 +9,8 @@
   #:use-module (srfi srfi-13)
   #:export (make-settings-ui settings-current settings-query settings-results settings-closed?
             settings-activate! settings-input! settings-tick! settings-message!
-            settings-worker-specs settings-start! settings-viewport! settings-nodes))
+            settings-worker-specs settings-start! settings-viewport! settings-embed!
+            settings-visible! settings-nodes))
 
 ;; (ID MODULE CATEGORY DESCRIPTION), in navigation order.  A page whose module
 ;; is not installed is left out.
@@ -42,8 +43,8 @@
   (model page-model))
 
 (define-record-type <settings>
-  (%make-settings store pages current search target width height closed? entering
-                  entered? workers checked failure)
+  (%make-settings store pages current search target width height origin closed?
+                  entering entered? workers checked failure)
   settings?
   (store store)
   (pages pages)
@@ -52,6 +53,8 @@
   (target target set-target!)
   (width width set-width!)
   (height height set-height!)
+  ;; (X . Y) of the box it is embedded in on another surface, #f on its own.
+  (origin origin set-origin!)
   (closed? settings-closed? set-closed!)
   (entering entering? set-entering!)
   (entered? entered? set-entered!)
@@ -119,7 +122,7 @@
                       ((pair? loaded) (page-ref-id (car loaded)))
                       (else #f))))
     (%make-settings (context-store context) loaded first (make-text-editor) 'page
-                    1344 756 #f #f #f '() 0 #f)))
+                    1344 756 #f #f #f #f '() 0 #f)))
 
 ;; Worker specs of every page, one per name, remembering who asked for each.
 (define (settings-worker-specs ui)
@@ -144,25 +147,43 @@
 
 (define (settings-start! ui send!) (show! ui send!))
 
+;; A closed UI has hidden its page already.
+(define (settings-visible! ui visible? send!)
+  (unless (settings-closed? ui)
+    (let ((page (current-page ui)))
+      (when page
+        (call-hook page (if visible? 'page-show! 'page-hide!) #f send!)))))
+
 (define (settings-viewport! ui w h)
   (set-width! ui (inexact->exact (round w)))
   (set-height! ui (inexact->exact (round h))))
 
+;; Draws without a cover in the W by H box at X Y of the surface.
+(define (settings-embed! ui x y w h)
+  (set-origin! ui (cons x y))
+  (settings-viewport! ui w h))
+
 ;;; Geometry
 
-(define (root-width ui) (max 320 (- (width ui) 24)))
-(define (root-height ui) (max 240 (- (height ui) 24)))
-(define (nav-width ui) (min 600 (max 220 (quotient (root-width ui) 4))))
-(define (page-x ui) (+ 24 (nav-width ui) 24))
-(define (page-width ui) (max 200 (- (root-width ui) (page-x ui) 16)))
+(define (embedded? ui) (and (origin ui) #t))
+(define (root-width ui) (max 320 (- (width ui) (if (embedded? ui) 0 24))))
+(define (root-height ui) (max 240 (- (height ui) (if (embedded? ui) 0 24))))
+(define (root-left ui)
+  (if (embedded? ui) (car (origin ui)) (quotient (- (width ui) (root-width ui)) 2)))
+(define (nav-x ui) (if (embedded? ui) 0 24))
+(define (nav-width ui)
+  (min 600 (max (if (embedded? ui) 200 220) (quotient (root-width ui) 4))))
+(define (page-x ui) (+ (nav-x ui) (nav-width ui) 24))
+(define (page-width ui)
+  (max 200 (- (root-width ui) (page-x ui) (if (embedded? ui) 0 16))))
 (define (page-height ui) (- (root-height ui) 28))
-(define (content-width ui) (min 800 (max 160 (- (page-width ui) 56))))
+(define (content-width ui)
+  (min 800 (max 160 (- (page-width ui) (if (embedded? ui) 16 56)))))
 (define (content-inset ui) (quotient (- (page-width ui) (content-width ui)) 2))
 
 (define (within-page ui thunk)
   (parameterize ((kit-width (content-width ui))
-                 (kit-left (+ (quotient (- (width ui) (root-width ui)) 2)
-                              (page-x ui) (content-inset ui))))
+                 (kit-left (+ (root-left ui) (page-x ui) (content-inset ui))))
     (thunk)))
 
 ;;; Search
@@ -445,15 +466,19 @@
          (query (settings-query ui))
          (typing? (eq? (target ui) 'search))
          (results (settings-results ui))
-         (shown (filter-map (lambda (id) (find-page ui id)) results)))
+         (shown (filter-map (lambda (id) (find-page ui id)) results))
+         (x (nav-x ui))
+         (search-top (if (embedded? ui) 0 68))
+         (list-top (+ search-top 52)))
     (list
-     (kit-column
-      "settings-title-box" (absolute 32 26 w 26)
-      (kit-text "settings-title" "SETTINGS" #:size 'large #:spacing 3
-                #:color (kit-color "primary")))
+     (and (not (embedded? ui))
+          (kit-column
+           "settings-title-box" (absolute 32 26 w 26)
+           (kit-text "settings-title" "SETTINGS" #:size 'large #:spacing 3
+                     #:color (kit-color "primary"))))
      (kit-line
       "settings-search-box"
-      (absolute 24 68 w 40 '(align . "center") '(gap . 8) '(padding . #(0 12 0 12)))
+      (absolute x search-top w 40 '(align . "center") '(gap . 8) '(padding . #(0 12 0 12)))
       (list `((key . "settings-search") (kind . "rect") (order . -1)
               (color . ,(kit-color (if typing? "surfaceContainerHighest"
                                        "surfaceContainerLowest")))
@@ -478,7 +503,9 @@
             (kit-icon "settings-search-clear-icon" "close" #:size 16))))
      (apply
       kit-column "settings-nav"
-      (absolute 24 120 w (max 40 (- (root-height ui) 144)) '(overflow . "scroll"))
+      (absolute x list-top w
+                (max 40 (- (root-height ui) list-top (if (embedded? ui) 0 24)))
+                '(overflow . "scroll"))
       (if (null? shown)
           (list (kit-text "settings-nav-none" "No settings found" #:wrap? #t))
           (map (lambda (page previous)
@@ -522,45 +549,60 @@
          (cw (content-width ui))
          (left (+ px inset))
          (title-left (if sub (+ left 48) left))
-         (top 72))
+         (inside? (embedded? ui))
+         (top (if inside? 44 72))
+         (tall (max 40 (- (root-height ui) top (if inside? 0 24)))))
     (when (entering? ui) (set-entered! ui #t))
     (list
-     (and sub (round-button "settings-back" "arrow_back" left 28))
+     (and sub (round-button "settings-back" "arrow_back" left (if inside? 0 28)))
      (kit-column
-      "settings-heading-box" (absolute title-left 30 (max 80 (- cw 96)) 36)
+      "settings-heading-box"
+      (absolute title-left (if inside? 2 30) (max 80 (- cw (if inside? 48 96))) 36)
       (kit-text "settings-heading" (or sub (if page (page-ref-title page) "Settings"))
                 #:size 'extra-large))
-     (round-button "settings-close" "close" (+ px (page-width ui) -52) 28)
+     (and (not inside?)
+          (round-button "settings-close" "close" (+ px (page-width ui) -52) 28))
      (cons
       `((key . "settings-slide") (kind . "group")
         (offset . ,(if (entering? ui) #(0 24) #(0 0)))
         (transitions . ((offset . ,(if (entering? ui) 0 300))))
-        (layout . ,(absolute left top cw (max 40 (- (root-height ui) top 24))))
+        (layout . ,(absolute left top cw tall))
         (children . #()))
       (map (lambda (node)
              (if (assq 'parent node) node (acons 'parent "settings-slide" node)))
            (apply kit-column
                  (format #f "settings-scroll-~a-~a" (current-id ui) (or sub ""))
-                 (absolute 0 0 cw (max 40 (- (root-height ui) top 24)) '(overflow . "scroll"))
+                 (absolute 0 0 cw tall '(overflow . "scroll"))
                  (page-content ui)))))))
 
+(define (divider ui)
+  (rect "settings-divider" (+ (nav-width ui) 12) 0 1 (root-height ui)
+        (kit-color "primary" 0.35) 1))
+
+;; Embedded, the root comes first and the surface keeps its own initial focus.
 (define (settings-nodes ui)
-  (let* ((children (append (backdrop ui) (navigation ui) (page-area ui)))
-         (adopted
-          (append-map
-           (lambda (nodes)
-             (map (lambda (node)
-                    (if (assq 'parent node) node (acons 'parent "settings-panel" node)))
-                  nodes))
-           (filter pair? children))))
-    (list->vector
-     (cons*
-      `((key . "settings-focus") (parent . "settings-panel") (kind . "rect")
-        (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
-      `((key . "settings-panel") (kind . "group") (children . #())
-        (layout . ((direction . "column") (width . ,(root-width ui))
-                   (height . ,(root-height ui)))))
-      adopted))))
+  (parameterize ((kit-dark (embedded? ui)))
+    (let* ((children (append (if (embedded? ui) (list (divider ui)) (backdrop ui))
+                             (navigation ui) (page-area ui)))
+           (adopted
+            (append-map
+             (lambda (nodes)
+               (map (lambda (node)
+                      (if (assq 'parent node) node (acons 'parent "settings-panel" node)))
+                    nodes))
+             (filter pair? children)))
+           (root
+            `((key . "settings-panel") (kind . "group") (children . #())
+              (layout . ((direction . "column") (width . ,(root-width ui))
+                         (height . ,(root-height ui)))))))
+      (list->vector
+       (if (embedded? ui)
+           (cons root adopted)
+           (cons* `((key . "settings-focus") (parent . "settings-panel") (kind . "rect")
+                    (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t)
+                    (autofocus . #t))
+                  root
+                  adopted))))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -576,6 +618,9 @@
 (define (panel-worker-specs model) (settings-worker-specs model))
 (define (panel-start! model send!) (settings-start! model send!))
 (define (panel-viewport! model w h) (settings-viewport! model w h))
+;; Hooks of a surface that draws this panel inside its own.
+(define (panel-embed! model x y w h) (settings-embed! model x y w h))
+(define (panel-visible! model visible? send!) (settings-visible! model visible? send!))
 (define (panel-message! model worker message send!)
   (settings-message! model worker message send!))
 (define (panel-activate! model key send!) (settings-activate! model key send!))

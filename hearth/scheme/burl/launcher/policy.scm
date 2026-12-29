@@ -209,10 +209,10 @@
 
 ;; VIEW, HEAT and COMMAND are the one-shot requests or #f. CLOSING? reverses the
 ;; opening fade, which GROW? allows. STILL? stops every transition, SWAY? the
-;; idle drift.
+;; idle drift. SPIN is how fast the graph turns as it unfolds on opening.
 (define* (graph-state model #:key (segments '()) filtering? scores matches depths
                       (places '()) nav view heat command closing?
-                      still? (sway? #t) (grow? #t))
+                      still? (sway? #t) (grow? #t) (spin 0))
   (let* ((count (model-count model))
          (scoped? (pair? segments))
          (kinds (append-map (lambda (segment) (assq-ref segment 'kinds)) segments))
@@ -235,7 +235,7 @@
                              `((node . ,id) (radius . ,preview-radius) (ms . 240)
                                (others_cap . ,max-radius)))))
       (mode . ,(if filtering? "rank" "focus"))
-      (focus . ((dim . 0.42)
+      (focus . ((dim . 0.7)
                 (incident . ,(edge-stroke 1.5 0.65))
                 (other . ,(edge-stroke 0.8 0.07))
                 (idle . ,(edge-stroke 1 0.15))))
@@ -255,6 +255,7 @@
                  (font_family . "Burl Sans")))
       (orbit . ,(and sway? (not still?)))
       (motion . ,(not still?))
+      ,@(if grow? `((enter . ((scale . 0.4) (swirl . ,spin) (rate . 6)))) '())
       (fade . ,(if closing?
                    `((from . 1) (to . 0) (ms . ,(if grow? 300 0)) (easing . "in_cubic"))
                    ;; Edges draw outwards with it.

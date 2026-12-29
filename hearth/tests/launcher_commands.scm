@@ -27,6 +27,13 @@
 
 ;; The list
 (check (not (member "Shutdown" (named defaults ">"))) "Dangerous command listed")
+(check (member "Games" (named defaults ">")) "A filter is missing from the list")
+(check (not (member "Games" (named (parse-launcher-settings
+                                    '(("launcher"
+                                       ("actions" . #((("name" . "Play")
+                                                       ("command" . #("autocomplete" "games"))))))))
+                                   ">")))
+       "A configured filter is listed twice")
 
 ;; Effects
 (check (eq? 'error (car (command-effect (command "Lock") "lock now"))) "Extra argument accepted")

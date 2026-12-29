@@ -9,6 +9,10 @@
   #:use-module (burl tokens)
   #:use-module (burl tree)
   #:use-module (hearth controls)
+  #:use-module ((hearth panel-host)
+                #:select (start-worker worker-with-config make-backend-send read-worker!
+                          close-worker! worker? worker-alive? worker-failure-reported?
+                          set-worker-failure-reported!))
   #:use-module (hearth theme)
   #:use-module (ice-9 binary-ports)
   #:use-module (ice-9 ftw)
@@ -34,7 +38,10 @@
 
 (define page-names '(("dashboard" . "calendar") ("media" . "media")
                      ("performance" . "performance") ("weather" . "weather")
-                     ("tasks" . "tasks")))
+                     ("tasks" . "tasks") ("settings" . "settings")))
+
+;; Its model and workers wait for the first open, so the tree stays cheap.
+(define (deferred? name) (equal? name "settings"))
 
 ;; A loader returns a procedure from hook name to hook, or #f.
 (define (module-loader name)
@@ -120,11 +127,11 @@
   (%make-dashboard config routes pages size now born open shown flight-start closing?
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
-                   shaders? still? sprout? away? bumps pulses rune)
+                   shaders? still? sprout? away? bumps pulses rune loader own)
   dashboard?
   (config config)
   (routes routes)
-  (pages pages)
+  (pages pages set-pages!)
   (size size set-size!)
   (now now set-now!)
   (born born set-born!)
@@ -162,7 +169,10 @@
   ;; (TARGET . START)
   (pulses pulses set-pulses!)
   ;; #(NEXT SITE START), START #f between runes.
-  (rune rune set-rune!))
+  (rune rune set-rune!)
+  (loader page-loader)
+  ;; (SEND . WORKERS) of the deferred page, whose workers the host does not run.
+  (own own set-own!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -302,6 +312,7 @@
     (thumbnail . ,spawn-thumbnail)
     (list-directory . ,list-directory)
     (set-face . ,replace-face)
+    (spawn-worker . ,start-worker)
     (wall . ,current-time)
     (still . ,motion-paused?)
     (random . ,(lambda () (random:uniform)))
@@ -317,10 +328,13 @@
   (let ((environment (append environment (default-environment))))
     (%make-dashboard
      config routes
-     (filter-map (lambda (entry) (load-page loader (cdr entry))) page-names)
+     (filter-map (lambda (entry)
+                   (and (not (deferred? (cdr entry))) (load-page loader (cdr entry))))
+                 page-names)
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
-     #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f)))
+     #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f
+     loader #f)))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -335,10 +349,12 @@
 
 (define (page-send model page)
   (lambda (worker request)
-    (let ((send! (sender model)))
+    (let* ((mine? (deferred? (page-name page)))
+           (send! (if mine? (and=> (own model) car) (sender model))))
       (if send!
           (catch #t
-            (lambda () (send! (string-append (page-name page) ":" worker) request))
+            (lambda ()
+              (send! (if mine? worker (string-append (page-name page) ":" worker)) request))
             (lambda (key . arguments)
               (format (current-error-port) "dashboard page ~a send failed: ~a ~s\n"
                       (page-name page) key arguments)
@@ -355,7 +371,76 @@
                        entry))
                  spec))
           (page-call page 'panel-worker-specs '())))
-   (pages model)))
+   (remove (lambda (page) (deferred? (page-name page))) (pages model))))
+
+;;; The deferred page
+
+(define (deliver-own! model page name message)
+  (page-call page 'panel-message! #f name message (page-send model page)))
+
+(define (unavailable text)
+  `((type . "unavailable") (status . "unavailable") (error . ,text)))
+
+(define (start-own-workers! model page)
+  (let* ((specs (map (lambda (spec)
+                       (worker-with-config spec (panel-bin-directory) (burl-root)))
+                     (page-call page 'panel-worker-specs '())))
+         (names (map (lambda (spec) (assq-ref spec 'name)) specs))
+         (workers (filter-map
+                   (lambda (name spec)
+                     (catch #t
+                       (lambda () (cons name ((env model 'spawn-worker) spec)))
+                       (lambda (key . arguments)
+                         (format (current-error-port) "dashboard worker ~a unavailable: ~a ~s\n"
+                                 name key arguments)
+                         #f)))
+                   names specs)))
+    (set-own! model (cons (make-backend-send (lambda () workers) (map cons names specs))
+                          workers))
+    (for-each (lambda (name)
+                (unless (assoc name workers)
+                  (deliver-own! model page name (unavailable "Service unavailable"))))
+              names)))
+
+;; #t when a message changed what the page draws.
+(define (own-messages! model)
+  (let ((page (page-named model "settings"))
+        (changed? #f))
+    (define (deliver! name message)
+      (when (deliver-own! model page name message) (set! changed? #t)))
+    (for-each
+     (match-lambda
+       ((name . (? worker? worker))
+        (unless (worker-failure-reported? worker)
+          (when (worker-alive? worker)
+            (for-each (lambda (message) (deliver! name message))
+                      (catch #t (lambda () (read-worker! worker)) (lambda _ '()))))
+          (unless (worker-alive? worker)
+            (set-worker-failure-reported! worker #t)
+            (close-worker! worker)
+            (deliver! name (unavailable (format #f "~a worker stopped" name))))))
+       (_ #f))
+     (if (own model) (cdr (own model)) '()))
+    changed?))
+
+(define (content-box width height)
+  (match (book-ref (book-geometry width height) 'page)
+    ((x y w h) (list (+ x 30) (+ y 66) (- w 64) (- h 94)))))
+
+(define (place-own-page! model)
+  (let ((page (page-named model "settings")))
+    (when page
+      (match (size model)
+        ((width . height)
+         (apply page-call page 'panel-embed! #f (content-box width height)))))))
+
+(define (ensure-own-page! model)
+  (unless (page-named model "settings")
+    (let ((page (load-page (page-loader model) "settings")))
+      (when page
+        (set-pages! model (append (pages model) (list page)))
+        (place-own-page! model)
+        (start-own-workers! model page)))))
 
 (define (dashboard-start! model send!)
   (set-sender! model send!)
@@ -370,8 +455,11 @@
 
 (define (dashboard-viewport! model width height)
   (set-size! model (cons width height))
-  (for-each (lambda (page) (page-call page 'panel-viewport! #f width height))
-            (pages model)))
+  (for-each (lambda (page)
+              (unless (deferred? (page-name page))
+                (page-call page 'panel-viewport! #f width height)))
+            (pages model))
+  (place-own-page! model))
 
 (define (dashboard-message! model worker message)
   (let* ((colon (string-index worker #\:))
@@ -393,10 +481,12 @@
                  (and tapped? (equal? (shown model) "dashboard"))))))))
 
 (define (close! model)
-  (for-each (lambda (job) ((cdr job) 'cancel)) (jobs model))
-  (set-jobs! model '())
-  (set-picker! model #f)
-  (set-closed! model #t))
+  (unless (dashboard-closed? model)
+    (visibility! model (dashboard-open-section model) #f)
+    (for-each (lambda (job) ((cdr job) 'cancel)) (jobs model))
+    (set-jobs! model '())
+    (set-picker! model #f)
+    (set-closed! model #t)))
 
 (define (close-if-page-closed! model page)
   (when (page-call page 'panel-closed? #f)
@@ -419,10 +509,8 @@
 
 (define (open-section! model id)
   (cond
-    ((equal? id "settings")
-     ((env model 'run) '("hearth" "panel" "settings"))
-     (close! model))
     ((assoc id (orbs model))
+     (when (deferred? id) (ensure-own-page! model))
      (unless (equal? id (dashboard-open-section model))
        (visibility! model (dashboard-open-section model) #f)
        (set-picker! model #f)
@@ -670,19 +758,20 @@
              (iota (length (session-actions (config model))))))))))
 
 ;; The room behind the tree painted at AX AY AW AH.  FPS 0 holds it still.
-(define (scene-nodes shaders? width height ax ay aw ah fps)
+;; CAMERA? is whether the scene's `progress' is the world's camera.
+(define* (scene-nodes shaders? width height ax ay aw ah fps #:key camera?)
   (if shaders?
       (list (scene-shader "tree-room" 0 0 width height "woodland/tree/tree-fog.png" fps 0.0
-                          (vector ax ay aw ah)))
+                          (vector ax ay aw ah) #:camera? camera?))
       (image-node "tree-room" 0 0 width height "woodland/tree/room.png")))
 
-(define (scene-shader key x y width height fog fps veil art)
+(define* (scene-shader key x y width height fog fps veil art #:key camera?)
   `((key . ,key) (kind . "shader") (bounds . ,(vector x y width height))
     (shader . ((name . "tree-scene.wgsl")
                (images . ,(vector fog "woodland/tree/scenery.png"))
                (params . ,(list->vector
                            (map exact->inexact
-                                (append (list (if (zero? fps) 1 0) veil 0 0)
+                                (append (list (if (zero? fps) 1 0) veil (if camera? 1 0) 0)
                                         (vector->list art)))))
                (fps . ,fps)))))
 
@@ -1270,13 +1359,14 @@
             (s (abs (sin tilt)))
             (wide (+ (* w c) (* h s)))
             (tall (+ (* w s) (* h c)))
+            (art (section-art section))
             (source (sheet-source section (sheet-frame section flight))))
        (list
         `((key . ,key) (kind . "shader")
           (bounds . ,(vector (- (+ x (/ w 2)) (/ wide 2)) (- (+ y (/ h 2)) (/ tall 2)) wide tall))
           (shader
            . ((name . "book.wgsl")
-              (images . ,(vector (format #f "woodland/tree/sheet-~a.png" section)))
+              (images . ,(vector (format #f "woodland/tree/sheet-~a.png" art)))
               (params . ,(vector (vector-ref source 0) (vector-ref source 1)
                                  (vector-ref source 2) (vector-ref source 3)
                                  (exact->inexact (/ w wide)) (exact->inexact (/ h tall))
@@ -1298,7 +1388,8 @@
                                 left)
          ((x y w h)
           (raise-by 9 (image-node "book-leaving" x y w h
-                                  (format #f "woodland/tree/book-~a.png" (car (leaving model)))
+                                  (format #f "woodland/tree/book-~a.png"
+                                          (section-art (car (leaving model))))
                                   #:alpha (exact->inexact (clamp (* 5 left) 0 1))))))))))
 
 (define (book-nodes model width height)
@@ -1322,14 +1413,15 @@
                          (rect-node "book-stage" x y w h #(0 0 0 0)
                                     #:extra '((input . #t) (order . -5))))
                        (book-ref geometry 'stage))
-                (image "book-page" (format #f "woodland/tree/book-~a.png" section)
+                (image "book-page" (format #f "woodland/tree/book-~a.png" (section-art section))
                        (if settled? 1.0 0.0) '())
                 (cond
                   (settled? '())
                   ((shaders? model)
                    (flying-book model "book-sheet" section progress width height))
                   (else
-                   (image "book-sheet" (format #f "woodland/tree/sheet-~a.png" section)
+                   (image "book-sheet"
+                          (format #f "woodland/tree/sheet-~a.png" (section-art section))
                           (exact->inexact (clamp (* progress 5) 0 1))
                           `((source . ,(sheet-source section frames))))))
                 (if settled? (book-content model section geometry) '())))))))
@@ -1362,12 +1454,17 @@
                              (states . ((hover . ((color . ,accent)))))))
         (centered-text "book-close-mark" (- (+ x w) 52) (- y 5) 26 39 "×" (font 'large)
                        (parchment 1))
-        (with-bounds
-         (apply layout-scroll "book-content" '((gap . 12))
-                (cond ((picker model) (picker-page model))
-                      ((equal? section "dashboard") (dashboard-page model))
-                      (else (list (page-nodes model section)))))
-         (+ x 30) (+ y 66) (- w 64) (- h 94)))))))
+        (match (content-box (car (size model)) (cdr (size model)))
+          ((left top width height)
+           (with-bounds
+            ;; The settings page scrolls itself.
+            (if (deferred? section)
+                (page-nodes model section)
+                (apply layout-scroll "book-content" '((gap . 12))
+                       (cond ((picker model) (picker-page model))
+                             ((equal? section "dashboard") (dashboard-page model))
+                             (else (list (page-nodes model section))))))
+            left top width height))))))))
 
 ;; Over the tree and its orbs, under the books.
 (define (vignette-nodes width height)
@@ -1380,6 +1477,16 @@
                                       (stops . ,(vector (bark 0 0) (bark 0.58 0)
                                                         (bark 1 0.58)))))))))
 
+;; Uncaptured, Escape hides the surface before an open menu or field can take it.
+(define (capturing-escape model nodes)
+  (if (equal? (dashboard-open-section model) "settings")
+      (map (lambda (node)
+             (if (eq? (assq-ref node 'input) #t)
+                 (acons 'capture_keys #("Escape") node)
+                 node))
+           nodes)
+      nodes))
+
 (define (dashboard-nodes model)
   (match (size model)
     ((width . height)
@@ -1387,7 +1494,9 @@
        ((ax ay aw ah)
         (let ((actions (session-actions (config model))))
           (list->vector
-           (append
+           (capturing-escape
+            model
+            (append
             (backdrop-nodes model width height ax ay aw ah)
             (tree-nodes model ax ay aw ah)
             (veil-nodes model width ay aw ah)
@@ -1405,7 +1514,7 @@
             (ember-nodes model ax ay aw ah)
             (close-nodes width height)
             (leaving-nodes model width height)
-            (book-nodes model width height)))))))))
+            (book-nodes model width height))))))))))
 
 ;;; Input
 
@@ -1481,8 +1590,18 @@
       (else (open-section! model focus)))))
 
 (define (edge-section! model last?)
-  (let ((all (remove (lambda (s) (equal? (section-id s) "settings")) (orbs model))))
+  (let ((all (orbs model)))
     (open-section! model (section-id (if last? (car (last-pair all)) (car all))))))
+
+;; The open settings book sees keys first, from wherever the focus is.
+(define (settings-key! model message)
+  (and (equal? (dashboard-open-section model) "settings")
+       (let ((page (page-named model "settings")))
+         (and page
+              (let ((consumed? (page-call page 'panel-input! #f message #f 0 0 0
+                                          (page-send model page))))
+                (close-if-page-closed! model page)
+                consumed?)))))
 
 ;; The open task list takes Up, Down and Return until the arrows leave its tab.
 (define (task-list-key? model name)
@@ -1561,11 +1680,13 @@
       (#f
        (match event
          ("keypress"
-          (let ((modifiers (field message 'modifiers)))
-            (and (member modifiers '(#f () #()))
-                 (key-input! model (field message 'name)
-                             (eq? #t (field message 'repeat))))))
-         ("text" (text-input! model (or (field message 'text) "")))
+          (or (settings-key! model message)
+              (let ((modifiers (field message 'modifiers)))
+                (and (member modifiers '(#f () #()))
+                     (key-input! model (field message 'name)
+                                 (eq? #t (field message 'repeat)))))))
+         ("text" (or (settings-key! model message)
+                     (text-input! model (or (field message 'text) ""))))
          (_ (pointer-input! model event key)))))))
 
 ;;; Time
@@ -1654,6 +1775,8 @@
                   (mark! (eq? page (page-for model (shown model)))))
                 (close-if-page-closed! model page))
               (pages model))
+    (when (own-messages! model)
+      (mark! (equal? (shown model) "settings")))
     (set-children! model (remove (lambda (pid) ((env model 'reap) pid)) (children model)))
     changed?))
 

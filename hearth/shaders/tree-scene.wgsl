@@ -1,12 +1,16 @@
-// The room round the dashboard tree: night sky, drifting clouds and ruins, a warm bloom
-// behind the trunk and the ground it stands on; or, as `veil`, the fog over its roots.
+// What lies behind the tree and the launcher's sky: night, stars, drifting clouds and ruins,
+// a warm bloom behind the trunk and the ground it stands on; or, as `veil`, the fog over
+// its roots. The camera climbs with `progress`, every layer sinking by its nearness.
 // Composites in sRGB and is converted to linear once at the end.
 // image0 cloud frames (8x4), image1 scenery (two 768px ruins, then a 512px cloud above a
 // 256px planet).
-// params[0] 1 to hold the clock still, 1 for the veil.
+// params[0] 1 to hold the clock still, 1 for the veil, 1 when `progress` is the camera:
+// 0 at the tree, 1 and more in the sky.
 // params[1] the painting's place in logical pixels: x, y, width, height.
 
 const TAU: f32 = 6.28318530718;
+// As far as the rooms move, in heights; `pan-heights` in (burl launcher world).
+const CLIMB: f32 = 1.12;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -37,9 +41,10 @@ fn sway(t: f32, period: f32) -> f32 {
     return cos(TAU * t / period);
 }
 
-// A square of the scenery sheet, `side` across at `corner`, turned by `degrees`.
+// A square of the scenery sheet, `side` across at `corner`, turned by `degrees` and
+// `haze` of the way into the night's colour.
 fn scenery(dst: vec3<f32>, p: vec2<f32>, corner: vec2<f32>, side: f32, degrees: f32,
-           cell: vec3<f32>, mirror: bool, opacity: f32) -> vec3<f32> {
+           cell: vec3<f32>, mirror: bool, haze: f32, opacity: f32) -> vec3<f32> {
     let v = p - corner - vec2(side * 0.5);
     let a = -radians(degrees);
     var q = vec2(v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a)) / side + 0.5;
@@ -49,7 +54,9 @@ fn scenery(dst: vec3<f32>, p: vec2<f32>, corner: vec2<f32>, side: f32, degrees: 
     if mirror {
         q.x = 1.0 - q.x;
     }
-    return over(dst, texel(image1, (cell.xy + q * cell.z) / vec2(2048.0, 768.0)), opacity);
+    var art = texel(image1, (cell.xy + q * cell.z) / vec2(2048.0, 768.0));
+    art = vec4(mix(art.rgb, vec3(0.098, 0.106, 0.169) * art.a, haze), art.a);
+    return over(dst, art, opacity);
 }
 
 // The cloud frames cross-fading once round in 90 seconds.
@@ -65,36 +72,25 @@ fn clouds(uv: vec2<f32>, t: f32, density: f32) -> vec4<f32> {
     return cloud * min(density, 1.0 / max(cloud.a, 0.0001));
 }
 
-fn sky(uv: vec2<f32>, p: vec2<f32>, screen: vec2<f32>, t: f32) -> vec3<f32> {
+fn night(y: f32) -> vec3<f32> {
     let top = vec3(0.027, 0.047, 0.114);
     let middle = vec3(0.090, 0.141, 0.208);
     let bottom = vec3(0.149, 0.110, 0.188);
-    var c = mix(mix(top, middle, clamp(uv.y * 2.0, 0.0, 1.0)), bottom,
-                clamp(uv.y * 2.0 - 1.0, 0.0, 1.0));
-    for (var i = 0; i < 20; i += 1) {
-        let star = vec2(f32((i * 197 + 37) % 997) / 997.0, f32((i * 137 + 81) % 991) / 991.0)
-            * screen;
-        let side = select(1.0, 2.0, i % 4 == 0);
-        if all(p >= star) && all(p < star + vec2(side)) {
-            c = mix(c, vec3(0.902, 0.867, 0.812), 0.2 + f32(i % 5) * 0.1);
-        }
+    return mix(mix(top, middle, clamp(y * 2.0, 0.0, 1.0)), bottom, clamp(y * 2.0 - 1.0, 0.0, 1.0));
+}
+
+fn stars(dst: vec3<f32>, p: vec2<f32>, t: f32) -> vec3<f32> {
+    let cell = floor(p / 84.0);
+    let seed = hash(cell);
+    if seed < 0.42 {
+        return dst;
     }
-    let w = screen.x;
-    c = scenery(c, p, screen * vec2(0.82, 0.06) + vec2(-1.2 * sway(t, 243.0), 3.0 * sway(t, 180.0)),
-                w * 0.11, 18.0 - 0.4 * sway(t, 209.0), vec3(1536.0, 512.0, 256.0), false, 0.8);
-    c = over(c, clouds(uv, t, 0.65), 0.35);
-    c = scenery(c, p, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0), 3.0 * sway(t, 184.0)),
-                w * 0.40, -8.0 - 0.4 * sway(t, 214.0), vec3(0.0, 0.0, 768.0), false, 0.65);
-    c = scenery(c, p, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0), 3.0 * sway(t, 196.0)),
-                w * 0.30, 10.0 - 0.4 * sway(t, 228.0), vec3(768.0, 0.0, 768.0), false, 0.65);
-    let left = w * 0.68 * (1.0 - 0.035 * sway(t, 52.0));
-    c = scenery(c, p, screen * vec2(-0.22, 0.42)
-                    + screen * 0.008 * vec2(-sway(t, 105.0), sway(t, 84.0)),
-                left, -9.0, vec3(1536.0, 0.0, 512.0), false, 0.3);
-    let right = w * 0.63 * (1.0 - 0.035 * sway(t, 54.0));
-    return scenery(c, p, screen * vec2(0.64, 0.40)
-                       + screen * 0.008 * vec2(sway(t, 108.0), sway(t, 86.0)),
-                   right, 12.0, vec3(1536.0, 0.0, 512.0), true, 0.3);
+    let at = (cell + 0.1 + 0.8 * vec2(hash(cell + 17.0), hash(cell + 41.0))) * 84.0;
+    let size = 0.55 + 0.75 * pow(hash(cell + 5.0), 4.0);
+    let glint = 0.75 + 0.25 * sin(t * (0.35 + seed) + seed * 40.0);
+    let tint = mix(vec3(0.98, 0.86, 0.74), vec3(0.74, 0.84, 1.0), hash(cell + 9.0));
+    let light = clamp(size + 0.5 - length(p - at), 0.0, 1.0) * (0.16 + 0.5 * seed * seed) * glint;
+    return mix(dst, tint, light);
 }
 
 fn ground(dst: vec3<f32>, p: vec2<f32>, screen: vec2<f32>, art: vec4<f32>) -> vec3<f32> {
@@ -127,22 +123,57 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         let fog = clouds(input.uv, t, 0.55) * 0.38;
         return vec4(to_linear(fog.rgb / max(fog.a, 0.0001)) * fog.a, fog.a);
     }
-    let p = input.uv * screen;
-    let art = u.params[1];
+    let pan = select(0.0, clamp(u.progress, 0.0, 1.0), u.params[0].z > 0.5);
+    let uv = input.uv;
+    let p = uv * screen;
+    let w = screen.x;
+    let climb = CLIMB * screen.y * pan;
+
+    // The gradients differ by little, so blending them shows no edge on the way up.
     let edge = vec3(0.067, 0.071, 0.106);
     let heart = vec3(0.145, 0.129, 0.176);
-    let room = mix(mix(edge, heart, clamp(input.uv.y / 0.45, 0.0, 1.0)), edge,
-                   clamp((input.uv.y - 0.45) / 0.55, 0.0, 1.0));
-    var c = mix(room, sky(input.uv, p, screen, t), 0.58);
-    c = ground(c, p, screen, art);
+    let room = mix(mix(edge, heart, clamp(uv.y / 0.45, 0.0, 1.0)), edge,
+                   clamp((uv.y - 0.45) / 0.55, 0.0, 1.0));
+    let sky = night(uv.y);
+    var c = mix(mix(room, sky, 0.58), sky, pan);
+    c = stars(c, p - vec2(0.0, climb * 0.04), t);
+    c = scenery(c, p, screen * vec2(0.82, 0.06 + 0.98 * pan)
+                    + vec2(-1.2 * sway(t, 243.0), 3.0 * sway(t, 180.0)),
+                w * 0.11, 18.0 - 0.4 * sway(t, 209.0), vec3(1536.0, 512.0, 256.0), false,
+                0.35, 1.0);
 
-    let far = length(p - vec2(art.x + art.z * 0.5, screen.y * 0.574))
+    if pan < 1.0 {
+        // Each lies wholly below the frame once the camera is up.
+        c = over(c, clouds(uv - vec2(0.0, pan * 0.5), t, 0.65), 0.2 * (1.0 - pan));
+        let left = w * 0.68 * (1.0 - 0.035 * sway(t, 52.0));
+        let right = w * 0.63 * (1.0 - 0.035 * sway(t, 54.0));
+        c = scenery(c, p, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0),
+                                                            3.0 * sway(t, 184.0) + climb * 0.78),
+                    w * 0.40, -8.0 - 0.4 * sway(t, 214.0), vec3(0.0, 0.0, 768.0), false, 0.6, 1.0);
+        c = scenery(c, p, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0),
+                                                           3.0 * sway(t, 196.0) + climb * 0.80),
+                    w * 0.30, 10.0 - 0.4 * sway(t, 228.0), vec3(768.0, 0.0, 768.0), false, 0.66,
+                    1.0);
+        c = scenery(c, p, screen * vec2(-0.26, 0.42) + vec2(0.0, climb * 0.88)
+                        + screen * 0.008 * vec2(-sway(t, 105.0), sway(t, 84.0)),
+                    left, -9.0, vec3(1536.0, 0.0, 512.0), false, 0.62, 0.92);
+        c = scenery(c, p, screen * vec2(0.68, 0.40) + vec2(0.0, climb * 0.88)
+                        + screen * 0.008 * vec2(sway(t, 108.0), sway(t, 86.0)),
+                    right, 12.0, vec3(1536.0, 0.0, 512.0), true, 0.62, 0.92);
+        c = ground(c, p - vec2(0.0, climb), screen, art_place());
+    }
+
+    let far = length(p - vec2(art_place().x + art_place().z * 0.5, screen.y * 0.574 + climb))
         / (0.62 * max(screen.x, screen.y));
     let bark = vec3(0.420, 0.314, 0.251);
     c = mix(c, mix(vec3(0.847, 0.816, 0.682), bark, clamp(far / 0.42, 0.0, 1.0)),
-            select(mix(0.09, 0.0, clamp((far - 0.42) / 0.58, 0.0, 1.0)),
-                   mix(0.16, 0.09, far / 0.42), far < 0.42));
+            (1.0 - pan) * select(mix(0.09, 0.0, clamp((far - 0.42) / 0.58, 0.0, 1.0)),
+                                 mix(0.16, 0.09, far / 0.42), far < 0.42));
     // A dither hides the banding of the dark gradients.
-    c += (hash(floor(input.uv * u.size)) - 0.5) / 255.0;
+    c += (hash(floor(uv * u.size)) - 0.5) / 255.0;
     return vec4(to_linear(max(c, vec3(0.0))), 1.0);
+}
+
+fn art_place() -> vec4<f32> {
+    return u.params[1];
 }

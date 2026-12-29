@@ -71,8 +71,39 @@
                                 commands)
                     (lambda (a b) (> (car a) (car b))))))))))
 
+;; What the list offers of the query grammar's scopes besides the configured actions.
+(define filters
+  '(("games" "Games" "sports_esports" "Filter to games")
+    ("steam" "Steam" "videogame_asset" "Filter to Steam games")
+    ("files" "Files" "folder" "Search files")
+    ("projects" "Projects" "code" "Filter to projects")
+    ("mail" "Mail" "mail" "Filter to mail")
+    ("cal" "Calendar" "calendar_month" "Filter to events")
+    ("clip" "Clipboard" "content_paste" "Filter to clipboard history")
+    ("emoji" "Emoji" "mood" "Filter to emoji")))
+
+(define (autocompletes? command)
+  (equal? (car (get command 'command)) "autocomplete"))
+
+;; COMMANDS with the filters that ACTIONS, the configured ones, leave out, after the last
+;; filter there is.
+(define (with-filters commands actions)
+  (let* ((extra (filter-map
+                 (match-lambda
+                   ((keyword name icon description)
+                    (let ((command (list "autocomplete" keyword)))
+                      (and (not (any (lambda (action) (equal? (get action 'command) command))
+                                     actions))
+                           `((name . ,name) (description . ,description) (icon . ,icon)
+                             (command . ,command) (keyword . ,keyword) (accept-args . #f)
+                             (enabled . #t) (dangerous . #f))))))
+                 filters))
+         (after (or (find-tail autocompletes? (reverse commands)) '())))
+    (append (reverse after) extra (drop commands (length after)))))
+
 (define (rank-commands settings query)
-  (rank (available settings) (query-text query) (assq-ref settings 'fuzzy-actions)))
+  (rank (with-filters (available settings) (assq-ref settings 'actions))
+        (query-text query) (assq-ref settings 'fuzzy-actions)))
 
 ;; (values ARGUMENTS #f) or (values #f MESSAGE).
 (define (parse-arguments text)
