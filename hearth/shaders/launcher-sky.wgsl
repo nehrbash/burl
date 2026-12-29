@@ -528,9 +528,9 @@ fn spectral(dst: vec4<f32>, image: texture_2d<f32>, uv: vec2<f32>, period: f32, 
 }
 
 fn meteor(dst: vec4<f32>, p: vec2<f32>, screen: vec2<f32>) -> vec4<f32> {
-    // The streak starts when the reveal is well under way.
-    let t = clock() - 0.35;
-    if t < 0.0 || t > 1.04 {
+    // It falls once the climb is over.
+    let t = (clock() - 0.65) / 0.75;
+    if t < 0.0 || t > 1.0 {
         return dst;
     }
     let dice = u.params[1].y;
@@ -544,18 +544,18 @@ fn meteor(dst: vec4<f32>, p: vec2<f32>, screen: vec2<f32>) -> vec4<f32> {
     }
     start *= screen;
     finish *= screen;
-    let s = clamp((t - 0.14) / 0.9, 0.0, 1.0);
-    let head = mix(start, finish, s * s);
+    let head = mix(start, finish, t);
     let back = -normalize(finish - start);
-    let span = screen.x * 0.30;
+    // The tail grows out of the head and burns away behind it.
+    let span = screen.y * 0.16 * sin(t * 0.5 * TAU) + 1.0;
     let rel = p - head;
     let along = dot(rel, back);
     let across = abs(rel.x * back.y - rel.y * back.x);
-    if along < 0.0 || along > span {
-        return dst;
-    }
-    let fade = min(t / 0.14, 1.0) * clamp(1.0 - (t - 0.66) / 0.38, 0.0, 1.0);
-    let alpha = 0.7 * pow(1.0 - along / span, 1.6) * fade * clamp(1.3 - across, 0.0, 1.0);
+    let fade = smoothstep(0.0, 0.2, t) * (1.0 - smoothstep(0.55, 1.0, t));
+    let tail = clamp(1.0 - along / span, 0.0, 1.0) * step(0.0, along);
+    let core = tail * tail * clamp(1.6 * tail + 0.4 - across, 0.0, 1.0);
+    let glow = 0.5 * exp(-dot(rel, rel) / 14.0);
+    let alpha = clamp(0.6 * core + glow, 0.0, 1.0) * fade;
     return over(dst, vec4(vec3(0.953, 0.906, 0.788) * alpha, alpha));
 }
 

@@ -1466,17 +1466,6 @@
                              (else (list (page-nodes model section))))))
             left top width height))))))))
 
-;; Over the tree and its orbs, under the books.
-(define (vignette-nodes width height)
-  (let* ((radius (* 0.58 (max width height)))
-         (bark (lambda (at alpha) (vector at (rgba '(47 33 23) alpha)))))
-    (rect-node "tree-vignette" (- (/ width 2) radius) (- (* 0.46 height) radius)
-               (* 2 radius) (* 2 radius) #(1.0 1.0 1.0 1.0)
-               #:extra `((order . 1)
-                         (gradient . ((kind . "radial")
-                                      (stops . ,(vector (bark 0 0) (bark 0.58 0)
-                                                        (bark 1 0.58)))))))))
-
 ;; Uncaptured, Escape hides the surface before an open menu or field can take it.
 (define (capturing-escape model nodes)
   (if (equal? (dashboard-open-section model) "settings")
@@ -1510,7 +1499,6 @@
             (append-map (lambda (action index)
                           (root-nodes model action index ax ay aw ah))
                         actions (iota (length actions)))
-            (vignette-nodes width height)
             (ember-nodes model ax ay aw ah)
             (close-nodes width height)
             (leaving-nodes model width height)

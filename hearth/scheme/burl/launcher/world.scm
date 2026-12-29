@@ -69,7 +69,7 @@
                 (opening? . ,(eq? home 'sky))
                 (width . 1280) (height . 720) (viewport-at . #f) (capabilities . #f)
                 (layers . ,(make-hash-table)) (wake . #f) (hover . #f) (parked . ())
-                (spec . #f) (guest-hooks . ,guest-hooks) (spawn . ,spawn)
+                (spec . #f) (late? . #f) (guest-hooks . ,guest-hooks) (spawn . ,spawn)
                 (guest . #f) (guest-pending? . #f) (workers . ()) (guest-send . #f)
                 (home-send . #f)))
     (add-room! w home hooks model)
@@ -251,6 +251,8 @@
          (put! w 'hover #f)
          (put! w 'opening? #f)
          (start-pan! w)
+         ;; A resting panel ticks seldom, so `now' may be long past.
+         (put! w 'late? #t)
          #t)))
 
 (define (other id) (if (eq? id 'sky) 'tree 'sky))
@@ -383,10 +385,15 @@
               (with (with node 'color clear) 'transitions `((color . ,(get w 'ms)))))
              ((graph-of node)
               => (lambda (graph)
-                   ;; A closing graph carries its own fade.
-                   (if (and spec (not (get w 'shut)) (not (get w 'opening?)))
-                       (with node 'graph (with graph 'fade spec))
-                       node)))
+                   ;; The pan would bring the cut at the graph's own edge into view.
+                   (let ((graph (if (resting? w)
+                                    graph
+                                    (with graph 'bleed (* pan-heights (get w 'height))))))
+                     ;; A closing graph carries its own fade.
+                     (with node 'graph
+                           (if (and spec (not (get w 'shut)) (not (get w 'opening?)))
+                               (with graph 'fade spec)
+                               graph)))))
              (else node))))
        nodes))
 
@@ -588,6 +595,11 @@
 (define (panel-tick! w time)
   (put! w 'now time)
   (unless (get w 'born) (put! w 'born time))
+  (when (get w 'late?)
+    (put! w 'late? #f)
+    (when (get w 'since)
+      (put! w 'since time)
+      (wake-at! w (+ time (min arrival-ms (get w 'ms))))))
   (let ((changed? #f))
     (define (mark! value) (when value (set! changed? #t)))
     (when (and (get w 'wake) (>= time (get w 'wake)))
@@ -599,6 +611,7 @@
            (guarded "guest start" (lambda () (start-guest! w)))
            (mark! #t))
           ((get w 'guest) (mark! (and (guest-messages! w) (visible? w (get w 'guest))))))
+    (call w 'sky 'hold (not (resting? w)))
     (for-each (lambda (id) (mark! (and (call w id 'tick time) (visible? w id))))
               '(sky tree))
     (mark! (call w 'sky 'fly time (and (resting? w) (eq? (get w 'at) 'sky))))

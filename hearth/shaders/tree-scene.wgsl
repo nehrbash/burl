@@ -169,6 +169,10 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     c = mix(c, mix(vec3(0.847, 0.816, 0.682), bark, clamp(far / 0.42, 0.0, 1.0)),
             (1.0 - pan) * select(mix(0.09, 0.0, clamp((far - 0.42) / 0.58, 0.0, 1.0)),
                                  mix(0.16, 0.09, far / 0.42), far < 0.42));
+    // The frame's edges darken; it belongs to the lens, so it fades instead of sinking.
+    let rim = length(p - screen * vec2(0.5, 0.46)) / (0.58 * max(screen.x, screen.y));
+    c = mix(c, vec3(0.184, 0.129, 0.090),
+            0.58 * (1.0 - pan) * clamp((rim - 0.58) / 0.42, 0.0, 1.0));
     // A dither hides the banding of the dark gradients.
     c += (hash(floor(uv * u.size)) - 0.5) / 255.0;
     return vec4(to_linear(max(c, vec3(0.0))), 1.0);

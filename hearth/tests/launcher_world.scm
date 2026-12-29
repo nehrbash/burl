@@ -14,7 +14,8 @@
 
 (define now 1000)
 (define (with key value alist) (acons key value (alist-delete key alist)))
-(define (sky-model)
+;; BUILT? is whether its graph was laid out before the world opened.
+(define* (sky-model #:key (built? #t))
   (let ((model (make-launcher-ui "apps" #:clock (lambda () now) #:phase 0.5)))
     (launcher-message! model
       '(("type" . "nodes") ("source" . "apps")
@@ -22,6 +23,7 @@
                      (("id" . "b") ("kind" . "app") ("label" . "Editor") ("data" . ()))))
         ("edges" . #(#("a" "b")))))
     (launcher-message! model '(("type" . "ready")))
+    (when built? ((assq-ref sky-room 'tick) model now))
     model))
 (define sky (with 'specs (const '()) (with 'make sky-model sky-room)))
 (define tree (with 'specs (const '()) (with 'make (lambda () (make-fixture)) tree-room)))
@@ -126,6 +128,16 @@
 (check (= 0 (count (lambda (_) (set! now (+ now 20)) (panel-tick! w now)) (iota 20)))
        "the resting sky repaints")
 
+;; A graph whose data comes during the climb is laid out once the camera rests.
+(let ((w (make-world 'sky (sky-model #:built? #f) #:hooks sky #:guest-hooks rooms)))
+  (panel-start! w (const #t))
+  (panel-tick! w now)
+  (panel-viewport! w 1920 1080)
+  (run! w 300)
+  (check (and (world-moving? w) (not (node w "graph"))) "a graph stalls the climb")
+  (run! w 400)
+  (check (node w "graph") "the held graph never comes"))
+
 ;; A filter flies to its planet, and closing on the way holds the view where it was.
 (let ((w (open 'sky)))
   (define (shader field) (assq-ref (ui-field (node w "sky") "shader") field))
@@ -187,7 +199,17 @@
 (check (not (world-moving? home)) "the dashboard pans on opening")
 (run! home 900)
 (check (node home "orb-media") "the tree did not grow")
+(set! now (+ now 400))
 (panel-activate! home "tree-trunk" (const #t))
+(run! home 300)
+(check (world-moving? home) "a climb out of a long rest is cut short")
+;; What fills the frame would show its edge as it slid with a room.
+(check (not (any (lambda (n)
+                   (let ((bounds (ui-field n "bounds")))
+                     (and bounds (equal? "room-tree" (ui-field n "parent"))
+                          (>= (vector-ref bounds 2) 1920) (>= (vector-ref bounds 3) 1080))))
+                 (scene home)))
+       "a layer as large as the frame moves with the tree")
 (check (eq? 'sky (world-at home)) "the trunk does not lead up")
 (run! home 700)
 (check (node home "search-box") "the guest launcher is not drawn")
