@@ -167,6 +167,20 @@
               (check (key-panel (car entry)) (string-append (car entry) " opens a panel")))
             (status-icons full now '() both)))
 
+(let* ((white '(255 255 255 255)) (red '(240 70 70 255))
+       (drawn (lambda (id . pixels)
+                (let ((s (bar-nodes #:monitor "DP-1" #:width 60 #:height 1440 #:clock clock #:now-ms now
+                                    #:services (services
+                                                (cons "tray" (envelope "tray" `(("items" . #((("id" . ,id)
+                                                  ("icon" . (("width" . 2) ("height" . 1)
+                                                             ("rgba" . ,(list->vector (concatenate pixels)))))))))))))))
+                  (list (and (get (get (node* s "tray:0:icon") 'image) 'asset) #t)
+                        (and (node* s "tray:0:icon:dot") #t))))))
+  (check (equal? '(#t #f) (drawn "discord_status_icon_1" white white)) "a coarse bitmap gives way to the app's mark")
+  (check (equal? '(#t #t) (drawn "discord_status_icon_1" white red)) "the mark keeps the app's unread dot")
+  (check (equal? '(#f #f) (drawn "discord_status_icon_1" red red)) "a picture that is not a dotted mark stays")
+  (check (equal? '(#f #f) (drawn "other" white white)) "other apps keep their own icon"))
+
 ;; Hover
 (define (target key . services) (hover-target key (cons (cons "hyprland" hypr) services) now))
 (check (equal? "wheel" (get (node* scene "bar-bg") 'input)) "the whole bar takes the wheel")

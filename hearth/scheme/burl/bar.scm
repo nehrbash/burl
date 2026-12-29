@@ -428,10 +428,12 @@
          (let* ((sx (+ x (* 9 s))) (sy (+ y card-h (* -0.45 socket-size s)))
                 (icon (assoc-ref icons (or (assoc-ref classes name) ""))))
            (append
-            (list (asset-node (key "occupied") "socket.png" sx sy (* 22 s) (* 22.7 s)))
+            (list (asset-node (key "occupied") "socket.png" (- sx (* 1.375 s)) (- sy (* 1.375 s))
+                              (* 24.75 s) (* 24.75 s)))
             (if (pair? icon)
+                ;; At 16 a 48px icon halves exactly on a 1.5x output.
                 (list `((key . ,(key "app")) (kind . "image")
-                        (bounds . ,(box (+ sx (* 3.5 s)) (+ sy (* 3.5 s)) (* 15 s) (* 15 s)))
+                        (bounds . ,(box (+ sx (* 3 s)) (+ sy (* 3 s)) (* 16 s) (* 16 s)))
                         (image . ,icon)))
                 (centred-text (key "count") (number->string (field workspace "windows"))
                               (+ sx (* 11 s)) (+ sy (* 11 s)) (* 10 s) parchment))))
@@ -519,11 +521,40 @@
                 (vector? rgba) (= (vector-length rgba) (* 4 w h))
                 icon)))))
 
-;; (INDEX . ICON) for each drawable tray item, INDEX its place in the inventory.
+;; Apps whose tray bitmap is too small for the bar, by the start of their item's id.
+(define tray-marks
+  '(("Slack_status_icon" . "tray/slack.png") ("discord_status_icon" . "tray/discord.png")))
+(define smallest-sharp-icon 40)
+
+;; The colour of the dot an app painted on its white ICON, 'none when it is plain, or #f
+;; for any other picture. Both apps put the dot in the right half.
+(define (tray-dot icon)
+  (let* ((width (field icon "width")) (rgba (field icon "rgba")) (count (quotient (vector-length rgba) 4)))
+    (let loop ((i 0) (left width) (n 0) (r 0) (g 0) (b 0))
+      (if (< i count)
+          (let* ((at (* 4 i)) (red (vector-ref rgba at)) (green (vector-ref rgba (+ at 1)))
+                 (blue (vector-ref rgba (+ at 2))))
+            (if (and (> (vector-ref rgba (+ at 3)) 200)
+                     (> (- (max red green blue) (min red green blue)) 90))
+                (loop (+ i 1) (min left (remainder i width)) (+ n 1) (+ r red) (+ g green) (+ b blue))
+                (loop (+ i 1) left n r g b)))
+          (cond ((zero? n) 'none)
+                ((>= left (* 0.4 width)) (wood (/ r n) (/ g n) (/ b n)))
+                (else #f))))))
+
+;; (ASSET . DOT) for an item drawn from its mark, DOT as `tray-dot` returns it, else #f.
+(define (tray-mark item icon)
+  (let ((mark (find (lambda (mark) (string-prefix? (car mark) (or (field item "id") ""))) tray-marks)))
+    (and mark
+         (< (max (field icon "width") (field icon "height")) smallest-sharp-icon)
+         (let ((dot (tray-dot icon))) (and dot (cons (cdr mark) dot))))))
+
+;; (INDEX ICON . MARK) for each drawable tray item, INDEX its place in the inventory.
 (define (tray-entries tray)
   (let* ((items (vector->items (field tray "items")))
          (entries (filter-map (lambda (index item)
-                                (let ((icon (tray-icon item))) (and icon (cons index icon))))
+                                (let ((icon (tray-icon item)))
+                                  (and icon (cons* index icon (tray-mark item icon)))))
                               (iota (length items)) items)))
     (take entries (min 6 (length entries)))))
 
@@ -556,6 +587,20 @@
       (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink #:spacing 1)
       (centred-text "clock:meridiem" meridiem cx (+ top 163) 16 clock-ink)))))
 
+(define (tray-picture-nodes key entry cx y)
+  (match entry
+    ((_ icon . #f)
+     (list `((key . ,key) (kind . "image") (bounds . ,(box (- cx 10) (- y 10) 20 20))
+             (image . ,(image-value icon)))))
+    ((_ icon asset . dot)
+     (cons (asset-node key asset (- cx 10) (- y 10) 20 20)
+           (if (eq? dot 'none)
+               '()
+               (list (rect-node (string-append key ":rim") (+ cx 2.5) (- y 11.5) 10 10 card-backing
+                                '(radius . 5.0))
+                     (rect-node (string-append key ":dot") (+ cx 4) (- y 10) 7 7 dot
+                                '(radius . 3.5))))))))
+
 (define (tray-nodes entries cx first-y motion)
   (let ((keys (map (lambda (entry) (format #f "tray:~a" (car entry))) entries))
         (tops (map (lambda (place) (+ first-y (* place tray-step))) (iota (length entries)))))
@@ -565,12 +610,9 @@
       (map (lambda (key) (string-append key ":slot")) keys)
       (map (lambda (y) (box (- cx 22) (- y 22) 44 44)) tops)
       (map (lambda (key entry y)
-             (list (asset-node (string-append key ":socket") "socket.png" (- cx 16) (- y 16) 32 33)
-                   `((key . ,(string-append key ":icon")) (kind . "image")
-                     (bounds . ,(box (- cx 10) (- y 10) 20 20))
-                     (image . ,(image-value (cdr entry))))
-                   (rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t)
-                              '(radius . 18.0))))
+             `(,(asset-node (string-append key ":socket") "socket.png" (- cx 18) (- y 18) 36 36)
+               ,@(tray-picture-nodes (string-append key ":icon") entry cx y)
+               ,(rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t) '(radius . 18.0))))
            keys entries tops)))))
 
 (define (focus-nodes state now-ms cx top)

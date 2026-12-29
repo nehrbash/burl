@@ -231,6 +231,11 @@ for (const [name, selected] of [["idle", false], ["selected", true]]) {
 cardEdge().write("card-edge.png", 2);
 cardFrame().write("card-frame.png", 2);
 eye().write("focused-eye.png", 2);
-socket(new Canvas(32, 33), 0, 0, 32).write("socket.png", 2);
+// The clear margin keeps the rim whole: the renderer does not sample an image to its edge.
+socket(new Canvas(36, 36), 2, 2, 32).write("socket.png", 2);
 seal(false).write("special-seal-idle.png", 2);
 seal(true).write("special-seal-active.png", 2);
+for (const name of ["slack", "discord"]) {
+  execFileSync("rsvg-convert", ["-w", "60", "-h", "60", "-o", join(out, `tray/${name}.png`),
+    join(out, `tray/${name}.svg`)]);
+}
