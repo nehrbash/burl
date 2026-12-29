@@ -9,7 +9,7 @@ logical size, for scaled outputs.
 
 ## Native geometry
 
-Runtime tokens: strip width 60, padding 10, card width 40, card height 60, row gap 12; seven normal workspaces. `showWindows=true`, `occupiedBg=false`. The current 1440-high composition places workspace origins at x=12 and y=167,239,324,396,481,553,625. Heights are 60,73,60,73,60,60,60. Position includes the actual logo, special-workspace and lower-control layout; it is not a fixed universal top margin.
+Runtime tokens: strip width 60, padding 10, card width 40, card height 60, row gap 12; six normal workspaces. `showWindows=true`, `occupiedBg=false`. The column starts below the logo and shrinks to fit above the lower controls.
 
 Painter order within each workspace:
 

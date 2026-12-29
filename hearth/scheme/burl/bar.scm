@@ -27,7 +27,7 @@
 ;; tray, clock and status glyphs. Hearth supplies the layer renderer; this
 ;; controller owns the scene and its liveness ping.
 
-(define shown-workspaces 7)
+(define shown-workspaces 6)
 (define max-envelope-age-ms 15000)
 (define ping-interval-ms 250)
 (define windows-interval-ms 1000)
