@@ -15,8 +15,7 @@
   #:export (workspace-windows make-workspace-ui workspace-nodes workspace-data
             workspace-activate! workspace-input! workspace-tick! workspace-closed?
             workspace-capabilities! workspace-limbs
-            bough-shader bough-slot bough-gather bough-seed bough-growth-share
-            leafy-tips pack-tip random-at ambient? max-windows panel-height))
+            bough-slot bough-seed random-at ambient?))
 
 (define max-windows 8)
 

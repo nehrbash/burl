@@ -41,7 +41,8 @@
 (define scene (build 60 1440 (services)))
 (check (= (length (keys scene)) (length (delete-duplicates (keys scene)))) "node keys are unique")
 (for-each (lambda (n) (check (<= (string-length (get n 'key)) 128) "keys fit the wire limit")) (vector->list scene))
-(check (node* scene "ws:12:eye") "the focused active workspace shows the eye")
+(check (not (equal? (get (node* scene "ws:12:tag") 'color) (get (node* scene "ws:4:tag") 'color)))
+       "the focused active workspace's numeral is not marked")
 (check (node* scene "ws:4:other") "a workspace shown elsewhere is marked")
 
 ;; Application icons

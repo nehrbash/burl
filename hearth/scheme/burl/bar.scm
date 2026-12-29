@@ -441,8 +441,10 @@
                 (index (modulo (- id 1) deck-cards))
                 (label (format #f "~@r" id))
                 (letters (string-fold (lambda (c sum) (+ sum (if (char=? c #\I) 4 8))) 0 label))
-                (tag-w (* s (max 11 (+ 4 letters)))) (tag-h (* 12 s))
-                (tag-x (- (+ bx w (* -2 s)) tag-w)) (tag-y (+ by (* 2 s))))
+                (focused? (and active? (eq? #t (field me "focused"))))
+                ;; Over the card's top edge, off its figure and clear of the socket above.
+                (tag-w (* s (+ 10 letters))) (tag-h (* 12 s))
+                (tag-x (- (+ bx (/ w 2)) (/ tag-w 2))) (tag-y (- by (* 9 s))))
            (append
             (list (if active?
                       (asset-node (key "shadow") "card-shadow.png"
@@ -463,15 +465,14 @@
                                   (- bx (* 6 s)) (- by (* 6 s)) (* 56 s) (* 78 s))
                       (asset-node (key "frame") "card-edge.png" bx by w h))
                   (rect-node (key "tag") tag-x tag-y tag-w tag-h
-                             (if active? (wood 33 23 40 0.87) (wood 21 18 28 0.87))
-                             `(radius . ,(f (* 3 s)))))
+                             (if focused? (wood 226 190 118) (wood 20 14 11))
+                             `(radius . ,(f (* 4 s)))
+                             `(border . ((width . 1)
+                                         (color . ,(wood 217 180 110 (if active? 1 0.5)))))))
             (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 s)
-                          (if active? (wood 255 240 190) (wood 232 200 125))
-                          #:family "Burl Numerals" #:weight 900)
-            (if (and active? (eq? #t (field me "focused")))
-                (list (asset-node (key "eye") "focused-eye.png"
-                                  (+ x (* 3 s)) (- y (* 13 s)) (* 30 s) (* 19 s)))
-                '())))
+                          (cond (focused? (wood 34 22 14)) (active? (wood 255 240 190))
+                                (else (wood 232 200 125)))
+                          #:family "Burl Numerals" #:weight 900)))
          (let* ((bare (if (string-prefix? "special:" name) (substring name 8) name))
                 (icon (special-workspace-icon bare))
                 (cx (+ x (/ card-w 2))) (cy (+ y (/ card-h 2))))

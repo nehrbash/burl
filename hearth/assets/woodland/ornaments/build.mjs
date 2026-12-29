@@ -255,28 +255,6 @@ function socket(c, x, y, d) {
   return c;
 }
 
-function eye() {
-  const c = new Canvas(30, 19);
-  c.translate(15, 9.5);
-  Object.assign(c, { fillStyle: bark.edge, strokeStyle: parchment, lineWidth: 1 });
-  c.beginPath();
-  c.moveTo(-12, 0);
-  c.quadraticCurveTo(0, -10, 12, 0);
-  c.quadraticCurveTo(0, 10, -12, 0);
-  c.closePath(); c.fill(); c.stroke();
-  ring(c, 0, 0, 3.5, parchment, 1);
-  c.fillStyle = parchment;
-  diamond(c, 0, 0, 1.5, 2.5); c.fill();
-  c.beginPath();
-  for (const side of [-1, 1]) {
-    c.moveTo(0, side * 6); c.lineTo(0, side * 9);
-    c.moveTo(-7, side * 5); c.lineTo(-9, side * 7);
-    c.moveTo(7, side * 5); c.lineTo(9, side * 7);
-  }
-  c.stroke();
-  return c;
-}
-
 const amethyst = "#bea9de";
 // Twelve notches inside the active seal's ring.
 const notches = Array.from({ length: 12 }, (_, i) => {
@@ -291,7 +269,6 @@ cardEdge();
 cardShadow();
 timerRings();
 cardFrame().write("card-frame.png", 2);
-eye().write("focused-eye.png", 2);
 // The clear margin keeps the rim whole: the renderer does not sample an image to its edge.
 socket(new Canvas(36, 36), 2, 2, 32).write("socket.png", 2);
 hollow("special-seal-idle.png", 40, 40, 20);

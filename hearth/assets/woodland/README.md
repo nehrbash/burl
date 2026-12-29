@@ -16,11 +16,8 @@ Painter order within each workspace:
 1. `card-niche.png`, an opening in the bark, under a card; `card-shadow.png` under the active one, which stands proud.
 2. The card's figure from `cards.png`, centred in a 40×60 slot with horizontal offset -2: 44×66 when active, 34×51 and etched otherwise.
 3. `card-frame.png` 6px around the active card, or `card-edge.png`, the niche's shade and a hairline, on any other. Only the active card is ornate, so the bar has one focal point.
-4. Badge at the card's top right, and the other-monitor marker.
-5. Focused-monitor eye at (3,-13), 30×19; shown only when both active and focused.
-6. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
-
-Badge: top/right inset 2, height 12, width max(11,text width+4). Qt inherited font, 10px bold; this host resolves sans to DejaVu Sans. Active fill #dd211728 and text #fff0be; idle fill #dd15121c and text #e8c87d. Global configured font default is GoogleSansFlex, but the TarotCard badge does not bind Tokens.font.
+4. Numeral on a brass-edged plate over the card's top edge, clear of its figure, and the other-monitor marker. The plate is solid brass when the workspace is both active and focused.
+5. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
 
 Other-monitor marker: right inset 1, width 3, height 24, vertically centered, dark rim; inner accent width 1 and height 22. Accent is the monitor's primary/secondary/tertiary palette slot. Active status, focus status, occupancy and other-monitor status are independent.
 
@@ -35,7 +32,9 @@ Other-monitor marker: right inset 1, width 3, height 24, vertically centered, da
 - Openings cut into the trunk, at 2× with a 4px clear margin the lit lower lip spills into: `card-niche.png` 38×55 and `special-seal-{idle,active}.png` 40×40. Their floors are translucent, so the grain runs through.
 - `ebony-panel.png`: the inlay behind the controls, 60×100 at 2×; `panel-nodes` in `bar.scm` stretches its middle 20px. `divider.png` 44×8 parts the groups on it.
 - `timer-rings.png`: the focus timer's 25 steps in 36px cells at 2×, work above breaks.
-- Ornaments, at 2×: `card-frame.png` 56×78, `card-edge.png` 34×51, `focused-eye.png` 30×19, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
+- `bough.png` and `bough-growth.png`: the painted limb and how far along its growth each part comes, from `assets/images/tree/rendered/sidebar-bough{,-growth}.png`. `limb.wgsl` bends them into the window switcher's limbs and lists the twigs' ends.
+- `vine-bark.png`: (420,180)–(660,1420) of `sidebar-trunk.png` there, for the vines of `wreath.wgsl`.
+- Ornaments, at 2×: `card-frame.png` 56×78, `card-edge.png` 34×51, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
 
 Woodland bark colours are #6b5040/#4a3425/#2f2117; parchment is #f3e7c9/#ead9b5/#d9c391. The dashboard's cradles use bark and parchmentEdge.
 

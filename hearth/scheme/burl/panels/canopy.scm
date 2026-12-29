@@ -1,5 +1,5 @@
-;; Every workspace's bough at once, grown out of its card on the bar with each window as a
-;; node, and vines that twine round the chosen window's preview: the window switcher for a
+;; Every workspace's limb at once, grown out of its card on the bar with each window set into
+;; it, and vines that twine round the chosen window's preview: the window switcher for a
 ;; held Alt+Tab, or left open to browse.
 (define-module (burl panels canopy)
   #:declarative? #f
@@ -49,42 +49,48 @@
                                         placed)
                             (lambda (a b)
                               (string<? (assq-ref a 'address) (assq-ref b 'address))))))
-         (sort names (lambda (a b)
-                       (let* ((at (lambda (name) (assoc-ref places name)))
-                              (both? (and (at a) (at b)))
-                              (x (if both? (at a) (workspace-order a)))
-                              (y (if both? (at b) (workspace-order b))))
-                         (or (< x y) (and (= x y) (string<? a b)))))))))
+         (in-card-order names places))))
+
+(define (in-card-order names places)
+  (sort names (lambda (a b)
+                (let* ((at (lambda (name) (assoc-ref places name)))
+                       (both? (and (at a) (at b)))
+                       (x (if both? (at a) (workspace-order a)))
+                       (y (if both? (at b) (workspace-order b))))
+                  (or (< x y) (and (= x y) (string<? a b)))))))
 
 (define bar-width 60)
+(define limb-inset 8)                   ; how far over the bar a limb starts
 (define edge-gap 56)
 (define grow-ms 620)
 (define settle-ms 400)
 (define vines-ms 1500)
 
-;; The top and height of the band each of COUNT boughs has on a screen HEIGHT tall, the
-;; whole crown a little above the middle.
+;; The top and height of the band each of COUNT limbs ends in on a screen HEIGHT tall, the
+;; whole crown above the middle, where the cards are.
 (define (bands count height)
-  (let ((band (min 176 (/ (- height (* 2 edge-gap)) (max 1 count)))))
-    (values (max edge-gap (- (* 0.47 height) (/ (* band count) 2))) band)))
+  (let ((band (min 128 (/ (- height (* 2 edge-gap)) (max 1 count)))))
+    (values (max edge-gap (- (* 0.4 height) (/ (* band count) 2))) band)))
 
 ;; How far out the bough in ROW of COUNT starts to bear windows: the middle ones furthest.
 (define (crown-reach row count room)
   (* (min 150 (* 0.12 room)) (sin (* 3.1416 (/ (+ row 1/2) (max 1 count))))))
 
-;; (X Y) per window of bough NAME, OUT along it and as wide as ROOM allows, from the trunk's
-;; outer edge and the bough's own middle.
-(define (bough-tips name count band out room)
+;; How far along the limb of workspace NAME each of its COUNT windows is, and how long the
+;; limb is, OUT further than it need be and with ROOM across for the last window.
+(define (limb-span name count out room)
   (let* ((seed (bough-seed name))
-         (swing (max 18 (min 58 (- (/ band 2) 74))))
-         (start (+ bar-width (if (= count 1) 170 130) out (* 60 (random-at (+ seed 5)))))
-         (step (min 140 (/ (- room start) (max 1 (- count 1))))))
-    (map (lambda (i)
-           (let ((at (+ seed (* i 31))))
-             (list (+ start (* i step) (* (min 16 (/ step 5)) (random-at at)))
-                   (* (if (even? (+ i seed)) -1 1)
-                      (- swing (* 0.18 swing (random-at (+ at 77))))))))
-         (iota count))))
+         (start (+ 210 out (* 50 (random-at (+ seed 5)))))
+         (step (min 146 (/ (- room bar-width start) (max 1 (- count 1)))))
+         (alongs (map (lambda (i)
+                        (+ start (* i step) (* (min 16 (/ step 5)) (random-at (+ seed (* i 31))))))
+                      (iota count))))
+    (values alongs (+ (if (pair? alongs) (last alongs) (+ 130 out)) 170))))
+
+;; The height of a limb ALONG it, from ROOT at the bar to END; limb.wgsl has the same curve.
+(define (limb-y root end length along)
+  (let ((t (max 0 (min 1 (/ (+ along limb-inset) (+ length limb-inset) 0.8)))))
+    (+ root (* (- end root) t t (- 3 (* 2 t))))))
 
 ;;; State
 
@@ -97,7 +103,7 @@
   (windows canopy-windows)              ; every bough's, in the order drawn
   (recent recent)                       ; their places, most recently focused first
   (selected canopy-selected set-selected!)
-  (viewport viewport set-viewport!)
+  (viewport measured-viewport set-viewport!) ; #f until the host has said
   (shaders? shaders? set-shaders!)
   (icons icons)
   (previews previews)
@@ -138,9 +144,11 @@
          (hold (and hold (fresh? hold) (read-hold hold) hold)))
     (%make-canopy boughs places windows recent
                   (match recent (() #f) ((only) only) ((_ previous . _) previous))
-                  '(1280 . 720) #f
+                  #f #f
                   (if lookup (make-app-icons lookup) (make-app-icons))
                   (make-previews) #f #f '() hold 1 dispatch #f)))
+
+(define (viewport model) (or (measured-viewport model) '(1280 . 720)))
 
 (define (close! model)
   (when (hold model)
@@ -192,26 +200,40 @@
            (let ((number (string->number name)))
              (+ 154 (* 78 (- (min (or number 7) 8) 1)))))))
 
-;; Per bough: (NAME FIRST-INDEX MIDDLE BAND TIPS ROOT), the tips' Y from the bough's middle.
-(define (placed-boughs model)
-  (let ((boughs (canopy-boughs model)) (room (bough-room model)))
-    (call-with-values (lambda () (bands (length boughs) (cdr (viewport model))))
+;; Per card on the bar, windows or none: (NAME FIRST-INDEX END BAND TIPS ROOT LENGTH), the
+;; tips as (X Y).
+(define (limbs model)
+  (let* ((boughs (canopy-boughs model)) (room (bough-room model))
+         (names (in-card-order (delete-duplicates
+                                (append (map car boughs)
+                                        (map number->string (iota shown-workspaces 1))))
+                               (places model)))
+         (rows (length names)))
+    (call-with-values (lambda () (bands rows (cdr (viewport model))))
       (lambda (top band)
-        (let loop ((rest boughs) (first 0) (row 0))
+        (let loop ((rest names) (first 0) (row 0))
           (match rest
             (() '())
-            (((name . windows) . more)
-             (let ((count (length windows)))
-               (cons (list name first (+ top (* band (+ row 1/2))) band
-                           (bough-tips name count band (crown-reach row (length boughs) room) room)
-                           (card-y model name))
-                     (loop more (+ first count) (+ row 1)))))))))))
+            ((name . more)
+             (let ((count (length (or (assoc-ref boughs name) '())))
+                   (root (card-y model name)) (end (+ top (* band (+ row 1/2)))))
+               (call-with-values
+                   (lambda () (limb-span name count (crown-reach row rows room) room))
+                 (lambda (alongs length)
+                   (cons (list name first end band
+                               (map (lambda (along)
+                                      (list (+ bar-width along) (limb-y root end length along)))
+                                    alongs)
+                               root length)
+                         (loop more (+ first count) (+ row 1)))))))))))))
+
+;; The limbs that bear windows, which `canopy-tips' numbers.
+(define (placed-boughs model)
+  (filter (lambda (limb) (pair? (fifth limb))) (limbs model)))
 
 ;; (X Y BOUGH) of every window, in the order drawn.
 (define (canopy-tips model)
-  (append-map (match-lambda*
-                (((_ _ middle _ tips _) row)
-                 (map (match-lambda ((x y) (list x (+ middle y) row))) tips)))
+  (append-map (lambda (limb row) (map (match-lambda ((x y) (list x y row))) (fifth limb)))
               (placed-boughs model) (iota (length (canopy-boughs model)))))
 
 ;; The window beside the chosen one on its bough, or the nearest on the next bough over.
@@ -234,90 +256,66 @@
 
 ;;; Drawing
 
-(define (chunks items size)
-  (if (> (length items) size)
-      (cons (take items size) (chunks (drop items size) size))
-      (list items)))
-
-;; The trunk's edge, where the boughs leave it, as `bough-shader' has it.
-(define trunk-edge (+ bar-width 10))
-
-(define (bough-nodes model row placed)
-  (match placed
-    ((name first middle band tips root)
-     (let* ((root (- root (* 40 (bough-gather (length tips)))))
-            (width (+ 110 (car (last tips))))
-            (top (- (min root (- middle (/ band 2))) 110))
-            (height (- (+ (max root (+ middle (/ band 2))) 110) top))
-            (at (lambda (tip) (list (first-of tip) (- (+ middle (cadr tip)) top))))
-            (pack (lambda (tip) (pack-tip (at tip) width height)))
-            (seed (modulo (bough-seed name) 97))
-            (chosen (canopy-selected model))
-            (here (and chosen (<= first chosen (+ first (length tips) -1)) (- chosen first)))
-            (grow? (pk-motion?))
-            (alive? (ambient?))
-            (leader (let ((end (last tips)))
-                      (list (+ (car end) 84) (+ (* 0.4 (cadr end)) (* 30 (- (random-at seed) 0.5))))))
-            (node (lambda (key order tips seed mode gather fps progress)
-                    (bough-shader key order tips #:style `((left . 0) (top . ,top))
-                                  #:width width #:height height #:bar trunk-edge
-                                  #:root (- root top) #:seed seed
-                                  #:mode mode #:gather gather #:fps fps #:progress progress))))
-       (append
-        (map (lambda (part i)
-               (node (format #f "canopy-bough-~a-~a" row i) 1
-                     (append (map pack part)
-                             (if (and (< (length part) max-windows)
-                                      (= (+ (* i max-windows) (length part)) (length tips)))
-                                 (list (- (pack leader)))
-                                 '()))
-                     (+ seed (* i 13)) (if alive? 1 0) (bough-gather (length tips))
-                     (if alive? 20 0)
-                     `((from . ,(if grow? 0 1)) (to . 1) (ms . ,grow-ms)
-                       (easing . "in_out_cubic"))))
-             (chunks tips max-windows) (iota (length (chunks tips max-windows))))
-        (if (and grow? here (settled? model))
-            (let ((place (modulo here max-windows)))
-              (list (node (format #f "canopy-embers-~a" chosen) 2 (list (pack (list-ref tips here)))
-                          (+ seed (* 13 (quotient here max-windows)) (* 7 place)) 2
-                          (bough-gather (length tips)) 24 #f)))
-            '()))))))
-
-(define first-of car)
-
 (define (settled? model)
   (= (length (arrived model)) (length (canopy-windows model))))
 
-;; A leafy twig from the card of each workspace that has no window.
-(define (twig-nodes model)
-  (filter-map
-   (lambda (number)
-     (let* ((name (number->string number)) (seed (bough-seed name))
-            (root (- (card-y model name) 40))
-            (width 260) (height 260) (middle (/ height 2)))
-       (and (not (assoc name (canopy-boughs model)))
-            (bough-shader (string-append "canopy-twig-" name) 1
-                          (map (lambda (tip) (- (pack-tip tip width height)))
-                               (list (list (+ 190 (* 30 (random-at seed))) (- middle 30))
-                                     (list (+ 140 (* 30 (random-at (+ seed 1)))) (+ middle 22))))
-                          #:style `((left . 0) (top . ,(- root middle)))
-                          #:width width #:height height #:bar trunk-edge #:root middle
-                          #:seed (modulo seed 97) #:mode (if (ambient?) 1 0) #:gather 1
-                          #:fps (if (ambient?) 20 0)
-                          #:progress `((from . ,(if (pk-motion?) 0 1)) (to . 1) (ms . ,grow-ms)
-                                       (easing . "in_out_cubic"))))))
-   (iota shown-workspaces 1)))
+;; The trunk past the bar's edge, in line with the strip of it that the bar draws.
+(define (trunk-node model)
+  (let ((width 234))
+    `((key . "canopy-trunk") (kind . "image") (order . -1)
+      (image . ((asset . "woodland/roots.png")))
+      (source . ,(vector (* 2 (+ bar-width 65)) 0 (* 2 width) 2880))
+      (layout . ((position . "absolute") (left . ,bar-width) (top . 0)
+                 (width . ,width) (height . ,(cdr (viewport model))))))))
 
+(define (limb-node key order limb row mode stop lit? progress)
+  (match limb
+    ((name _ end _ _ root length)
+     (let* ((height (max 150 (min 236 (+ 60 (* 0.3 length)))))
+            (seed (modulo (bough-seed name) 97))
+            (left (- bar-width limb-inset))
+            (top (- (min root end) height)) (tall (+ (abs (- root end)) (* 2 height)))
+            (accent (theme-color 'primary)) (alive? (ambient?)))
+       `((key . ,key) (kind . "shader") (order . ,order)
+         (shader . ((name . "limb.wgsl")
+                    (images . #("woodland/bough.png" "woodland/bough-growth.png"))
+                    (params . ,(list->vector
+                                (map exact->inexact
+                                     (list 0 (- root top) (+ length limb-inset) (- end top)
+                                           height seed (if (even? row) 1 -1) mode
+                                           (if lit? 1 0) (- stop left) 0 0
+                                           (vector-ref accent 0) (vector-ref accent 1)
+                                           (vector-ref accent 2) 0))))
+                    (fps . ,(if alive? (if (= mode 2) 60 30) 0))
+                    ,@(if progress `((progress . ,progress)) '())))
+         (layout . ((position . "absolute") (left . ,left) (top . ,top)
+                    (width . ,(+ length limb-inset 60)) (height . ,tall))))))))
+
+(define (limb-nodes model)
+  (let* ((limbs (limbs model)) (chosen (canopy-selected model))
+         (here? (lambda (limb)
+                  (and chosen (<= (second limb) chosen (+ (second limb) (length (fifth limb)) -1))))))
+    (append
+     (map (lambda (limb row)
+            (limb-node (string-append "canopy-limb-" (first limb)) 0 limb row (if (ambient?) 1 0)
+                       0 (here? limb)
+                       `((from . ,(if (pk-motion?) 0 1)) (to . 1) (ms . ,grow-ms)
+                         (easing . "in_out_cubic"))))
+          limbs (iota (length limbs)))
+     (filter-map
+      (lambda (limb row)
+        (and (ambient?) (settled? model) (here? limb)
+             (limb-node (format #f "canopy-sap-~a" chosen) 1 limb row 2
+                        (first (list-ref (fifth limb) (- chosen (second limb)))) #t #f)))
+      limbs (iota (length limbs))))))
 ;; The vines that leave the trunk above and below the cards and twine round the preview.
 (define (vine-nodes model)
   (match (and (canopy-selected model) (preview-size model))
     ((width . height)
      (let* ((left (preview-left model width)) (top (preview-top model height))
-            (cards (append (map (lambda (n) (card-y model (number->string n)))
-                                (iota shown-workspaces 1))
-                           (map sixth (placed-boughs model))))
+            (placed (limbs model))
+            (cards (map sixth placed))
             (across (min (car (viewport model)) (+ left width 70)))
-            (placed (placed-boughs model))
             (low (+ (apply max cards) 46))
             ;; Above the crown, and through the gap between boughs nearest the straight way.
             (over (- (- (third (car placed)) (/ (fourth (car placed)) 2)) 12))
@@ -328,7 +326,7 @@
                            over placed)))
             (accent (theme-color 'primary)))
        `(((key . "canopy-vines") (kind . "shader") (order . -1)
-          (shader . ((name . "wreath.wgsl") (images . #("woodland/roots.png"))
+          (shader . ((name . "wreath.wgsl") (images . #("woodland/vine-bark.png"))
                      (params . ,(list->vector
                                  (map exact->inexact
                                       (list left top width height
@@ -346,7 +344,8 @@
 
 ;; Midway between the longest bough and the screen's far edge.
 (define (preview-left model width)
-  (let ((reach (+ 90 (fold max 0 (map car (canopy-tips model))))) (screen (car (viewport model))))
+  (let ((reach (+ bar-width -40 (fold max 0 (map seventh (limbs model)))))
+        (screen (car (viewport model))))
     (min (- screen width (* 2 edge-gap))
          (max reach (round (+ reach (/ (- screen reach width) 2)))))))
 
@@ -365,7 +364,10 @@
                                                           (assq-ref window 'id))
                                   #:icon (app-icon (icons model) class)
                                   #:title (assq-ref window 'title)
-                                  #:detail (assq-ref window 'workspace))
+                                  #:detail (let ((number (string->number (assq-ref window 'workspace))))
+                                             (if (and number (exact-integer? number) (positive? number))
+                                                 (format #f "~@r" number)
+                                                 (assq-ref window 'workspace))))
                ((card . parts)
                 (cons `((key . "canopy-preview") (kind . "group") (order . -2)
                         (layout . ((position . "absolute")
@@ -375,42 +377,55 @@
                       parts)))))))))
 
 ;; Light behind the wood round the chosen window, and over the card its bough grows from.
-(define (halo-nodes model)
-  (match (and (canopy-selected model) (memv (canopy-selected model) (arrived model))
-              (list-ref (canopy-tips model) (canopy-selected model)))
-    ((x y _)
-     (let* ((halo (lambda (key x y size strength)
-                    (define (stop at alpha)
-                      (vector at (with-alpha (theme-color 'primary) (* strength alpha))))
-                    `(((key . ,key) (kind . "rect") (order . 0) (color . #(1.0 1.0 1.0 1.0))
-                       (gradient . ((kind . "radial")
-                                    (stops . ,(vector (stop 0 0.6) (stop 0.42 0.45) (stop 0.6 0.14)
-                                                      (stop 1 0)))))
-                       (layout . ((position . "absolute") (left . ,(- x (/ size 2)))
-                                  (top . ,(- y (/ size 2))) (width . ,size) (height . ,size))))))))
-       (list (halo "canopy-halo" x y 150 1)
-             (halo "canopy-card-halo" (/ bar-width 2)
-                   (sixth (list-ref (placed-boughs model) (third (list-ref (canopy-tips model)
-                                                                           (canopy-selected model)))))
-                   110 0.5))))
-    (_ '())))
+(define (disc key x y size order . fields)
+  `((key . ,key) (kind . "rect") (order . ,order) (radius . ,(/ size 2)) ,@fields
+    (layout . ((position . "absolute") (left . ,(- x (/ size 2))) (top . ,(- y (/ size 2)))
+               (width . ,size) (height . ,size)))))
 
+;; The setting of each window in its limb, with light round the chosen one's and a rim round
+;; the card that its limb grows from.
+(define (setting-nodes model)
+  (define tips (canopy-tips model))
+  (define (rim width opacity)
+    `(border . ((width . ,width) (color . ,(with-alpha (theme-color 'primary) opacity)))))
+  (append-map
+   (lambda (index)
+     (match (list-ref tips index)
+       ((x y row)
+        (let ((lit? (eqv? index (canopy-selected model)))
+              (key (lambda (part) (format #f "canopy-~a-~a" part index)))
+              (stop (lambda (at alpha) (vector at (with-alpha (theme-color 'primary) alpha)))))
+          (append
+           (if lit?
+               (list (disc (key "halo") x y 190 1 '(color . #(1.0 1.0 1.0 1.0))
+                           `(gradient . ((kind . "radial")
+                                         (stops . ,(vector (stop 0 0.5) (stop 0.35 0.34)
+                                                           (stop 0.65 0.09) (stop 1 0))))))
+                     ;; Where bar.scm draws the card and its numeral in their slot.
+                     `((key . "canopy-card-rim") (kind . "rect") (order . 1)
+                       (color . #(0 0 0 0)) (radius . 6) ,(rim 2 1)
+                       (layout . ((position . "absolute") (left . 7) (width . 42) (height . 70)
+                                  (top . ,(- (sixth (list-ref (placed-boughs model) row)) 47))))))
+               '())
+           (list (disc (key "setting") x y 66 1 '(color . #(0.012 0.008 0.005 1.0))
+                       (rim 2 (if lit? 1 0.6)))
+                 (disc (key "rim") x y 58 3 '(color . #(0 0 0 0)) (rim 1 (if lit? 0.9 0.3)))))))))
+   (arrived model)))
 (define backdrop-key "canopy-backdrop")
 
 (define (canopy-nodes model)
   (match (viewport model)
     ((width . height)
      (let* ((placed (placed-boughs model))
-            (rows (iota (length placed)))
             (chosen (canopy-selected model))
-            (plates? (or (null? placed) (>= (fourth (car placed)) 150))))
+            (plates? (or (null? placed) (>= (fourth (car placed)) 110))))
        (list->vector
         (cons
          `((key . ,backdrop-key) (kind . "rect") (input . #t) (autofocus . #t)
            (capture_keys . #("Tab" "Escape"))
            (bounds . ,(vector 0 0 width height))
            (color . #(0.0 0.0 0.0 0.0)))
-         (apply layout-column "canopy" `((width . ,width) (height . ,height))
+         (if (not (measured-viewport model)) '() (apply layout-column "canopy" `((width . ,width) (height . ,height))
                 ;; The bar shows through beside it.
                 (list `((key . "canopy-shade") (kind . "rect") (order . -3)
                         (color . ,(with-alpha (theme-color 'background) 0.8))
@@ -418,11 +433,10 @@
                                    (width . ,(- width bar-width)) (height . ,height)))))
                 (append
                  (if (shaders? model)
-                     (append-map (lambda (row bough) (map list (bough-nodes model row bough)))
-                                 rows placed)
+                     (map list (cons (trunk-node model)
+                                     (append (limb-nodes model) (vine-nodes model))))
                      '())
-                 (if (shaders? model) (map list (append (twig-nodes model) (vine-nodes model))) '())
-                 (halo-nodes model)
+                 (map list (setting-nodes model))
                  (map (lambda (index window tip)
                         (let ((class (assq-ref window 'class)) (title (assq-ref window 'title))
                               (lit? (eqv? index chosen)))
@@ -437,7 +451,7 @@
                                       #:plate? (or plates? lit?))))
                       (iota (length (canopy-windows model))) (canopy-windows model)
                       (canopy-tips model))
-                 (list (preview-nodes model))))))))))
+                 (list (preview-nodes model)))))))))))
 
 ;;; Events
 
@@ -479,12 +493,24 @@
     (_ #f)))
 
 (define (reached model now)
-  (filter-map (lambda (tip index)
-                (and (or (not (pk-motion?))
-                         (>= (- now (started model))
-                             (* grow-ms (bough-growth-share (car tip)))))
-                     index))
-              (canopy-tips model) (iota (length (canopy-windows model)))))
+  (let ((age (- now (started model))))
+    (append-map
+     (lambda (limb)
+       (filter-map (lambda (tip index)
+                     (and (or (not (pk-motion?))
+                              (>= age (* grow-ms (growth-share (/ (- (car tip) bar-width)
+                                                                  (seventh limb))))))
+                          index))
+                   (fifth limb) (iota (length (fifth limb)) (second limb))))
+     (placed-boughs model))))
+
+;; The share of the growing time gone when a limb has grown so far ALONG its length: the
+;; inverse of the renderer's in_out_cubic, a little late.
+(define (growth-share along)
+  (let ((grown (min 1 (+ 0.08 along))))
+    (if (< grown 0.5)
+        (expt (/ grown 4) 1/3)
+        (- 1 (/ (expt (* 2 (- 1 grown)) 1/3) 2)))))
 
 (define (stream! model now)
   (let ((size (preview-size model)) (window (selected-window model)))
@@ -495,20 +521,20 @@
                           #:width (car box) #:height (cdr box))))))
 
 (define (canopy-tick! model now)
-  (unless (started model) (set-started! model now))
+  (unless (or (started model) (not (measured-viewport model))) (set-started! model now))
   (let* ((held? (hold-tick! model))
-         (next (reached model now))
+         (next (if (started model) (reached model now) '()))
          (grown? (not (equal? next (arrived model))))
          (icons? (app-icons-tick! (icons model)
                                   (delete-duplicates (map (lambda (w) (assq-ref w 'class))
                                                           (canopy-windows model))))))
     (set-arrived! model next)
-    (stream! model now)
+    (when (started model) (stream! model now))
     (or held? grown? icons?)))
 
 (define (canopy-viewport! model width height)
   (let ((size (cons (inexact->exact (round width)) (inexact->exact (round height)))))
-    (and (not (equal? size (viewport model)))
+    (and (not (equal? size (measured-viewport model)))
          (begin (set-viewport! model size) #t))))
 
 (define (canopy-capabilities! model capabilities)

@@ -1,7 +1,7 @@
 // Vines that leave the bar's trunk and twine round the canopy's preview: one pair over the
 // top and down the far side, its mirror image from below, and a shoot of each down the near
 // side. Composites in sRGB and is converted to linear once at the end, as bough.wgsl.
-// image0 is the bar's trunk at twice its logical size.
+// image0 is painted bark, its grain running down.
 // params[0] the preview's x, y, width and height in pixels.
 // params[1] where the upper and the lower vines leave the trunk: x, y, x, y.
 // params[2] seed, 1 to sway, and the heights at which the upper and the lower vines pass
@@ -16,7 +16,7 @@ const CORNER: f32 = 30.0;
 const JOIN: f32 = 46.0;
 const TWINE: f32 = 190.0;
 const LEAF_GAP: f32 = 44.0;
-const STEPS: i32 = 20;
+const STEPS: i32 = 44;
 const VINES: i32 = 6;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
@@ -151,11 +151,26 @@ struct Near {
     normal: vec2<f32>,
 }
 
+// Whether Q may be near the lead: the full search is too dear for a whole screen.
+fn by_lead(v: Vine, q: vec2<f32>) -> bool {
+    var before = v.a;
+    for (var i = 1; i <= 8; i += 1) {
+        let after = lead_at(v, f32(i) / 8.0);
+        let ab = after - before;
+        let p = clamp(dot(q - before, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
+        if distance(q, before + ab * p) < 90.0 {
+            return true;
+        }
+        before = after;
+    }
+    return false;
+}
+
 fn nearest(v: Vine, q: vec2<f32>, grown: f32) -> Near {
     var best = Near(1.0e6, 0.0, 0.0, vec2(0.0, -1.0));
     let lo = min(min(v.a, v.b), min(v.c, vec2(JOIN, 0.0))) - 40.0;
     let hi = max(max(v.a, v.b), max(v.c, vec2(JOIN, 0.0))) + 40.0;
-    if all(q >= lo) && all(q <= hi) {
+    if all(q >= lo) && all(q <= hi) && by_lead(v, q) {
         let drawn = min(grown / v.lead, 1.0);
         var before = lead_at(v, 0.0);
         for (var i = 1; i <= STEPS; i += 1) {
@@ -219,9 +234,9 @@ fn hidden(v: Vine, s: f32, q: vec2<f32>) -> bool {
 }
 
 fn bark(down: f32, across: f32) -> vec3<f32> {
-    let stretch = 850.0;
-    let y = 290.0 + stretch - abs((down % (2.0 * stretch)) - stretch);
-    let texel = textureSampleLevel(image0, samp, vec2(92.0 + across, y) / vec2(359.0, 1440.0), 0.0);
+    let stretch = 600.0;
+    let y = 10.0 + stretch - abs((down % (2.0 * stretch)) - stretch);
+    let texel = textureSampleLevel(image0, samp, vec2(60.0 + across * 1.6, y) / vec2(120.0, 620.0), 0.0);
     return to_srgb(texel.rgb / max(texel.a, 0.001));
 }
 
@@ -241,7 +256,7 @@ fn draw_wood(dst: vec4<f32>, px: vec2<f32>, v: Vine, grown: f32, accent: vec3<f3
     let roundness = sqrt(max(0.0, 1.0 - across * across));
     let facing = dot(found.normal * across, turn(v, normalize(vec2(-0.45, -0.9))));
     let grain = bark(found.s + v.seed * 53.0, across * max(r, 5.0) * 1.15);
-    var wood = grain * (0.55 + 0.68 * roundness + 0.36 * facing) * 1.42;
+    var wood = grain * (0.55 + 0.68 * roundness + 0.36 * facing) * 0.62;
     wood = mix(wood, vec3(0.055, 0.04, 0.03), smoothstep(0.7, 1.0, abs(across)) * 0.6);
     let growing = 1.0 - smoothstep(0.97, 1.0, u.progress);
     let front = exp(-pow(behind / 90.0, 2.0)) * growing;
