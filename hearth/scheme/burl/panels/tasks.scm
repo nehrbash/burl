@@ -722,7 +722,7 @@
          (scroller (apply layout-scroll "tasks-scroll" `((gap . 12) (max_height . ,body-height))
                           body))
          (nodes
-          (layout-column "tasks-panel" `((width . ,panel-width) (padding . 16) (gap . 12))
+          (layout-column "tasks-panel" `((width . ,panel-width) (padding . 26) (gap . 12))
             (apply layout-row "tasks-tabs" '((gap . 8))
                    (map (lambda (entry)
                           (pill-button (act (string-append "tab-" (car entry))

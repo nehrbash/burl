@@ -170,7 +170,7 @@
   (list->vector
    (cons `((key . "weather-focus") (parent . "weather-panel") (kind . "rect")
            (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-         (layout-column "weather-panel" '((width . 840) (padding . 16) (gap . 12))
+         (layout-column "weather-panel" '((width . 840) (padding . 26) (gap . 12))
            (let ((problem (agenda-client-error (client model))))
              (and problem
                   (layout-text "weather-status" problem #:color (theme-color 'danger)

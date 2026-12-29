@@ -2,6 +2,7 @@
   #:use-module (burl icons)
   #:use-module ((burl list-motion) #:select (faded))
   #:use-module (burl motion)
+  #:use-module (burl ornament)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
   #:use-module (hearth ui)
@@ -129,6 +130,12 @@
 (define (pk-box key style . children)
   (apply layout-row (string-append key "-box") style children))
 
+;; A brass hairline round a control.
+(define (trim key radius)
+  (list `((key . ,key) (kind . "rect") (order . -1) (radius . ,radius)
+          (color . ,(tint 'primary 0.0)) ,(brass-border 0.28)
+          (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))))
+
 (define* (pk-icon-button key name #:key (enabled? #t) (checked? #f) (tonal? #f)
                          (size 32) (icon-size 18) (color #f) (fill? #t) (busy? #f))
   (pk-box key `((align . "center") (justify . "center") (width . ,size) (height . ,size)
@@ -136,6 +143,7 @@
     (and fill? (or checked? tonal?)
          (layout-fill (string-append key "-bg")
                       (theme-color (if checked? 'primary 'surface-raised)) #:radius (/ size 2)))
+    (and fill? tonal? (not checked?) (trim (string-append key "-trim") (/ size 2)))
     ;; The glyph stays while busy, so a click in flight still names the same control.
     (pk-icon (string-append key "-icon") name #:size icon-size
              #:color (let ((ink (cond (checked? 'on-primary)
@@ -164,6 +172,7 @@
                                         ((danger) 'danger)
                                         (else 'surface-raised)))
                          #:radius 999)
+            (and (memq style '(plain tonal)) (trim (string-append key "-trim") 999))
             (and icon
                  (pk-box (string-append key "-glyph")
                          '((align . "center") (justify . "center") (width . 16) (height . 16)
@@ -227,8 +236,18 @@
                #:style style))
 
 (define (pk-divider key)
-  (list `((key . ,key) (kind . "rect") (color . ,(tint 'primary 0.18))
-          (layout . ((height . 1) (shrink . 0) (self . "stretch"))))))
+  (let ((line (lambda (suffix)
+                (list `((key . ,(string-append key suffix)) (kind . "rect")
+                        (color . ,(tint 'primary 0.24))
+                        (layout . ((height . 1) (grow . 1) (shrink . 1) (basis . 0))))))))
+    (layout-row key '((height . 7) (shrink . 0) (self . "stretch") (align . "center") (gap . 7))
+      (line "-left")
+      (list `((key . ,(string-append key "-gem")) (kind . "path") (color . ,(tint 'primary 0.6))
+              (bounds . #(0 0 7 7))
+              (path . ((commands . #(#("M" 3.5 0) #("L" 7 3.5) #("L" 3.5 7) #("L" 0 3.5) #("Z")))
+                       (fill . #t)))
+              (layout . ((width . 7) (height . 7) (shrink . 0)))))
+      (line "-right"))))
 
 ;;; Sliders
 

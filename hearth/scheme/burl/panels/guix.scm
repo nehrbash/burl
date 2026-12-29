@@ -592,7 +592,7 @@
                         (layout-button "guix-cancel-confirm" "Cancel" #t 'surface
                                        #:text-size (size 'larger) #:layout '((grow . 1)))))))))
          (nodes
-           (layout-column "guix-panel" '((width . 640) (padding . 20) (gap . 12))
+           (layout-column "guix-panel" '((width . 652) (padding . 26) (gap . 12))
              (layout-row "guix-header" '((align . "center") (gap . 12))
                (layout-column "guix-heading" '((grow . 1) (gap . 4))
                  (layout-text "guix-title" "Guix" #:size (size 'extra-large))

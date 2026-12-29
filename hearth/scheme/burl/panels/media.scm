@@ -656,7 +656,7 @@
            `((key . "media-focus") (parent . "media-panel") (kind . "rect")
              (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
            (apply layout-row "media-panel"
-                  `((width . ,panel-width) (height . ,panel-height) (padding . 16) (gap . 28))
+                  `((width . ,panel-width) (height . ,panel-height) (padding . 26) (gap . 28))
                   (layout-fill "media-plate" (theme-color 'surface) #:order -2)
                   (cover-nodes model)
                   (if player

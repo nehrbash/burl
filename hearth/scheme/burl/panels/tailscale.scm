@@ -230,7 +230,7 @@
                `((key . "tailscale-focus") (parent . "tailscale-panel") (kind . "rect")
                  (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t)
                  (autofocus . #t))
-               (layout-column "tailscale-panel" '((width . 560) (padding . 20) (gap . 12))
+               (layout-column "tailscale-panel" '((width . 572) (padding . 26) (gap . 12))
                  (layout-row "tailscale-header" '((align . "center") (gap . 12))
                    (layout-column "tailscale-heading" '((grow . 1) (gap . 4))
                      (layout-text "tailscale-title" "Tailscale" #:size (size 'extra-large))

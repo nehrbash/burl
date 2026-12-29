@@ -36,6 +36,9 @@
 (define (text model key) (assq-ref (node model key) 'text))
 
 (define empty (model-with '() '()))
+;; The tick shrinks the drawer above the utilities one, so it must outlive a missing server.
+(setenv "HEARTH_NOTIFICATIONS_SOCKET" "/nonexistent/notifications.sock")
+(check (panel-tick! (make-panel "sidebar") 1000) "the first tick draws nothing")
 (check (equal? (text empty "empty-text") "All up to date!") "empty text")
 (check (not (node empty "clear-all")) "nothing to clear")
 

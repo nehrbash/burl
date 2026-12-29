@@ -631,8 +631,8 @@
          (enabled? (and live? (not (pending model))))
          (box (and shown (fit-size (field shown "width") (field shown "height") 600 338))))
     (modal "capture-view"
-           (layout-column "capture-view-panel" '((gap . 10) (padding . 16) (align . "center")
-                                                 (width . 632))
+           (layout-column "capture-view-panel" '((gap . 10) (padding . 24) (align . "center")
+                                                 (width . 648))
              (layout-fill "capture-view-panel-bg" (theme-color 'surface-raised))
              (layout-text "capture-view-title" (or (field item "name") "") #:size (size 'larger))
              (if shown

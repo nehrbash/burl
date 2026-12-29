@@ -410,7 +410,7 @@
                         "Emacs is unavailable; showing the org files")
                        (else #f)))
          (nodes
-          (layout-column "calendar-panel" `((width . ,720) (padding . 16) (gap . 12))
+          (layout-column "calendar-panel" `((width . 740) (padding . 26) (gap . 12))
             (and status (layout-text "calendar-status" status #:color (muted) #:overflow "wrap"))
             (if (week? model)
                 (layout-column "calendar-week" '((gap . 10))

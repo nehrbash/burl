@@ -5,12 +5,14 @@
   #:use-module (burl job)
   #:use-module (burl list-motion)
   #:use-module (burl notification-markup)
+  #:use-module (burl ornament)
   #:use-module (burl panel-kit)
   #:use-module (burl tokens)
   #:use-module ((burl panels notifications)
                 #:select (make-notifications-ui notifications-message! notifications-snapshot
                           notifications-disconnected! notifications-open-control
                           notification-reader body-node))
+  #:use-module ((hearth links) #:select (reap-links!))
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -475,25 +477,10 @@
                      (vector->list (theme-color 'surface)))))
 
 ;; The brass frame of Burl's OccultFrame: a line, a fainter one inside it and a
-;; diamond in each corner.
-(define (dock-frame-nodes)
-  (let ((brass (theme-color 'primary)))
-    (define (line key inset radius alpha)
-      `((key . ,key) (kind . "rect") (order . -1) (color . #(0.0 0.0 0.0 0.0))
-        (radius . ,radius) (border . ((width . 1) (color . ,(linear brass alpha))))
-        (layout . ((position . "absolute") (left . ,inset) (top . ,inset)
-                   (right . ,inset) (bottom . ,inset)))))
-    (define (diamond key horizontal vertical)
-      `((key . ,key) (kind . "path") (order . -1) (color . ,(linear brass 0.75))
-        (bounds . #(0 0 5 5))
-        (path . ((commands . #(#("M" 2.5 0) #("L" 5 2.5) #("L" 2.5 5) #("L" 0 2.5) #("Z")))
-                 (fill . #t)))
-        (layout . ((position . "absolute") (width . 5) (height . 5)
-                   (,horizontal . 16) (,vertical . 16)))))
-    (list (line "dock-line" 0 dock-radius 0.45)
-          (line "dock-inner-line" 6 (- dock-radius 6) 0.14)
-          (diamond "dock-mark-tl" 'left 'top) (diamond "dock-mark-tr" 'right 'top)
-          (diamond "dock-mark-bl" 'left 'bottom) (diamond "dock-mark-br" 'right 'bottom))))
+(define (dock-outline)
+  (list `((key . "dock-line") (kind . "rect") (order . -1) (color . ,(brass 0.0))
+          (radius . ,dock-radius) ,(brass-border 0.45)
+          (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))))
 
 ;; Images have square corners, so the grain stays this far inside the round ones.
 (define grain-inset 5)
@@ -529,10 +516,11 @@
               `((width . ,card-width) (height . ,height) (padding . #(6 6 6 16)) (gap . 12))
             ;; The host draws the drawer's background; this only takes drags.
             (layout-fill "sidebar-bg" #(0.0 0.0 0.0 0.0) #:input? #t #:order -2)
-            (layout-column "dock" '((grow . 1) (shrink . 1) (min_height . 0) (padding . 12) (gap . 12))
+            (layout-column "dock" '((grow . 1) (shrink . 1) (min_height . 0) (padding . 20) (gap . 12))
               (layout-fill "dock-bg" (container-low) #:order -3 #:radius dock-radius)
               (parchment-nodes (- card-width 22 (* 2 grain-inset)) (- height 28 (* 2 grain-inset)))
-              (dock-frame-nodes)
+              (dock-outline)
+              (ornament-nodes "dock" "dock-frame" "notifications")
               (layout-row "title" '((gap . 4) (padding . 4) (shrink . 0))
                 (and (> count 0)
                      (layout-text "title-count" (number->string count) #:color brass
@@ -559,7 +547,7 @@
                    (begin
                      (add! "clear-all" '(command ((type . "clear_all"))))
                      (icon-button "clear-all" "clear_all" "✕" 'primary-soft (theme-color 'text)
-                                  '((position . "absolute") (right . 12) (bottom . 12))))))
+                                  '((position . "absolute") (right . 24) (bottom . 24))))))
             (groove "foot-groove"))))
     (set-actions! model actions)
     (list->vector nodes)))

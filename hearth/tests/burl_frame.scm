@@ -5,7 +5,14 @@
 
 (define nodes (burl-frame "root" 400 300))
 (check (equal? "burl-panel-surface" (key (car nodes))) "surface comes first")
-(check (every (lambda (node) (equal? "root" (assq-ref node 'parent))) nodes) "frame nodes not parented to the panel root")
+(check (every (lambda (node) (member (assq-ref node 'parent) (cons "root" (map key nodes)))) nodes)
+       "a frame node hangs outside the panel")
+(install-frame!)
+(define merged ((@ (hearth theme) theme-merge-frame) "audio-panel" 400 300))
+(check (find (lambda (node) (equal? "burl-frame-runes" (key node))) merged)
+       "a popup joined to the screen's border has lost its ornaments")
+(check (not (find (lambda (node) (equal? "burl-panel-surface" (key node))) merged))
+       "a popup joined to the screen's border covers it")
 
 (define scene
   (vector '((key . "background") (kind . "rect") (bounds . #(0 0 720 760)))

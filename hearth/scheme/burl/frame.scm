@@ -1,4 +1,5 @@
 (define-module (burl frame)
+  #:use-module (burl ornament)
   #:use-module (hearth theme)
   #:use-module (srfi srfi-1)
   #:export (woodland-frame-nodes burl-frame install-frame!))
@@ -40,64 +41,28 @@
            (iota 4)))))
 
 ;; Frame pieces are placed by layout so they follow a panel whose height is not known
-;; here; path geometry itself is fixed, so only the corners are paths.
-(define frame-corner 24)
-(define (frame-corner-node root-key suffix horizontal vertical)
-  (let* ((ink (theme-color 'primary))
-         (flip (lambda (x y) (list (if (eq? horizontal 'right) (- frame-corner x) x)
-                                   (if (eq? vertical 'bottom) (- frame-corner y) y))))
-         (pt (lambda (command x y) (apply vector command (flip x y))))
-         (quad (lambda (cx cy x y) (apply vector "Q" (append (flip cx cy) (flip x y)))))
-         (alpha (lambda (opacity)
-                  (vector (vector-ref ink 0) (vector-ref ink 1) (vector-ref ink 2) opacity)))
-         (piece (lambda (name commands opacity fill?)
-                  `((key . ,(string-append "burl-frame-" suffix name)) (parent . ,root-key)
-                    (kind . "path") (order . 1) (color . ,(alpha opacity))
-                    (bounds . ,(vector 0 0 frame-corner frame-corner))
-                    (path . ((commands . ,commands) (fill . ,fill?)
-                             ,@(if fill? '() '((stroke . ((width . 1)))))))
-                    (layout . ((position . "absolute") (width . ,frame-corner)
-                               (height . ,frame-corner)
-                               (,horizontal . 0) (,vertical . 0)))))))
-    (list (piece "-outer" (vector (pt "M" 13 0.5) (quad 0.5 0.5 0.5 13)) 0.45 #f)
-          (piece "-inner" (vector (pt "M" 12 6) (quad 6 6 6 12)) 0.14 #f)
-          (piece "-gem" (vector (pt "M" 18 15.88) (pt "L" 20.12 18) (pt "L" 18 20.12)
-                                (pt "L" 15.88 18) #("Z"))
-                 0.75 #t))))
-;; An edge stops exactly where its corner arc ends, on a whole pixel because layout
-;; rounds; overlapping translucent strokes leave a bright pixel at each join.
-(define (frame-edge-node root-key name opacity horizontal? inset end side)
-  (let ((ink (theme-color 'primary)))
-    `((key . ,(string-append "burl-frame-" name)) (parent . ,root-key)
-      (kind . "rect") (order . 1)
-      (color . ,(vector (vector-ref ink 0) (vector-ref ink 1) (vector-ref ink 2) opacity))
-      (layout . ((position . "absolute")
-                 ,@(if horizontal?
-                       `((left . ,end) (right . ,end) (,side . ,inset) (height . 1))
-                       `((top . ,end) (bottom . ,end) (,side . ,inset) (width . 1))))))))
-(define (laid-out-frame-nodes root-key)
-  (append
-    (append-map (lambda (corner)
-                  (frame-corner-node root-key (car corner) (cadr corner) (caddr corner)))
-                '(("tl" left top) ("tr" right top) ("bl" left bottom) ("br" right bottom)))
-    (append-map (lambda (side horizontal?)
-                  (list (frame-edge-node root-key (string-append "outer-" (symbol->string side))
-                                         0.45 horizontal? 0 13 side)
-                        (frame-edge-node root-key (string-append "inner-" (symbol->string side))
-                                         0.14 horizontal? 5.5 12 side)))
-                '(top bottom left right) '(#t #t #f #f))))
+;; Panels that draw their own ornaments, or none.
+(define plain-panels
+  '("workspace-panel" "sidebar-card" "utilities-panel" "cheatsheet-panel"))
 
-;; Nodes behind a popout's content: the surface fill, then the corner and edge
-;; ornaments placed by layout so they follow a panel whose height is not known here.
-;; The workspace bough grows over the desktop itself.
+(define (panel-ornaments root-key . _)
+  (if (member root-key plain-panels)
+      '()
+      (ornament-nodes root-key "burl-frame"
+                      (if (string-suffix? "-panel" root-key)
+                          (string-drop-right root-key (string-length "-panel"))
+                          root-key))))
+
+;; Nodes behind the content of a panel that stands alone: the surface fill, an outline and
+;; the ornaments.  The workspace bough grows over the desktop itself.
 (define (burl-frame root-key _width _height)
   (if (equal? root-key "workspace-panel")
       '()
       (cons `((key . "burl-panel-surface") (parent . ,root-key) (kind . "rect") (order . -100)
-              (color . ,(theme-color 'surface))
+              (color . ,(theme-color 'surface)) (radius . 12) ,(brass-border 0.45)
               (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))
-            (laid-out-frame-nodes root-key))))
+            (panel-ornaments root-key))))
 
 (define (install-frame!)
   (theme-frame-set! burl-frame)
-  (theme-merge-set! "frame" panel-radius))
+  (theme-merge-set! "frame" panel-radius panel-ornaments))

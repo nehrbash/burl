@@ -749,7 +749,7 @@
             `((key . "notifications-focus") (parent . "notifications-panel") (kind . "rect")
               (bounds . #(0 0 1 1)) (color . ,clear) (input . #t) (autofocus . #t))
             (layout-column
-             "notifications-panel" `((width . ,center-width) (max_height . 760) (padding . 12) (gap . 8))
+             "notifications-panel" `((width . ,center-width) (max_height . 760) (padding . 24) (gap . 8))
              (layout-row
               "title" '((gap . 6) (align . "center"))
               (and (> count 0) (text "title-count" (number->string count) 15 (brass)))

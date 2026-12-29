@@ -1,6 +1,7 @@
 (define-module (burl panels utilities)
   #:declarative? #f
   #:use-module (burl icons)
+  #:use-module (burl ornament)
   #:use-module (burl panel-kit)
   #:use-module ((burl popout-kit)
                 #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving))
@@ -210,7 +211,8 @@
 ;;; Drawing
 
 (define width 430)
-(define pad 16)
+;; A card's content starts 20 in, clear of its filigree.
+(define pad 10)
 (define inner (- width (* 2 pad)))
 (define gap 12)
 (define root "utilities-panel")
@@ -251,6 +253,7 @@
   (let ((hovered? (equal? key (hovered model))))
     (cons* (shape (string-append key "-face") x y w h (quotient h 2)
                   (if hovered? 'primary-soft background))
+           (trim key x y w h (quotient h 2))
            (hit key x y w h)
            (centred (string-append key "-caption") caption (+ x 6) y (- w 12) h 13
                     (if hovered? 'text color)))))
@@ -259,46 +262,57 @@
   (let ((hovered? (equal? key (hovered model))))
     (cons* (shape (string-append key "-face") x y side side (quotient side 2)
                   (if hovered? 'primary-soft background))
+           (trim key x y side side (quotient side 2))
            (hit key x y side side)
            (symbol-label (string-append key "-icon") name fallback (+ x (quotient side 2))
                          (+ y (quotient side 2)) 18 (if hovered? 'text color)))))
 
 ;; A card with a bark rim.
 (define (card name y height)
-  (list (shape (string-append name "-bark") pad y inner height 17 'bark)
-        (shape (string-append name "-face") (+ pad 3) (+ y 3) (- inner 6) (- height 6) 14
-               'surface-raised)))
+  (let ((frame (string-append name "-frame")) (w (- inner 6)) (h (- height 6)))
+    (cons*
+     (shape (string-append name "-bark") pad y inner height 17 'bark)
+     (shape (string-append name "-face") (+ pad 3) (+ y 3) w h 14 'surface-raised)
+     `((key . ,frame) (parent . ,root) (kind . "group")
+       (layout . ((position . "absolute") (left . ,(+ pad 3)) (top . ,(+ y 3))
+                  (width . ,w) (height . ,h))))
+     (ornament-nodes frame frame name #:small? #t))))
+
+;; A brass hairline round a control.
+(define (trim key x y w h radius)
+  `((key . ,(string-append key "-trim")) (parent . ,root) (kind . "rect")
+    (bounds . ,(vector x y w h)) (radius . ,radius) (color . ,(brass 0.0)) ,(brass-border 0.3)))
 
 (define (awake-card model y)
   (let* ((on? (eq? #t (field (field (state model) "keep_awake") "enabled")))
          (since (field (field (state model) "keep_awake") "since"))
-         (height (if on? 108 76))
+         (height (if on? 120 84))
          (x pad))
     (cons
      height
      (append
       (card "awake" y height)
-      (cons (shape "awake-disc" (+ x 14) (+ y 16) 44 44 22 (if on? 'primary 'surface))
-            (symbol-label "awake-icon" "coffee" "☕" (+ x 36) (+ y 38) 22
+      (cons (shape "awake-disc" (+ x 20) (+ y 16) 44 44 22 (if on? 'primary 'surface))
+            (symbol-label "awake-icon" "coffee" "☕" (+ x 42) (+ y 38) 22
                           (if on? 'on-primary 'text)))
       (list
-       (label "awake-title" "Keep Awake" (+ x 70) (+ y 17) 220 22 15 'text)
+       (label "awake-title" "Keep Awake" (+ x 76) (+ y 17) 220 22 15 'text)
        (label "awake-detail"
               (cond ((not (state model)) "Session service unavailable")
                     (on? "Prevent lock and sleep")
                     (else "Normal power management"))
-              (+ x 70) (+ y 40) 240 20 13 'text-muted)
-       (shape "awake-switch-face" (+ x (- inner 66)) (+ y 24) 52 28 14
+              (+ x 76) (+ y 40) 240 20 13 'text-muted)
+       (shape "awake-switch-face" (+ x (- inner 72)) (+ y 24) 52 28 14
               (if on? 'primary 'surface))
-       (shape "awake-knob" (+ x (- inner 62)) (+ y 28) 20 20 10
+       (shape "awake-knob" (+ x (- inner 68)) (+ y 28) 20 20 10
               (if on? 'on-primary 'text-muted)
               `(state . ,(if on? "on" ""))
               '(states . ((on . ((offset . #(24 0)))))))
-       (hit "awake-switch" (+ x (- inner 66)) (+ y 24) 52 28))
+       (hit "awake-switch" (+ x (- inner 72)) (+ y 24) 52 28))
       (if (and on? (string? since))
-          (list (shape "awake-chip" (+ x 14) (+ y 72) 180 24 12 'primary)
+          (list (shape "awake-chip" (+ x 20) (+ y 72) 180 24 12 'primary)
                 (label "awake-since" (string-append "Active since " since)
-                       (+ x 26) (+ y 76) 164 18 12 'on-primary))
+                       (+ x 32) (+ y 76) 164 18 12 'on-primary))
           '())))))
 
 ;; ITEMS as rows W wide and STEP apart from (X, Y), which come in, close up and fade
@@ -422,13 +436,13 @@
           '())))))
 
 (define (record-card model y)
-  (let* ((x (+ pad 14)) (w (- inner 28))
+  (let* ((x (+ pad 20)) (w (- inner 40))
          (menu (if (and (menu? model) (not (running? model))) (* 34 (length record-modes)) 0))
          (below (+ y 60 menu))
          (body (if (running? model)
                    (cons 34 (record-controls model x below w))
                    (recording-list model x below w)))
-         (height (+ 60 menu (car body) 14)))
+         (height (+ 60 menu (car body) 22)))
     (cons
      height
      (append
@@ -467,7 +481,7 @@
      (list (label (key "shot-name-")
                   (let ((name (or (field shot "name") "")))
                     (if confirm? (string-append "Delete " name "?") name))
-                  text-x y (- inner 28 80) 18 13 'text))
+                  text-x y (- inner 40 80) 18 13 'text))
      (if confirm?
          (append
           (text-button model "confirm-delete" "Delete" text-x (+ y 20) 70 26 'danger 'on-danger)
@@ -499,24 +513,24 @@
   (let* ((shown (take (shots model) (min 3 (length (shots model)))))
          (notice (capture-notice model))
          (top (+ y 46 (if notice 22 0)))
-         (height (+ (- top y) 6 (if (null? shown) 30 (* shot-height (length shown)))))
-         (x (+ pad 14)))
+         (height (+ (- top y) 18 (if (null? shown) 30 (* shot-height (length shown)))))
+         (x (+ pad 20)))
     (cons
      height
      (append
       (card "shots" y height)
-      (list (label "shots-title" "Screenshots" x (+ y 14) 160 22 15 'text))
-      (text-button model "capture-full" "Full" (+ x 232) (+ y 10) 62 28 'surface
+      (list (label "shots-title" "Screenshots" x (+ y 17) 160 22 15 'text))
+      (text-button model "capture-full" "Full" (+ x 232) (+ y 14) 62 28 'surface
                    (if (busy? model) 'text-muted 'text))
-      (text-button model "capture-region" "Region" (+ x 300) (+ y 10) 70 28 'surface
+      (text-button model "capture-region" "Region" (+ x 300) (+ y 14) 70 28 'surface
                    (if (busy? model) 'text-muted 'text))
       (if notice
-          (list (label "shots-status" (car notice) x (+ y 44) (- inner 28) 18 12 (cdr notice)))
+          (list (label "shots-status" (car notice) x (+ y 44) (- inner 40) 18 12 (cdr notice)))
           '())
       (if (null? shown)
           (list (label "shots-empty" "No screenshots captured" x (+ top 4) 240 20 13
                        'text-muted))
-          (row-list model "shots-list" shown x top (- inner 28) shot-height
+          (row-list model "shots-list" shown x top (- inner 40) shot-height
                     (lambda (shot x y) (shot-row model shot x y))))))))
 
 ;;; Quick toggles
@@ -544,6 +558,7 @@
              (cond ((not (equal? key (hovered model))) background)
                    (on? 'accent)
                    (else 'primary-soft)))
+      (trim key x y w button-height (if on? 14 22))
       (hit key x y w button-height))
      (symbol-label (string-append key "-icon") (if on? (cadr face) (caddr face))
                    (string (string-ref (car face) 0)) cx cy 22 ink)
@@ -553,10 +568,10 @@
          '()))))
 
 (define (toggle-row model ids y)
-  (let* ((n (length ids)) (space (- inner 28))
+  (let* ((n (length ids)) (space (- inner 40))
          (w (quotient (- space (* 8 (- n 1))) n)))
     (append-map (lambda (id index)
-                  (toggle-button model id (+ pad 14 (* index (+ w 8))) y w))
+                  (toggle-button model id (+ pad 20 (* index (+ w 8))) y w))
                 ids (iota n))))
 
 ;; The configured ids, split in two rows past six.
@@ -571,8 +586,8 @@
 
 (define (toggles-card model y)
   (let* ((rows (toggle-rows model))
-         (height (+ 46 (* (+ button-height 8) (max 1 (length rows)))))
-         (x (+ pad 14))
+         (height (+ 58 (* (+ button-height 8) (max 1 (length rows)))))
+         (x (+ pad 20))
          (over (and (hovered model) (string-prefix? "toggle-" (hovered model))
                     (substring (hovered model) 7)))
          (face (and over (assoc-ref toggle-faces over))))
@@ -591,7 +606,7 @@
               (+ x 146) (+ y 16) 188 18 12 'text-muted)
        ;; The celestial seal.
        `((key . "toggles-seal") (parent . ,root) (kind . "path")
-         (bounds . ,(vector (+ pad (- inner 36)) (+ y 12) 22 22))
+         (bounds . ,(vector (+ pad (- inner 42)) (+ y 12) 22 22))
          (color . ,(theme-color 'primary))
          (path . ((commands . #(#("M" 11 1) #("Q" 12 10 21 11) #("Q" 12 12 11 21)
                                 #("Q" 10 12 1 11) #("Q" 10 10 11 1) #("Z")))
