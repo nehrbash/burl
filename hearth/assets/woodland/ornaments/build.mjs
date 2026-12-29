@@ -121,12 +121,57 @@ function outline(c, x, y, w, h, r) {
   c.closePath();
 }
 
+function raster(name, width, height, body) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"
+ viewBox="0 0 ${width} ${height}">${body}</svg>`;
+  execFileSync("rsvg-convert", ["-z", "2", "-o", join(out, name)], { input: svg });
+}
+
+const box = (x, y, w, h, r) => `x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"`;
+
+// Shade cast from above into a WxH opening at (X, Y).
+const castShade = (x, y, w, h, r, reach) => `
+ <clipPath id="opening"><rect ${box(x, y, w, h, r)}/></clipPath>
+ <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+  <feGaussianBlur stdDeviation="${reach * 0.7}"/></filter>
+ <g clip-path="url(#opening)"><rect ${box(x - reach * 1.5, y - reach * 0.6, w + reach * 3,
+    h + reach * 3, r + reach)} fill="none" stroke="#000" stroke-opacity="0.95"
+  stroke-width="${reach * 3}" filter="url(#soft)"/></g>`;
+
+// The clear margin around a hollow, which the rim's light spills into.
+const MARGIN = 4;
+
+// An opening cut into the trunk: grain shows through its floor, light catches its lower lip.
+function hollow(name, w, h, r, { inlay = brass, alpha = 0.3, width = 0.8, extra = "" } = {}) {
+  const m = MARGIN;
+  raster(name, w + 2 * m, h + 2 * m, `
+ <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#050302" stop-opacity="0.86"/>
+  <stop offset="1" stop-color="#1c1009" stop-opacity="0.62"/></linearGradient>
+ <linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#000" stop-opacity="0.75"/>
+  <stop offset="0.45" stop-color="#6b4a30" stop-opacity="0.25"/>
+  <stop offset="1" stop-color="#c08f5e" stop-opacity="0.75"/></linearGradient>
+ <filter id="worn" x="-20%" y="-20%" width="140%" height="140%">
+  <feGaussianBlur stdDeviation="0.55"/></filter>
+ <rect ${box(m - 0.5, m - 0.4, w + 1, h + 1.2, r + 0.5)} fill="none" stroke="url(#lip)"
+  stroke-width="1.5" filter="url(#worn)"/>
+ <rect ${box(m, m, w, h, r)} fill="url(#floor)"/>
+ ${castShade(m, m, w, h, r, 2)}
+ <rect ${box(m + 2.2, m + 2.2, w - 4.4, h - 4.4, r - 2.2)} fill="none" stroke="${inlay}"
+  stroke-opacity="${alpha}" stroke-width="${width}"/>${extra}`);
+}
+
+// Laid over a sunken card: the niche's shade falls on it.
 function cardEdge() {
-  const c = new Canvas(34, 51);
-  outline(c, 0.5, 0.5, 33, 50, 3);
-  Object.assign(c, { strokeStyle: brass, globalAlpha: 0.45, lineWidth: 1 });
-  c.stroke();
-  return c;
+  raster("card-edge.png", 34, 51, `${castShade(0, 0, 34, 51, 3, 1.6)}
+ <rect ${box(0.5, 0.5, 33, 50, 3)} fill="none" stroke="${brass}" stroke-opacity="0.4"/>`);
+}
+
+function cardShadow() {
+  raster("card-shadow.png", 64, 90, `<filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+ <feGaussianBlur stdDeviation="3.5"/></filter>
+ <rect ${box(9, 12, 46, 68, 5)} fill="#000" fill-opacity="0.95" filter="url(#soft)"/>`);
 }
 
 // A 44x66 card's gold frame, with scrollwork in the 6px around it.
@@ -204,38 +249,47 @@ function eye() {
   return c;
 }
 
-// A socket under an arc open at the foot; the active one carries seven marks.
-function seal(active) {
-  const c = new Canvas(40, 40), ink = active ? "#bea9de" : parchment, alpha = active ? 1 : 0.35;
-  socket(c, 5.6, 5.6, 28.8);
-  const from = 0.75 * Math.PI, span = 1.5 * Math.PI;
-  c.lineCap = "round";
-  ring(c, 20, 20, 18.5, ink, alpha, active ? 1.8 : 1.2, from, from + span);
-  if (!active) return c;
-  c.beginPath();
-  for (let i = 0; i < 7; ++i) {
-    const a = from + span * i / 6;
-    c.moveTo(20 + 18 * Math.cos(a), 20 + 18 * Math.sin(a));
-    c.lineTo(20 + 15 * Math.cos(a), 20 + 15 * Math.sin(a));
-  }
-  Object.assign(c, { strokeStyle: ink, globalAlpha: alpha, lineWidth: 1 });
-  c.stroke();
-  c.globalAlpha = 1;
-  ring(c, 20, 20, 11.4, ink, 0.6, 1.2, 0.1 * Math.PI, 0.38 * Math.PI);
-  return c;
-}
+const amethyst = "#bea9de";
+// Twelve notches inside the active seal's ring.
+const notches = Array.from({ length: 12 }, (_, i) => {
+  const [x, y] = [Math.cos(i * Math.PI / 6), Math.sin(i * Math.PI / 6)], c = MARGIN + 20;
+  return `M${c + 16.4 * x} ${c + 16.4 * y}L${c + 14.4 * x} ${c + 14.4 * y}`;
+}).join("");
 
 for (const [name, selected] of [["idle", false], ["selected", true]]) {
   cradle(135, 140, selected).write(`tree/cradle-${name}.png`, 2);
 }
-cardEdge().write("card-edge.png", 2);
+cardEdge();
+cardShadow();
+timerRings();
 cardFrame().write("card-frame.png", 2);
 eye().write("focused-eye.png", 2);
 // The clear margin keeps the rim whole: the renderer does not sample an image to its edge.
 socket(new Canvas(36, 36), 2, 2, 32).write("socket.png", 2);
-seal(false).write("special-seal-idle.png", 2);
-seal(true).write("special-seal-active.png", 2);
+hollow("special-seal-idle.png", 40, 40, 20);
+hollow("special-seal-active.png", 40, 40, 20, { inlay: amethyst, alpha: 1, width: 1.6,
+  extra: `<path d="${notches}" stroke="${amethyst}" stroke-opacity="0.8" fill="none"/>` });
+hollow("tray-hollow.png", 34, 34, 17);
+hollow("card-niche.png", 38, 55, 5, { alpha: 0 });
+hollow("focus-hollow.png", 48, 78, 11);
+hollow("focus-hover.png", 48, 78, 11, { alpha: 0.9 });
+hollow("clock-hollow.png", 48, 178, 11);
 for (const name of ["slack", "discord"]) {
   execFileSync("rsvg-convert", ["-w", "60", "-h", "60", "-o", join(out, `tray/${name}.png`),
     join(out, `tray/${name}.svg`)]);
 }
+// The focus timer's groove, filled clockwise by the time left: 25 steps for work over 25 for a break.
+function timerRings() {
+  const RING_CELL = 36, RING_STEPS = 24;
+  let body = "";
+  for (const [row, ink] of [[0, brass], [1, "#86bdb1"]]) for (let step = 0; step <= RING_STEPS; ++step) {
+    const x = (step + 0.5) * RING_CELL, y = (row + 0.5) * RING_CELL, r = 13, around = 2 * Math.PI * r;
+    const circle = `fill="none" cx="${x}"`;
+    body += `<circle ${circle} cy="${y + 0.8}" r="${r}" stroke="#c08f5e" stroke-opacity="0.35" stroke-width="3.4"/>
+ <circle ${circle} cy="${y}" r="${r}" stroke="#0b0705" stroke-width="3.2"/>`;
+    if (step) body += `<circle ${circle} cy="${y}" r="${r}" stroke="${ink}" stroke-width="2"
+ stroke-dasharray="${around * step / RING_STEPS} ${around}" transform="rotate(-90 ${x} ${y})"/>`;
+  }
+  raster("timer-rings.png", RING_CELL * (RING_STEPS + 1), RING_CELL * 2, body);
+}
+

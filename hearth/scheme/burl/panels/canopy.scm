@@ -262,7 +262,8 @@
 (define (settled? model)
   (= (length (arrived model)) (length (canopy-windows model))))
 
-(define seal-size 40)
+;; The seal's picture, whose ring is 40 across.
+(define seal-size 48)
 
 (define (seal-nodes row placed lit?)
   (match placed

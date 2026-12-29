@@ -5,8 +5,7 @@ of the woodland frame as vectors at the destination size; its colors follow the
 palette in `tokens.json`. The source license is retained in `LICENSE-BURL`.
 
 `ornaments/build.mjs` draws the ornaments as vectors and rasterises them at twice their
-logical size, for scaled outputs. `bar-atlas.png` was rendered from Burl's Quickshell bar,
-which the `archive/quickshell` branch keeps together with its render scripts.
+logical size, for scaled outputs.
 
 ## Native geometry
 
@@ -14,11 +13,12 @@ Runtime tokens: strip width 60, padding 10, card width 40, card height 60, row g
 
 Painter order within each workspace:
 
-1. The card's figure from `cards.png`, centred in a 40×60 slot with horizontal offset -2: 44×66 when active, 34×51 and slightly tinted otherwise.
-2. `card-frame.png` 6px around the active card, or the hairline `card-edge.png` on any other. Only the active card is ornate, so the bar has one focal point.
-3. Badge at the card's top right, and the other-monitor marker.
-4. Focused-monitor eye at (3,-13), 30×19; shown only when both active and focused.
-5. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
+1. `card-niche.png`, an opening in the bark, under a card; `card-shadow.png` under the active one, which stands proud.
+2. The card's figure from `cards.png`, centred in a 40×60 slot with horizontal offset -2: 44×66 when active, 34×51 and slightly tinted otherwise.
+3. `card-frame.png` 6px around the active card, or `card-edge.png`, the niche's shade and a hairline, on any other. Only the active card is ornate, so the bar has one focal point.
+4. Badge at the card's top right, and the other-monitor marker.
+5. Focused-monitor eye at (3,-13), 30×19; shown only when both active and focused.
+6. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
 
 Badge: top/right inset 2, height 12, width max(11,text width+4). Qt inherited font, 10px bold; this host resolves sans to DejaVu Sans. Active fill #dd211728 and text #fff0be; idle fill #dd15121c and text #e8c87d. Global configured font default is GoogleSansFlex, but the TarotCard badge does not bind Tokens.font.
 
@@ -32,7 +32,9 @@ Other-monitor marker: right inset 1, width 3, height 24, vertically centered, da
 - `tray/{slack,discord}`: marks for tray apps that only send a bitmap too small for the bar, from the GPL-3.0 Gruvbox Plus icon pack.
 - `trunk-strip.png`: reusable texture-only 60×1440 foreground strip at 2×, darkened behind the cards. Probe geometry follows the requested trunkWidth=358.4 and trunkX=30-358.4*.265; four-pixel bark overhang. The composed wrapper's own content offset can add 2px to the trunk origin.
 - `roots.png`: the whole 359×1440 trunk at 2×, with alpha and the same effect and gradient, for the boughs and roots outside the strip. `settings.json` `wallpaper_overlays` has `hearth-wallpaper` composite it at offset -63. `trunk.py` writes it and the strip.
-- Ornaments, at 2×: `card-frame.png` 56×78, `card-edge.png` 34×51, `focused-eye.png` 30×19, `socket.png` 36×36 around a 32px disc and `special-seal-{idle,active}.png` 40×40, the last two without letter or app icon. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
+- Openings cut into the trunk, at 2× with a 4px clear margin the lit lower lip spills into: `card-niche.png` 38×55, `tray-hollow.png` 34×34, `focus-{hollow,hover}.png` 48×78, `clock-hollow.png` 48×178 and `special-seal-{idle,active}.png` 40×40. Their floors are translucent, so the grain runs through.
+- `timer-rings.png`: the focus timer's 25 steps in 36px cells at 2×, work above breaks.
+- Ornaments, at 2×: `card-frame.png` 56×78, `card-edge.png` 34×51, `focused-eye.png` 30×19, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
 
 Woodland bark colours are #6b5040/#4a3425/#2f2117; parchment is #f3e7c9/#ead9b5/#d9c391. The dashboard's cradles use bark and parchmentEdge.
 

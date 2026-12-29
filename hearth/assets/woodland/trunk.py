@@ -10,7 +10,7 @@ import math
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 WIDTH, HEIGHT = 60, 1440
 STRIP_SCALE = 2
@@ -27,6 +27,12 @@ ROOTS_WIDTH = math.ceil(TRUNK_WIDTH)
 source = Image.open(sys.argv[1]).convert("RGBA")
 
 
+def behind_cards(x, amounts):
+    """AMOUNTS from the bar's edges to its middle, at logical screen positions x."""
+    at = (x - (CONTENT_X - 4)) / (WIDTH + 8)
+    return np.interp(at, [0, 0.2, 0.5, 0.8, 1], amounts)[None, :, None]
+
+
 def trunk_art(scale):
     height = HEIGHT * scale
     split = round(height * 0.91)
@@ -34,17 +40,18 @@ def trunk_art(scale):
     for box, top, bottom in (((0, 0, 724, 1800), 0, split), ((0, 1800, 724, 2172), split, height)):
         trunk.paste(source.crop(box).resize((trunk.width, bottom - top), Image.LANCZOS), (0, top))
     art = np.asarray(trunk, float) / 255
+    # Fine grain behind the carvings competes with them.
+    smooth = np.asarray(trunk.filter(ImageFilter.GaussianBlur(2.5 * scale)), float) / 255
+    soft = behind_cards(TRUNK_X + (np.arange(trunk.width) + 0.5) / scale, [0, 0.45, 0.6, 0.45, 0])
     rgb, alpha = art[..., :3], art[..., 3:]
+    rgb = rgb * (1 - soft) + smooth[..., :3] * soft
     rgb = rgb + BRIGHTNESS
     gray = (rgb * [0.2126, 0.7152, 0.0722]).sum(-1, keepdims=True)
     return np.clip(gray + (rgb - gray) * (1 + SATURATION), 0, 1), alpha
 
 
 def shade_at(x):
-    """Darkening at logical screen positions x: the bark stays lit at the bar's edges
-    and sinks behind its cards."""
-    at = (x - (CONTENT_X - 4)) / (WIDTH + 8)
-    return np.interp(at, [0, 0.2, 0.5, 0.8, 1], [0, 0.62, 0.8, 0.62, 0])[None, :, None]
+    return behind_cards(x, [0, 0.34, 0.46, 0.34, 0])
 
 
 def save(pixels, path):

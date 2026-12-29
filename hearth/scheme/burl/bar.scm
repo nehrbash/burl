@@ -61,7 +61,6 @@
 (define-ink brass (theme-color 'primary))
 (define-ink break-ink (theme-color 'accent))
 (define-ink ivory (theme-color 'text))
-(define-ink outline (with-alpha (theme-color 'text-muted) 0.35))
 (define-ink alert (theme-color 'danger))
 (define-ink hover-wash (with-alpha (theme-color 'primary) 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
@@ -103,12 +102,20 @@
     ,@(if source `((source . ,source)) '())
     ,@extra))
 
-;; bar-atlas.png holds each sprite at twice its logical size.
-(define* (sprite-node key sx sy w h x y #:key (extra '()))
-  (asset-node key "bar-atlas.png" x y w h
-              #:source (vector (* 2 sx) (* 2 sy) (* 2 w) (* 2 h)) #:extra extra))
+;; An opening W by H cut into the trunk, centred on CX from TOP down at scale S. Its
+;; picture has a clear margin that ornaments/build.mjs calls MARGIN.
+(define* (hollow-node key name w h cx top #:key (s 1) (extra '()))
+  (asset-node key name (- cx (* s (+ 4 (/ w 2)))) (- top (* 4 s)) (* s (+ w 8)) (* s (+ h 8))
+              #:extra extra))
 
-;; Transparent until hovered, so the lighter sprite fades in over the base one.
+;; An icon set into the bark: shaded above, with light on the lower edge of the cut.
+(define* (inlaid-icon-nodes key name cx cy size color #:key filled?)
+  (append
+   (icon-nodes (string-append key ":shade") name cx (- cy 1) size (wood 0 0 0 0.85) #:filled? filled?)
+   (icon-nodes (string-append key ":lip") name cx (+ cy 1) size (wood 190 145 98 0.4) #:filled? filled?)
+   (icon-nodes key name cx cy size color #:filled? filled?)))
+
+;; Transparent until hovered, so the brighter inlay fades in over the base one.
 (define hover-reveal
   `((input . #t) (color . #(1.0 1.0 1.0 0.0))
     (states . ((hover . ((color . #(1.0 1.0 1.0 1.0))))))))
@@ -387,8 +394,11 @@
                 (tag-w (* s (max 11 (+ 4 (* 7 (string-length label)))))) (tag-h (* 12 s))
                 (tag-x (- (+ bx w (* -2 s)) tag-w)) (tag-y (+ by (* 2 s))))
            (append
-            (list (rect-node (key "backing") (- bx s) (- by s) (+ w (* 2 s)) (+ h (* 2 s)) card-backing
-                             `(radius . ,(f (* 4 s))))
+            (list (if active?
+                      (asset-node (key "shadow") "card-shadow.png"
+                                  (- bx (* 10 s)) (- by (* 10 s)) (* 64 s) (* 90 s))
+                      (hollow-node (key "niche") "card-niche.png" 38 55 (+ bx (/ w 2)) (- by (* 2 s))
+                                   #:s s))
                   (asset-node (key "deck") "cards.png" bx by w h
                               #:source (vector (* (remainder index deck-columns) cw)
                                                (* (quotient index deck-columns) ch) cw ch)
@@ -417,8 +427,9 @@
                 (icon (special-workspace-icon bare))
                 (cx (+ x (/ card-w 2))) (cy (+ y (/ card-h 2))))
            (append
-            (list (asset-node (key "seal") (if active? "special-seal-active.png" "special-seal-idle.png")
-                              x y card-w card-h))
+            (list (hollow-node (key "seal")
+                               (if active? "special-seal-active.png" "special-seal-idle.png")
+                               40 40 cx y #:s s))
             (if icon
                 (icon-nodes (key "letter") icon cx cy (* 20 s) parchment #:filled? #t)
                 (centred-text (key "letter")
@@ -510,7 +521,7 @@
 (define status-step 30)
 (define status-bottom 80.5)
 (define clock-height 178)
-(define focus-height 76)
+(define focus-height 78)
 (define tray-step 36.4)
 
 (define (tray-icon item)
@@ -570,7 +581,7 @@
              ((letter)
               (centred-text (string-append key ":icon") letter cx y 16 brass
                             #:family "DejaVu Sans Mono" #:weight 700))
-             (_ (icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
+             (_ (inlaid-icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
                             #:filled? filled?))))))))
    (iota (length icons)) icons))
 
@@ -578,11 +589,12 @@
   (match clock
     ((weekday day hour minute meridiem)
      (append
-      (list (sprite-node "clock" 88 0 40 clock-height (- cx 20) top))
+      (list (hollow-node "clock" "clock-hollow.png" 48 clock-height cx top))
       (icon-nodes "clock:icon" "calendar_month" cx (+ top 16.5) 20 clock-ink)
       (centred-text "clock:weekday" weekday cx (+ top 41.5) 16 clock-ink)
       (centred-text "clock:day" day cx (+ top 67) 20 clock-ink)
-      (list (rect-node "clock:rule" (- cx 18) (+ top 87) 36 1 outline))
+      (list (rect-node "clock:rule" (- cx 15) (+ top 87) 30 1 (wood 0 0 0 0.8))
+            (rect-node "clock:rule-lip" (- cx 15) (+ top 88) 30 1 (wood 190 145 98 0.35)))
       (centred-text "clock:hour" hour cx (+ top 106.5) 19 clock-ink #:spacing 1)
       (centred-text "clock:minute" minute cx (+ top 136.5) 19 clock-ink #:spacing 1)
       (centred-text "clock:meridiem" meridiem cx (+ top 163) 16 clock-ink)))))
@@ -610,7 +622,7 @@
       (map (lambda (key) (string-append key ":slot")) keys)
       (map (lambda (y) (box (- cx 22) (- y 22) 44 44)) tops)
       (map (lambda (key entry y)
-             `(,(asset-node (string-append key ":socket") "socket.png" (- cx 18) (- y 18) 36 36)
+             `(,(hollow-node (string-append key ":socket") "tray-hollow.png" 34 34 cx (- y 17))
                ,@(tray-picture-nodes (string-append key ":icon") entry cx y)
                ,(rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t) '(radius . 18.0))))
            keys entries tops)))))
@@ -619,20 +631,22 @@
   (let* ((pomodoro (field state "pomodoro"))
          (enabled? (eq? #t (field pomodoro "enabled")))
          (break? (eq? #t (field pomodoro "on-break")))
-         (ink (if break? break-ink brass)) (row (if break? 80 0))
+         (ink (if break? break-ink brass))
          (total (or (field pomodoro "total-seconds") 0))
          (remaining (if state (tasks-remaining-seconds state now-ms) 0))
          (left (if (and enabled? (positive? total)) (min 1 (/ remaining total)) 0))
          (frame (inexact->exact (round (* 24 left)))))
     (append
-     (list (sprite-node "focus:pill" 0 row 40 focus-height (- cx 20) top)
-           (sprite-node "focus" 44 row 40 focus-height (- cx 20) top #:extra hover-reveal))
-     (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 12) 8.5 ink
+     (list (hollow-node "focus:pill" "focus-hollow.png" 48 focus-height cx top)
+           (hollow-node "focus" "focus-hover.png" 48 focus-height cx top #:extra hover-reveal))
+     (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 13) 8.5 ink
                    #:family "DejaVu Sans" #:spacing 0.6)
-     (list (sprite-node "focus:ring" (* 32 frame) (if break? 224 190) 28 28 (- cx 14) (+ top 21)))
-     (icon-nodes "focus:icon" "schedule" cx (+ top 35) 20 ivory)
+     ;; timer-rings.png holds the ring's 25 steps at twice its logical size.
+     (list (asset-node "focus:ring" "timer-rings.png" (- cx 18) (+ top 18) 36 36
+                       #:source (vector (* 72 frame) (if break? 72 0) 72 72)))
+     (icon-nodes "focus:icon" "schedule" cx (+ top 36) 20 ivory)
      (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
-                   cx (+ top 60) 10 ivory #:family "DejaVu Sans"))))
+                   cx (+ top 62) 10 ivory #:family "DejaVu Sans"))))
 
 ;;; Scene
 
