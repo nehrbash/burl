@@ -63,8 +63,6 @@
 (define-ink alert (theme-color 'danger))
 (define-ink hover-wash (with-alpha (theme-color 'primary) 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
-(define-ink monitor-accents
-  (list (theme-color 'primary) (theme-color 'accent) (theme-color 'text-muted)))
 
 ;; The grid of cards.png, which assets/woodland/cards.py writes.
 (define deck-columns 5)
@@ -429,49 +427,46 @@
          (holds? (lambda (m) (or (equal? id (field m "active_workspace"))
                                  (equal? id (field m "special_workspace")))))
          (active? (holds? me))
-         (other (list-index (lambda (m) (and (not (equal? monitor (field m "name"))) (holds? m))) monitors))
+         (other (find (lambda (m) (and (not (equal? monitor (field m "name"))) (holds? m))) monitors))
          (name (or (field workspace "name") (number->string id)))
          (card-w (* card-width s)) (card-h (* (slot-card-height id) s))
          (key (lambda (part) (format #f "ws:~a:~a" id part))))
     (append
      (if (>= id 0)
-         (let* ((w (* s (if active? 44 34))) (h (* w 3/2))
-                (bx (+ x (/ (- card-w w) 2) (* -2 s))) (by (+ y (/ (- card-h h) 2)))
+         (let* ((heading (* 10 s))
+                (w (* s (if active? 40 34))) (h (* w 3/2))
+                (bx (+ x (/ (- card-w w) 2) (* -2 s)))
+                (by (+ y (* s (if active? 2 7))))
+                (top (- by heading))
                 (cw (car deck-cell)) (ch (cdr deck-cell))
                 (index (modulo (- id 1) deck-cards))
                 (label (format #f "~@r" id))
-                (letters (string-fold (lambda (c sum) (+ sum (if (char=? c #\I) 4 8))) 0 label))
-                (focused? (and active? (eq? #t (field me "focused"))))
-                ;; Over the card's top edge, off its figure and clear of the socket above.
-                (tag-w (* s (+ 10 letters))) (tag-h (* 12 s))
-                (tag-x (- (+ bx (/ w 2)) (/ tag-w 2))) (tag-y (- by (* 9 s))))
+                (focused? (and active? (eq? #t (field me "focused")))))
            (append
             (list (if active?
                       (asset-node (key "shadow") "card-shadow.png"
-                                  (- bx (* 10 s)) (- by (* 10 s)) (* 64 s) (* 90 s))
-                      (hollow-node (key "niche") "card-niche.png" 38 55 (+ bx (/ w 2)) (- by (* 2 s))
-                                   #:s s))
-                  (asset-node (key "deck") (if active? "cards.png" "cards-etched.png") bx by w h
+                                  (- bx (* 10 s)) (- top (* 10 s)) (+ w (* 20 s))
+                                  (+ h heading (* 24 s)))
+                      (asset-node (key "niche") "card-niche.png" (- bx (* 6 s)) (- top (* 6 s))
+                                  (+ w (* 12 s)) (+ h heading (* 12 s))))
+                  ;; The numeral heads the card, as on a tarot card, clear of the figure.
+                  (rect-node (key "heading") bx top w (+ heading (* 4 s))
+                             (if focused? (wood 217 180 110) (wood 26 19 14))
+                             `(radius . ,(f (* 3 s))))
+                  (asset-node (key "deck") (if (or active? other) "cards.png" "cards-etched.png")
+                              bx by w h
                               #:source (vector (* (remainder index deck-columns) cw)
-                                               (* (quotient index deck-columns) ch) cw ch)))
-            (if other
-                (list (rect-node (key "other-shade") (+ bx w (* -4 s)) (+ by (/ h 2) (* -12 s)) (* 3 s) (* 24 s)
-                                 (wood 47 33 23 0.55))
-                      (rect-node (key "other") (+ bx w (* -3 s)) (+ by (/ h 2) (* -11 s)) (max 1 s) (* 22 s)
-                                 (list-ref monitor-accents (modulo other (length monitor-accents)))))
-                '())
-            (list (if active?
-                      (asset-node (key "frame") "card-frame.png"
-                                  (- bx (* 6 s)) (- by (* 6 s)) (* 56 s) (* 78 s))
-                      (asset-node (key "frame") "card-edge.png" bx by w h))
-                  (rect-node (key "tag") tag-x tag-y tag-w tag-h
-                             (if focused? (wood 226 190 118) (wood 20 14 11))
-                             `(radius . ,(f (* 4 s)))
-                             `(border . ((width . 1)
-                                         (color . ,(wood 217 180 110 (if active? 1 0.5)))))))
-            (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 s)
-                          (cond (focused? (wood 34 22 14)) (active? (wood 255 240 190))
-                                (else (wood 232 200 125)))
+                                               (* (quotient index deck-columns) ch) cw ch))
+                  (if active?
+                      (asset-node (key "frame") "card-frame.png" (- bx (* 6 s)) (- top (* 6 s))
+                                  (+ w (* 12 s)) (+ h heading (* 12 s)))
+                      (rect-node (key "frame") bx top w (+ h heading) clear
+                                 `(radius . ,(f (* 3 s)))
+                                 `(border . ((width . 1)
+                                             (color . ,(wood 217 180 110 (if other 0.9 0.4))))))))
+            (centred-text (key "number") label (+ bx (/ w 2)) (+ top (* 7.5 s)) (* 9 s)
+                          (cond (focused? (wood 34 22 14)) ((or active? other) (wood 255 240 190))
+                                (else (wood 214 184 122)))
                           #:family "Burl Numerals" #:weight 900)))
          (let* ((bare (if (string-prefix? "special:" name) (substring name 8) name))
                 (icon (special-workspace-icon bare))

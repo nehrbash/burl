@@ -190,12 +190,6 @@ function ebonyPanel() {
   <g transform="matrix(1 0 0 -1 0 100)">${end}</g></g>`);
 }
 
-// Laid over a sunken card: the niche's shade falls on it.
-function cardEdge() {
-  raster("card-edge.png", 34, 51, `${castShade(0, 0, 34, 51, 3, 1.6)}
- <rect ${box(0.5, 0.5, 33, 50, 3)} fill="none" stroke="${brass}" stroke-opacity="0.4"/>`);
-}
-
 function cardShadow() {
   raster("card-shadow.png", 64, 90, `<filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
  <feGaussianBlur stdDeviation="3.5"/></filter>
@@ -265,7 +259,6 @@ const notches = Array.from({ length: 12 }, (_, i) => {
 for (const [name, selected] of [["idle", false], ["selected", true]]) {
   cradle(135, 140, selected).write(`tree/cradle-${name}.png`, 2);
 }
-cardEdge();
 cardShadow();
 timerRings();
 cardFrame().write("card-frame.png", 2);

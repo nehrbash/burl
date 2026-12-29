@@ -14,12 +14,11 @@ Runtime tokens: strip width 60, padding 10, card width 40, card height 60, row g
 Painter order within each workspace:
 
 1. `card-niche.png`, an opening in the bark, under a card; `card-shadow.png` under the active one, which stands proud.
-2. The card's figure from `cards.png`, centred in a 40×60 slot with horizontal offset -2: 44×66 when active, 34×51 and etched otherwise.
-3. `card-frame.png` 6px around the active card, or `card-edge.png`, the niche's shade and a hairline, on any other. Only the active card is ornate, so the bar has one focal point.
-4. Numeral on a brass-edged plate over the card's top edge, clear of its figure, and the other-monitor marker. The plate is solid brass when the workspace is both active and focused.
-5. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
+2. The card: a 10px heading with its numeral over its figure, with horizontal offset -2 in a 40×60 slot. The figure is 40×60 from `cards.png` when active and 34×51 otherwise, in colour if another monitor shows the workspace and etched if none does. The heading is solid brass when the workspace is both active and focused.
+3. `card-frame.png` 6px around the active card, or a brass hairline on any other. Only the active card is ornate, so the bar has one focal point.
+4. Occupied app socket 22×22 centered horizontally, y=60-22*.45=50.1. Occupancy adds ceil(60+22*.55)=73 total row height. The exported socket has no baked app icon.
 
-Other-monitor marker: right inset 1, width 3, height 24, vertically centered, dark rim; inner accent width 1 and height 22. Accent is the monitor's primary/secondary/tertiary palette slot. Active status, focus status, occupancy and other-monitor status are independent.
+Active status, focus status, occupancy and other-monitor status are independent.
 
 ## Assets and material
 
@@ -34,7 +33,7 @@ Other-monitor marker: right inset 1, width 3, height 24, vertically centered, da
 - `timer-rings.png`: the focus timer's 25 steps in 36px cells at 2×, work above breaks.
 - `bough.png` and `bough-growth.png`: the painted limb and how far along its growth each part comes, from `assets/images/tree/rendered/sidebar-bough{,-growth}.png`. `limb.wgsl` bends them into the window switcher's limbs and lists the twigs' ends.
 - `vine-bark.png`: (420,180)–(660,1420) of `sidebar-trunk.png` there, for the vines of `wreath.wgsl`.
-- Ornaments, at 2×: `card-frame.png` 56×78, `card-edge.png` 34×51, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
+- Ornaments, at 2×: `card-frame.png` 56×78, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
 
 Woodland bark colours are #6b5040/#4a3425/#2f2117; parchment is #f3e7c9/#ead9b5/#d9c391. The dashboard's cradles use bark and parchmentEdge.
 

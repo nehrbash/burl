@@ -41,9 +41,10 @@
 (define scene (build 60 1440 (services)))
 (check (= (length (keys scene)) (length (delete-duplicates (keys scene)))) "node keys are unique")
 (for-each (lambda (n) (check (<= (string-length (get n 'key)) 128) "keys fit the wire limit")) (vector->list scene))
-(check (not (equal? (get (node* scene "ws:12:tag") 'color) (get (node* scene "ws:4:tag") 'color)))
+(check (not (equal? (get (node* scene "ws:12:heading") 'color) (get (node* scene "ws:4:heading") 'color)))
        "the focused active workspace's numeral is not marked")
-(check (node* scene "ws:4:other") "a workspace shown elsewhere is marked")
+(check (not (equal? (get (node* scene "ws:4:deck") 'image) (get (node* scene "ws:5:deck") 'image)))
+       "a workspace shown elsewhere is not in colour")
 
 ;; Application icons
 (check (equal? '(("4" . "b") ("5" . "c"))

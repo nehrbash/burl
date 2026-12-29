@@ -405,7 +405,7 @@
                      `((key . "canopy-card-rim") (kind . "rect") (order . 1)
                        (color . #(0 0 0 0)) (radius . 6) ,(rim 2 1)
                        (layout . ((position . "absolute") (left . 7) (width . 42) (height . 70)
-                                  (top . ,(- (sixth (list-ref (placed-boughs model) row)) 47))))))
+                                  (top . ,(- (sixth (list-ref (placed-boughs model) row)) 44))))))
                '())
            (list (disc (key "setting") x y 66 1 '(color . #(0.012 0.008 0.005 1.0))
                        (rim 2 (if lit? 1 0.6)))
