@@ -10,6 +10,7 @@
   #:use-module (hearth controls)
   #:use-module (hearth panel)
   #:use-module (hearth theme)
+  #:use-module (ice-9 format)
   #:use-module (ice-9 match)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
@@ -270,7 +271,10 @@
     ((name _ middle . _)
      (let* ((key (format #f "canopy-seal-~a" row))
             (bare (if (string-prefix? "special:" name) (substring name 8) name))
-            (words (if (string->number bare) bare (string-upcase (string-take bare 1)))))
+            (number (string->number bare))
+            (words (if (and number (> number 0))
+                       (format #f "~@r" number)
+                       (string-upcase (string-take bare 1)))))
        (list
         (layout-image key `((asset . ,(if lit? "woodland/special-seal-active.png"
                                           "woodland/special-seal-idle.png")))

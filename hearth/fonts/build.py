@@ -1,7 +1,7 @@
 """Subset the bar's fonts and print (NAME . CODEPOINT) for each icon.
 
 Usage: guix shell python python-fonttools -- python3 -I build.py \
-         MaterialSymbolsRounded.ttf GoogleSansFlex.ttf 'Rubik[wght].ttf' OUT_DIR
+         MaterialSymbolsRounded.ttf GoogleSansFlex.ttf 'Rubik[wght].ttf' Cinzel-Black.ttf OUT_DIR
 """
 import sys
 
@@ -93,7 +93,7 @@ def icon_codepoints(font):
     return {name: found[name] for name in ICONS}
 
 
-symbols, sans, clock, out = sys.argv[1:5]
+symbols, sans, clock, numerals, out = sys.argv[1:6]
 icons = icon_codepoints(TTFont(symbols))
 for fill, family in ((0, "Burl Icons"), (1, "Burl Icons Filled")):
     font = instantiateVariableFont(
@@ -103,5 +103,6 @@ font = instantiateVariableFont(
     TTFont(sans), {"opsz": 14, "wdth": 100, "wght": 400, "GRAD": 0, "ROND": 25, "slnt": 0})
 write(font, "Burl Sans", range(0x20, 0x250), f"{out}/BurlSans.ttf")
 write(TTFont(clock), "Rubik", range(0x20, 0x250), f"{out}/Rubik.ttf")
+write(TTFont(numerals), "Burl Numerals", map(ord, "IVXLCDM"), f"{out}/BurlNumerals.ttf")
 for name, code in sorted(icons.items()):
     print(f'    ("{name}" . #x{code:x})')

@@ -439,8 +439,9 @@
                 (bx (+ x (/ (- card-w w) 2) (* -2 s))) (by (+ y (/ (- card-h h) 2)))
                 (cw (car deck-cell)) (ch (cdr deck-cell))
                 (index (modulo (- id 1) deck-cards))
-                (label (number->string id))
-                (tag-w (* s (max 11 (+ 4 (* 7 (string-length label)))))) (tag-h (* 12 s))
+                (label (format #f "~@r" id))
+                (letters (string-fold (lambda (c sum) (+ sum (if (char=? c #\I) 4 8))) 0 label))
+                (tag-w (* s (max 11 (+ 4 letters)))) (tag-h (* 12 s))
                 (tag-x (- (+ bx w (* -2 s)) tag-w)) (tag-y (+ by (* 2 s))))
            (append
             (list (if active?
@@ -466,7 +467,7 @@
                              `(radius . ,(f (* 3 s)))))
             (centred-text (key "number") label (+ tag-x (/ tag-w 2)) (+ tag-y (/ tag-h 2)) (* 10 s)
                           (if active? (wood 255 240 190) (wood 232 200 125))
-                          #:family "DejaVu Sans" #:weight 700)
+                          #:family "Burl Numerals" #:weight 900)
             (if (and active? (eq? #t (field me "focused")))
                 (list (asset-node (key "eye") "focused-eye.png"
                                   (+ x (* 3 s)) (- y (* 13 s)) (* 30 s) (* 19 s)))
