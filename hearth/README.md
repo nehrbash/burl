@@ -38,7 +38,7 @@ The launcher is registered as `apps`, `windows`, `clipboard` and `emoji`, all
 served by `(burl panels launcher)` as overlay panels; the bar's owl opens `apps`.
 `pam` is copied but not registered: it is a lock-screen helper.
 
-`canopy` is the window switcher drawn as the bar's tree: every workspace's bough at once.
+`canopy` is the window switcher drawn as the bar's tree: every workspace's bough at once, grown from its card. The bar writes its cards' positions to `$XDG_RUNTIME_DIR/burl-cards-OUTPUT` for it.
 `Shell.canopy_step` and `Shell.canopy_release` in `hyprland/actions.lua` bind it to a held
 Alt+Tab; `burl shell canopy toggle` opens it to browse with the arrows or pointer.
 

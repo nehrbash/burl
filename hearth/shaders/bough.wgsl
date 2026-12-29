@@ -95,6 +95,12 @@ fn strand(packed: f32, index: i32) -> Strand {
     return s;
 }
 
+// Still at both ends, which hold the trunk and the window.
+fn sway(s: Strand, p: f32) -> f32 {
+    let moving = select(0.0, 1.0, u.params[3].w >= 1.0 && u.params[3].w < 2.0);
+    return moving * u.progress * 2.6 * sin(PI * p) * sin(u.age * 0.9 + s.seed + p * 3.0);
+}
+
 // Where the strand is at t in 0..1: its reach, then the coil.
 fn along(s: Strand, t: f32) -> vec2<f32> {
     let reach = select(1.0, REACH, s.coils);
@@ -107,6 +113,7 @@ fn along(s: Strand, t: f32) -> vec2<f32> {
             * smoothstep(0.08, 0.3, p)
             * (1.0 - smoothstep(0.55, 0.95, p));
         at.y += twist;
+        at.y += sway(s, p);
         return at;
     }
     let angle = (t - reach) / (1.0 - reach) * COIL;

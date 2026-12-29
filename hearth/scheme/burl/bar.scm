@@ -12,6 +12,7 @@
   #:use-module ((burl popout-kit) #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-motion?))
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
+  #:use-module (burl places)
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
@@ -27,7 +28,6 @@
 ;; tray, clock and status glyphs. Hearth supplies the layer renderer; this
 ;; controller owns the scene and its liveness ping.
 
-(define shown-workspaces 6)
 (define max-envelope-age-ms 15000)
 (define ping-interval-ms 250)
 (define windows-interval-ms 1000)
@@ -879,7 +879,7 @@
          (known (registered-panels root))
          (children '())
          (classes '()) (icons '()) (windows-polled-at 0) (clock (clock-text (current-time))) (second #f)
-         (drawn #())
+         (drawn #()) (places '())
          (motion (make-bar-motion))
          (indicators '()) (indicators-polled-at 0)
          (hover (make-hover)) (hover-y 0) (popout #f) (after-popout #f) (clicked #f)
@@ -894,7 +894,19 @@
                              #:classes classes #:icons icons #:clock clock #:edge edge
                              #:indicators indicators #:now-ms (panel-wall-ms)
                              #:settings settings #:revealed? revealed? #:motion motion))
+      (publish-places!)
       drawn)
+    (define (publish-places!)
+      (let* ((hypr (field (assoc-ref services "hyprland") "state"))
+             (next (card-places drawn
+                                (lambda (id)
+                                  (let ((name (field (find-workspace hypr id) "name")))
+                                    (cond ((string? name) name)
+                                          ((positive? id) (number->string id))
+                                          (else #f)))))))
+        (unless (equal? next places)
+          (set! places next)
+          (places-write! monitor next))))
     ;; How much of the output the bar's surface should keep from windows.
     (define (surface-data)
       `((late_gestures . #t)

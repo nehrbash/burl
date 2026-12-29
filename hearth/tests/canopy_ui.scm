@@ -1,5 +1,5 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels canopy) (srfi srfi-1))
+(use-modules (burl panels canopy) (burl places) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 
 (define scratch (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/burl-canopy-XXXXXX")))
@@ -67,7 +67,23 @@
          "a crowded canopy leaves the screen")
   (check (vector? (canopy-nodes model)) "a crowded canopy cannot be drawn"))
 
-(check (vector? (canopy-nodes (make-canopy (vector)))) "no windows cannot be drawn")
+(let ((model (make-canopy (vector))))
+  (canopy-capabilities! model '("shader"))
+  (canopy-viewport! model 1920 1080)
+  (check (vector? (canopy-nodes model)) "no windows cannot be drawn"))
+
+;; The boughs leave the bar in the order of its cards, or they would cross.
+(let* ((places (card-places (vector '((key . "workspace-view") (bounds . #(0 100 60 600)))
+                                    '((key . "ws:2") (bounds . #(10 14 40 60)))
+                                    '((key . "ws:-98") (bounds . #(10 94 40 40)))
+                                    '((key . "ws:10") (bounds . #(10 154 40 60))))
+                            (lambda (id) (if (= id -98) "special:mini" (number->string id)))))
+       (model (make-canopy clients #:places places #:lookup (lambda (_) (lambda () 'none)))))
+  (check (equal? '(("2" . 144) ("special:mini" . 214) ("10" . 284)) places)
+         "the cards are not where the bar drew them")
+  (canopy-viewport! model 1920 1080)
+  (check (equal? '(0 0 1 2 2) (map third (canopy-tips model))) "a bough has lost its row")
+  (check (= 2 (canopy-selected model)) "the scratchpad's bough is not between its neighbours"))
 (false-if-exception (delete-file hold))
 (rmdir scratch)
 (display "canopy ui tests passed\n")

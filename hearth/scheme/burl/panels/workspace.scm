@@ -176,17 +176,17 @@
 (define (bar-width model) (match (anchor model) (((_ . width) . _) width) (_ 60)))
 (define (mirrored? model) (match (anchor model) ((("right" . _) . _) #t) (_ #f)))
 
-(define (pack-tip tip width)
+(define* (pack-tip tip width #:optional (height panel-height))
   (define (share value size) (max 0 (min 1 (/ value size))))
   (+ (* 4096 (inexact->exact (round (* 2047 (share (car tip) width)))))
-     (inexact->exact (round (* 4095 (share (cadr tip) panel-height))))))
+     (inexact->exact (round (* 4095 (share (cadr tip) height))))))
 
 (define (ambient?) (and (ambience? 'sway) (not (motion-paused?))))
 
-;; A bough PANEL-HEIGHT tall laid out by STYLE, WIDTH across from the bar's outer edge.
+;; A bough HEIGHT tall laid out by STYLE, WIDTH across from the bar's outer edge.
 ;; TIPS are packed over that width; ROOT is where it leaves a BAR so wide.
 (define* (bough-shader key order tips #:key style width bar root seed mode gather fps
-                       progress mirrored?)
+                       progress mirrored? (height panel-height))
   (let ((accent (theme-color 'primary)))
     `((key . ,key) (kind . "shader") (order . ,order)
       (shader . ((name . "bough.wgsl")
@@ -200,7 +200,7 @@
                                                 (+ mode (/ gather 2)))))))
                  (fps . ,fps)
                  ,@(if progress `((progress . ,progress)) '())))
-      (layout . ((position . "absolute") (width . ,width) (height . ,panel-height)
+      (layout . ((position . "absolute") (width . ,width) (height . ,height)
                  ,@style)))))
 
 ;; Reaches back over the bar, so the strands leave the trunk itself.
