@@ -1,6 +1,6 @@
 ;; Prints the nodes of one panel, as (hearth panel-host) would present them, for
 ;;   hearth stage snapshot NODES.json OUT.png --size WxH
-;; Usage: guile -L HEARTH/scheme -L burl/hearth/scheme tests/render-panel.scm audio|tailscale|notifications [WxH]
+;; Usage: guile -L HEARTH/scheme -L burl/hearth/scheme tests/render-panel.scm PANEL [WxH]
 (use-modules (hearth config) (hearth panel) (hearth panel-host) (hearth theme)
              (json) (srfi srfi-1))
 
@@ -67,13 +67,11 @@
        (model ((hook 'make-panel) name))
        (overlay? (equal? (panel-manifest-surface name) "overlay")))
   ((panel-hook panel 'panel-viewport! (lambda _ #f)) model (car size) (cadr size))
-  (unless overlay?
-    ((hook 'panel-message!) model
-     (cond ((equal? name "audio") "audio") ((equal? name "tailscale") "tailscale") (else "notifications"))
-     (wire (cond ((equal? name "audio") (audio-feed))
-                 ((equal? name "tailscale") (tailscale-feed))
-                 (else (notifications-feed))))
-     send!))
+  ;; Any other panel draws its state before its workers answer.
+  (let ((feed (assoc-ref `(("audio" . ,audio-feed) ("tailscale" . ,tailscale-feed)
+                           ("notifications" . ,notifications-feed))
+                         name)))
+    (when feed ((hook 'panel-message!) model name (wire (feed)) send!)))
   (scm->json (if overlay?
                  ((hook 'panel-nodes) model)
                  (fit-panel-nodes ((hook 'panel-nodes) model) (car size) (cadr size)

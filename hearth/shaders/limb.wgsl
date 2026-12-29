@@ -1,11 +1,12 @@
 // One of the canopy's limbs: the painted bough bent along a curve from the bar's trunk, with
 // leaves on its twigs, or the sap that runs out along it to the chosen window.
 // Composites in sRGB, as the art was painted, and is converted to linear once at the end.
-// image0 is the painted bough, image1 how far along its growth each part of it comes.
+// image0 is the painted limb, image1 how far along its growth each part of it comes.
 // params[0] where the limb leaves the bar, x and y, its length, and the y it ends at.
 // params[1] the painting's height, seed, 1 or -1 when upside down, and what to draw: 0 the
 // limb at rest, 1 the limb swaying, 2 its sap.
-// params[2] how brightly it is lit, and the x at which the sap ends.
+// params[2] how brightly it is lit, the x at which the sap ends, and which of the paintings
+// in TWIG it is.
 // params[3] accent (linear).
 // `middle` must match `limb-y` in panels/canopy.scm.
 
@@ -13,8 +14,10 @@ const PI: f32 = 3.14159265359;
 // The painted limb's own middle, down from the top of the painting.
 const SPINE: f32 = 0.55;
 const TWIGS: i32 = 44;
-// The twigs' ends in the painting, and their directions.
-const TWIG = array<vec3<f32>, 44>(
+// The twigs' ends in each painting, and their directions; those past a painting's last are 0.
+// assets/woodland/limbs.py prints them.
+var<private> TWIG: array<vec3<f32>, 132> = array<vec3<f32>, 132>(
+    // bough.png
     vec3(0.409, 0.059, -0.74), vec3(0.373, 0.072, -1.37), vec3(0.408, 0.094, -0.08),
     vec3(0.442, 0.121, -1.18), vec3(0.478, 0.136, -1.00), vec3(0.458, 0.176, 0.30),
     vec3(0.299, 0.153, -2.21), vec3(0.314, 0.156, -0.96), vec3(0.493, 0.171, -0.17),
@@ -29,7 +32,39 @@ const TWIG = array<vec3<f32>, 44>(
     vec3(0.580, 0.795, -0.84), vec3(0.595, 0.809, -0.17), vec3(0.915, 0.817, 1.04),
     vec3(0.633, 0.849, -0.50), vec3(0.437, 0.851, 1.89), vec3(0.497, 0.871, -0.08),
     vec3(0.633, 0.899, 0.17), vec3(0.526, 0.908, 1.74), vec3(0.573, 0.908, -0.08),
-    vec3(0.481, 0.936, 1.49), vec3(0.639, 0.938, 1.04));
+    vec3(0.481, 0.936, 1.49), vec3(0.639, 0.938, 1.04),
+    // limb-2.png
+    vec3(0.792, 0.121, -0.93), vec3(0.775, 0.124, -1.65), vec3(0.619, 0.158, -1.18),
+    vec3(0.836, 0.161, -0.39), vec3(0.698, 0.178, -1.97), vec3(0.643, 0.203, -0.46),
+    vec3(0.676, 0.218, -2.40), vec3(0.840, 0.223, 0.00), vec3(0.568, 0.248, -1.74),
+    vec3(0.548, 0.265, -2.50), vec3(0.781, 0.312, -1.33), vec3(0.792, 0.324, -0.39),
+    vec3(0.552, 0.332, -1.05), vec3(0.846, 0.337, -1.74), vec3(0.880, 0.339, -1.04),
+    vec3(0.642, 0.354, -1.33), vec3(0.890, 0.356, -0.08), vec3(0.819, 0.359, -0.32),
+    vec3(0.691, 0.389, -0.46), vec3(0.812, 0.401, 0.24), vec3(0.696, 0.441, 0.24),
+    vec3(0.973, 0.485, -0.63), vec3(0.977, 0.537, 0.17), vec3(0.978, 0.668, -0.08),
+    vec3(0.513, 0.681, -0.53), vec3(0.888, 0.708, -0.08), vec3(0.973, 0.723, 0.93),
+    vec3(0.882, 0.725, 0.57), vec3(0.579, 0.767, -0.84), vec3(0.594, 0.777, -0.08),
+    vec3(0.896, 0.790, 0.00), vec3(0.858, 0.804, 1.41), vec3(0.633, 0.834, -0.17),
+    vec3(0.920, 0.837, 0.24), vec3(0.628, 0.849, 0.43), vec3(0.496, 0.874, -0.39),
+    vec3(0.572, 0.879, -0.17), vec3(0.526, 0.894, 1.65), vec3(0.567, 0.899, 0.46),
+    vec3(0.506, 0.906, 0.39), vec3(0.647, 0.921, 0.59), vec3(0.437, 0.923, 1.82),
+    vec3(0.639, 0.926, 1.18), vec3(0.481, 0.948, 1.49),
+    // limb-3.png
+    vec3(0.767, 0.233, -1.41), vec3(0.752, 0.243, -1.89), vec3(0.435, 0.252, -0.59),
+    vec3(0.855, 0.262, -1.04), vec3(0.823, 0.270, -0.89), vec3(0.865, 0.270, -0.46),
+    vec3(0.812, 0.285, -1.75), vec3(0.357, 0.287, -1.11), vec3(0.822, 0.300, 0.38),
+    vec3(0.346, 0.302, -1.49), vec3(0.872, 0.304, -0.46), vec3(0.864, 0.337, 0.24),
+    vec3(0.917, 0.371, -0.79), vec3(0.842, 0.389, 0.00), vec3(0.885, 0.406, -1.33),
+    vec3(0.923, 0.416, -0.24), vec3(0.798, 0.441, -0.59), vec3(0.848, 0.446, 0.39),
+    vec3(0.808, 0.463, 0.08), vec3(0.788, 0.490, 0.39), vec3(0.930, 0.500, -0.24),
+    vec3(0.957, 0.527, 0.00), vec3(0.969, 0.557, -0.17), vec3(0.969, 0.584, 0.39),
+    vec3(0.942, 0.626, 0.69), vec3(0.852, 0.639, 1.25), vec3(0.917, 0.641, 1.25),
+    vec3(0.893, 0.653, 0.46), vec3(0.878, 0.661, 1.11), vec3(0.576, 0.708, -0.79),
+    vec3(0.886, 0.718, 0.00), vec3(0.599, 0.723, -0.32), vec3(0.594, 0.743, 0.43),
+    vec3(0.787, 0.757, -2.27), vec3(0.613, 0.780, -0.39), vec3(0.893, 0.782, -0.32),
+    vec3(0.793, 0.787, 1.49), vec3(0.608, 0.804, 0.39), vec3(0.522, 0.807, 0.98),
+    vec3(0.841, 0.832, 0.63), vec3(0.831, 0.842, 1.49), vec3(0.888, 0.847, 0.94),
+    vec3(0.843, 0.859, 1.11), vec3(0.593, 0.871, 1.25));
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -93,7 +128,13 @@ fn drawn(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn paint(uv: vec2<f32>) -> vec4<f32> {
-    let texel = textureSampleLevel(image0, samp, uv, 0.0);
+    // Four samples a pixel: the art is drawn at under half its size on an unscaled screen.
+    let reach = 0.25 / u.scale / vec2(u.params[0].z, u.params[1].x);
+    var texel = vec4(0.0);
+    for (var i = 0; i < 4; i += 1) {
+        let offset = reach * vec2(f32(i % 2) * 2.0 - 1.0, f32(i / 2) * 2.0 - 1.0);
+        texel += 0.25 * textureSampleLevel(image0, samp, uv + offset, 0.0);
+    }
     return vec4(to_srgb(texel.rgb / max(texel.a, 0.001)), texel.a);
 }
 
@@ -136,11 +177,11 @@ fn leaf(dst: vec4<f32>, px: vec2<f32>, at: vec2<f32>, angle: f32, size: f32, ton
 
 fn draw_leaves(dst: vec4<f32>, px: vec2<f32>, uv: vec2<f32>, front: f32) -> vec4<f32> {
     var out = dst;
-    var twigs = TWIG;
+    let first = i32(u.params[2].z) * TWIGS;
     for (var i = 0; i < TWIGS; i += 1) {
-        let twig = twigs[i];
+        let twig = TWIG[first + i];
         let near = abs(twig.xy - uv) * vec2(u.params[0].z, u.params[1].x);
-        if near.x > 44.0 || near.y > 44.0 {
+        if near.x > 44.0 || near.y > 44.0 || twig.x == 0.0 {
             continue;
         }
         let n = u.params[1].y * 3.0 + f32(i) * 11.0;

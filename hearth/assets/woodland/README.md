@@ -32,7 +32,7 @@ Active status, focus status, occupancy and other-monitor status are independent.
 - `ebony-panel.png`: the inlay behind the controls, 60×100 at 2×; `panel-nodes` in `bar.scm` stretches its middle 20px. `divider.png` 44×8 parts the groups on it.
 - `timer-rings.png`: the focus timer's 25 steps in 36px cells at 2×, work above breaks.
 - `bough.png` and `bough-growth.png`: the painted limb and how far along its growth each part comes, from `assets/images/tree/rendered/sidebar-bough{,-growth}.png`. `limb.wgsl` bends them into the window switcher's limbs and lists the twigs' ends.
-- `vine-bark.png`: (420,180)–(660,1420) of `sidebar-trunk.png` there, for the vines of `wreath.wgsl`.
+- `limb-2.png`, `limb-3.png`, their `-growth.png` and `ivy.png`: two more limbs, and the vine of `wreath.wgsl`, which repeats along its length. Painted by `gemini-nano-banana-3` from `bough.png` on a magenta ground, and cut out by `limbs.py`. The paintings are in `assets/images/tree/painted/`.
 - Ornaments, at 2×: `card-frame.png` 56×78, `socket.png` 36×36 around a 32px disc. `tree/cradle-{idle,selected}.png` are the dashboard's, 135×140.
 
 Woodland bark colours are #6b5040/#4a3425/#2f2117; parchment is #f3e7c9/#ead9b5/#d9c391. The dashboard's cradles use bark and parchmentEdge.

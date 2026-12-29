@@ -268,6 +268,12 @@
       (layout . ((position . "absolute") (left . ,bar-width) (top . 0)
                  (width . ,width) (height . ,(cdr (viewport model))))))))
 
+;; In the order of limb.wgsl's twigs.
+(define limb-art
+  #(#("woodland/bough.png" "woodland/bough-growth.png")
+    #("woodland/limb-2.png" "woodland/limb-2-growth.png")
+    #("woodland/limb-3.png" "woodland/limb-3-growth.png")))
+
 (define (limb-node key order limb row mode stop lit? progress)
   (match limb
     ((name _ end _ _ root length)
@@ -278,12 +284,12 @@
             (accent (theme-color 'primary)) (alive? (ambient?)))
        `((key . ,key) (kind . "shader") (order . ,order)
          (shader . ((name . "limb.wgsl")
-                    (images . #("woodland/bough.png" "woodland/bough-growth.png"))
+                    (images . ,(vector-ref limb-art (modulo row 3)))
                     (params . ,(list->vector
                                 (map exact->inexact
                                      (list 0 (- root top) (+ length limb-inset) (- end top)
                                            height seed (if (even? row) 1 -1) mode
-                                           (if lit? 1 0) (- stop left) 0 0
+                                           (if lit? 1 0) (- stop left) (modulo row 3) 0
                                            (vector-ref accent 0) (vector-ref accent 1)
                                            (vector-ref accent 2) 0))))
                     (fps . ,(if alive? (if (= mode 2) 60 30) 0))
@@ -326,10 +332,11 @@
                            over placed)))
             (accent (theme-color 'primary)))
        `(((key . "canopy-vines") (kind . "shader") (order . -1)
-          (shader . ((name . "wreath.wgsl") (images . #("woodland/vine-bark.png"))
+          (shader . ((name . "wreath.wgsl") (images . #("woodland/ivy.png"))
                      (params . ,(list->vector
                                  (map exact->inexact
-                                      (list left top width height
+                                      ;; Clear of the preview, and of the title along its foot.
+                                      (list (- left 14) (- top 14) (+ width 28) (+ height 40)
                                             bar-width (- (apply min cards) 48)
                                             bar-width low
                                             11 (if (ambient?) 1 0) over under
