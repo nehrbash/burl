@@ -73,6 +73,7 @@ Paths Paths::fromEnvironment() {
 
     p.scheme = p.burlStateDir + u"/scheme.json";
     p.schemeData = p.cliData + u"/schemes";
+    p.userSchemes = p.burlConfigDir + u"/schemes";
     p.schemeCache = cache + u"/schemes";
 
     p.wallpapersDir = resolveWallpapersDir(p.burlConfigDir, p.picturesDir);

@@ -22,6 +22,8 @@ struct Paths {
     QString themeLock;
     QString scheme;
     QString schemeData;
+    // Schemes of the user's own, laid out like schemeData and preferred to it.
+    QString userSchemes;
     QString schemeCache;
     QString wallpapersDir;
     QString wallpaperPath;

@@ -30,6 +30,15 @@ QStringList requireEntries(const QStringList& entries, const QString& what) {
     return entries;
 }
 
+// Entries of `relative` under both the bundled and the user's schemes.
+QStringList schemeEntries(const Paths& paths, const QString& relative, QDir::Filters filters) {
+    auto entries = listEntries(paths.schemeData + relative, filters);
+    entries.append(listEntries(paths.userSchemes + relative, filters));
+    entries.removeDuplicates();
+    entries.sort();
+    return entries;
+}
+
 const QString& randomChoice(const QStringList& list) {
     return list.at(static_cast<qsizetype>(QRandomGenerator::global()->bounded(static_cast<quint32>(list.size()))));
 }
@@ -45,7 +54,7 @@ JsonValue coloursToJson(const Colours& colours) {
 }
 
 QStringList schemeNames(const Paths& paths) {
-    auto names = listEntries(paths.schemeData, QDir::Dirs);
+    auto names = schemeEntries(paths, {}, QDir::Dirs);
     names.append(u"dynamic"_s);
     return names;
 }
@@ -54,7 +63,7 @@ QStringList schemeFlavours(const Paths& paths, const QString& name) {
     if (name == u"dynamic") {
         return {u"default"_s, u"hard"_s};
     }
-    return listEntries(paths.schemeData + u"/" + name, QDir::Dirs);
+    return schemeEntries(paths, u"/" + name, QDir::Dirs);
 }
 
 QStringList schemeModes(const Paths& paths, const QString& name, const QString& flavour) {
@@ -62,7 +71,7 @@ QStringList schemeModes(const Paths& paths, const QString& name, const QString& 
         return {u"light"_s, u"dark"_s};
     }
     QStringList modes;
-    for (const auto& file : listEntries(paths.schemeData + u"/" + name + u"/" + flavour, QDir::Files)) {
+    for (const auto& file : schemeEntries(paths, u"/" + name + u"/" + flavour, QDir::Files)) {
         modes.append(pathStem(file));
     }
     return modes;
@@ -224,7 +233,9 @@ void Scheme::save() const {
 }
 
 QString Scheme::coloursPath() const {
-    return m_paths.schemeData + u"/" + m_name + u"/" + m_flavour + u"/" + m_mode + u".txt";
+    const auto relative = u"/" + m_name + u"/" + m_flavour + u"/" + m_mode + u".txt";
+    const auto own = m_paths.userSchemes + relative;
+    return QFileInfo::exists(own) ? own : m_paths.schemeData + relative;
 }
 
 QString Scheme::summary() const {

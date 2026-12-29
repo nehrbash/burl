@@ -25,6 +25,11 @@ Wallpaper & style → Colours selects a palette for panels, text and controls.
 Nocturne pairs neutral dark surfaces with brass accents; other schemes include
 light appearances where supported. Painted artwork keeps its original colours.
 
+Schemes of your own go in `~/.config/burl/schemes/NAME/FLAVOUR/MODE.txt`, one
+`role rrggbb` pair per line as in `cli/data/schemes`. They join the bundled ones
+and win over a bundled file of the same name. The desktop adjusts any role that
+would be unreadable where its panels draw it.
+
 ## Launcher search
 
 Type filters can follow the query: `steam >app` is equivalent to `>app steam`.

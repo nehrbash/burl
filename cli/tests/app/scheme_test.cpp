@@ -114,6 +114,24 @@ void dynamicUsesCandidateConfiguration(const blackbox::Fixture& fixture) {
     check(expected != fallback, u"candidate configuration differs from the previous one"_s);
 }
 
+void userSchemesJoinTheBundledOnes(const blackbox::Fixture& fixture) {
+    // A new scheme, and a light mode for a bundled one that has only dark.
+    const auto palette = burl::readFile(dataFile(u"catppuccin/latte/light.txt"_s));
+    for (const auto& relative : {u"mine/default/light.txt"_s, u"nocturne/default/light.txt"_s}) {
+        const auto path = fixture.sandbox.config + u"/burl/schemes/" + relative;
+        check(QDir().mkpath(QFileInfo(path).absolutePath()), u"create "_s + path);
+        burl::writeFileAtomic(path, palette);
+    }
+    const auto names = fixture.run({u"scheme"_s, u"list"_s, u"-n"_s}).out.split(u'\n');
+    check(names.contains(u"mine"_s) && names.count(u"nocturne"_s) == 1, u"both kinds listed once"_s);
+    check(fixture.run({u"scheme"_s, u"set"_s, u"-n"_s, u"mine"_s}).exitCode == 0, u"set the user's scheme"_s);
+    check(savedColours(fixture.scheme()) == burl::readColoursFromFile(dataFile(u"catppuccin/latte/light.txt"_s)),
+          u"colours come from the user's file"_s);
+    check(fixture.run({u"scheme"_s, u"set"_s, u"-n"_s, u"nocturne"_s, u"-m"_s, u"dark"_s}).exitCode == 0
+              && fixture.run({u"scheme"_s, u"set"_s, u"-m"_s, u"light"_s}).exitCode == 0,
+          u"a bundled scheme gains the user's mode"_s);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -126,6 +144,7 @@ int main(int argc, char* argv[]) {
     invalidChoicePreservesSavedAndCurrentPalette(fixture);
     dynamicFailureDoesNotChangeSelection(fixture);
     dynamicUsesCandidateConfiguration(fixture);
+    userSchemesJoinTheBundledOnes(fixture);
 
     return blackbox::failures == 0 ? 0 : 1;
 }
