@@ -1,13 +1,14 @@
-"""Crop each tarot card of deck.png to its figure for the workspace bar.
+"""Crop each tarot card of deck.png to its figure for the workspace bar, in colour
+for the active workspace and etched in gold for the others.
 
 A whole card's frame, numeral and title turn to noise at the bar's size.
 The cell size and column count must match bar.scm.
 
-Usage: guix shell python python-pillow -- python3 -I cards.py deck.png cards.png
+Usage: guix shell python python-pillow -- python3 -I cards.py deck.png cards.png cards-etched.png
 """
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 CELL = (88, 132)
 COLUMNS = 5
@@ -27,3 +28,8 @@ for index, (left, top, width) in enumerate(FIGURES):
     card = card.filter(ImageFilter.UnsharpMask(0.8, 60, 2))
     sheet.paste(card, (index % COLUMNS * CELL[0], index // COLUMNS * CELL[1]), corners)
 sheet.save(sys.argv[2], optimize=True)
+
+tone = sheet.convert("RGB").convert("L").point(lambda level: max(0, min(255, (level - 18) * 1.7)))
+etched = ImageOps.colorize(tone, "#0e0a08", "#cca86b")
+etched.putalpha(sheet.getchannel("A"))
+etched.save(sys.argv[3], optimize=True)

@@ -41,8 +41,8 @@ def trunk_art(scale):
         trunk.paste(source.crop(box).resize((trunk.width, bottom - top), Image.LANCZOS), (0, top))
     art = np.asarray(trunk, float) / 255
     # Fine grain behind the carvings competes with them.
-    smooth = np.asarray(trunk.filter(ImageFilter.GaussianBlur(2.5 * scale)), float) / 255
-    soft = behind_cards(TRUNK_X + (np.arange(trunk.width) + 0.5) / scale, [0, 0.45, 0.6, 0.45, 0])
+    smooth = np.asarray(trunk.filter(ImageFilter.GaussianBlur(3 * scale)), float) / 255
+    soft = behind_cards(TRUNK_X + (np.arange(trunk.width) + 0.5) / scale, [0, 0.85, 1, 0.85, 0])
     rgb, alpha = art[..., :3], art[..., 3:]
     rgb = rgb * (1 - soft) + smooth[..., :3] * soft
     rgb = rgb + BRIGHTNESS
@@ -51,7 +51,7 @@ def trunk_art(scale):
 
 
 def shade_at(x):
-    return behind_cards(x, [0, 0.34, 0.46, 0.34, 0])
+    return behind_cards(x, [0, 0.58, 0.7, 0.58, 0])
 
 
 def save(pixels, path):

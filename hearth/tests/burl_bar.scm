@@ -54,7 +54,11 @@
                      (lambda (a b) (string<? (car a) (car b)))))
        "a workspace takes the class of its most recently focused window")
 (define with-icons (lambda (icons) (build 60 1440 (services) #:classes '(("4" . "app")) #:icons icons)))
-(check (equal? image (get (node* (with-icons `(("app" . ,image))) "ws:4:app") 'image)) "a known icon is drawn")
+(let* ((white '(255 255 255 255)) (blue '(40 60 200 255))
+       (icon `((width . 4) (height . 1) (rgba . ,(list->vector (append white blue white white)))))
+       (etched (get (get (node* (with-icons `(("app" . ,icon))) "ws:4:app") 'image) 'rgba)))
+  (check (equal? '(0 255 0 0) (map (lambda (i) (vector-ref etched (+ 3 (* 4 i)))) (iota 4)))
+         "an idle workspace shows only its icon's logo"))
 (check (equal? "1" (get (node* (with-icons '(("app" . pending))) "ws:4:count") 'text))
        "a workspace without an icon shows its window count")
 
@@ -65,8 +69,8 @@
           (hits (map (lambda (k) (get (node* s k) 'bounds))
                      (filter (lambda (k) (string-suffix? ":hit" k)) (keys s)))))
      (check (<= (edge-of (get (node* s "workspace-view") 'bounds))
-                (vector-ref (get (node* s "focus:pill") 'bounds) 1))
-            "the column ends above the focus pill")
+                (vector-ref (get (node* s "panel:top") 'bounds) 1))
+            "the column ends above the controls")
      (check (every (lambda (a b) (<= (edge-of a) (vector-ref b 1))) hits (cdr hits)) "slots do not overlap")))
  '(720 1080 1440 2160))
 
@@ -160,7 +164,7 @@
   (check (not (node* s "tray:0")) "an item without an icon is skipped")
   (check (eq? #t (get (node* s "tray:1") 'input)) "a tray key keeps its place in the inventory")
   ;; Lower stack order, top to bottom, inside the bar.
-  (let ((tops (map (lambda (k) (get (node* s k) 'bounds)) '("focus" "tray:1" "clock" "status:sink" "status:power"))))
+  (let ((tops (map (lambda (k) (get (node* s k) 'bounds)) '("focus" "tray:1" "clock:above" "status:sink" "status:power"))))
     (check (every (lambda (a b) (<= (edge-of a) (vector-ref b 1))) tops (cdr tops)) "the lower stack does not overlap")
     (check (<= (edge-of (last tops)) 1440) "the lower stack fits"))
   (for-each (lambda (entry)

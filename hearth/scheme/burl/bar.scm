@@ -53,7 +53,6 @@
   (define-syntax name (identifier-syntax expression)))
 
 (define-ink card-backing (wood 47 33 23))
-(define-ink idle-tint (wood 200 196 190))
 (define-ink parchment (wood 243 231 201))
 (define-ink parchment-edge (wood 217 195 145))
 (define-ink clock-ink (wood 248 232 200))
@@ -104,9 +103,8 @@
 
 ;; An opening W by H cut into the trunk, centred on CX from TOP down at scale S. Its
 ;; picture has a clear margin that ornaments/build.mjs calls MARGIN.
-(define* (hollow-node key name w h cx top #:key (s 1) (extra '()))
-  (asset-node key name (- cx (* s (+ 4 (/ w 2)))) (- top (* 4 s)) (* s (+ w 8)) (* s (+ h 8))
-              #:extra extra))
+(define* (hollow-node key name w h cx top #:key (s 1))
+  (asset-node key name (- cx (* s (+ 4 (/ w 2)))) (- top (* 4 s)) (* s (+ w 8)) (* s (+ h 8))))
 
 ;; An icon set into the bark: shaded above, with light on the lower edge of the cut.
 (define* (inlaid-icon-nodes key name cx cy size color #:key filled?)
@@ -115,10 +113,17 @@
    (icon-nodes (string-append key ":lip") name cx (+ cy 1) size (wood 190 145 98 0.4) #:filled? filled?)
    (icon-nodes key name cx cy size color #:filled? filled?)))
 
-;; Transparent until hovered, so the brighter inlay fades in over the base one.
-(define hover-reveal
-  `((input . #t) (color . #(1.0 1.0 1.0 0.0))
-    (states . ((hover . ((color . #(1.0 1.0 1.0 1.0))))))))
+(define (divider-node key cx cy) (asset-node key "divider.png" (- cx 22) (- cy 4) 44 8))
+
+;; The inlay from TOP to BOTTOM behind the controls; build.mjs draws its ends and middle.
+(define (panel-nodes cx top bottom)
+  (let* ((x (- cx 32)) (end (min 40 (/ (- bottom top) 2)))
+         (slice (lambda (key y height from length)
+                  (asset-node key "ebony-panel.png" x y 60 height #:source (vector 0 from 120 length)))))
+    ;; The middle runs under the ends, whose edges are blended on a scaled output.
+    (list (slice "panel:middle" (+ top end -2) (max 1 (- bottom top (* 2 end) -4)) 80 40)
+          (slice "panel:top" top end 0 80)
+          (slice "panel:bottom" (- bottom end) end 120 80))))
 
 (define (hit-node key x y w h)
   (rect-node key x y w h clear '(input . #t) `(radius . ,(f (min 10 (/ h 2))))
@@ -373,6 +378,50 @@
         (let* ((id (car ids)) (y (if (and (< id 0) (> previous 0)) (+ y 8) y)))
           (loop (cdr ids) (+ y (slot-extent hypr id) slot-gap) id (cons y result))))))
 
+;; ICON's logo alone in gold: its pixels fall into two colours, and the rarer is the logo.
+(define (etch-icon icon)
+  (let* ((rgba (assq-ref icon 'rgba)) (count (quotient (vector-length rgba) 4))
+         (at (lambda (i channel) (vector-ref rgba (+ (* 4 i) channel))))
+         (light (lambda (i) (+ (at i 0) (at i 1) (at i 2))))
+         (solid (filter (lambda (i) (> (at i 3) 200)) (iota count)))
+         (colour (lambda (i) (list (at i 0) (at i 1) (at i 2))))
+         (gap (lambda (a b) (fold (lambda (p q sum) (+ sum (* (- p q) (- p q)))) 0 a b)))
+         (mean (lambda (pixels default)
+                 (if (null? pixels)
+                     default
+                     (map (lambda (channel)
+                            (/ (fold (lambda (i sum) (+ sum (at i channel))) 0.0 pixels) (length pixels)))
+                          '(0 1 2))))))
+    (if (null? solid)
+        icon
+        (let loop ((pass 0)
+                   (one (colour (reduce (lambda (i best) (if (< (light i) (light best)) i best)) #f solid)))
+                   (two (colour (reduce (lambda (i best) (if (> (light i) (light best)) i best)) #f solid))))
+          (call-with-values
+              (lambda () (partition (lambda (i) (<= (gap (colour i) one) (gap (colour i) two))) solid))
+            (lambda (ones twos)
+              (if (< pass 6)
+                  (loop (+ pass 1) (mean ones one) (mean twos two))
+                  (let* ((ones? (< (length ones) (length twos)))
+                         (logo (if ones? one two)) (ground (if ones? two one))
+                         (axis (map - logo ground)) (span (max 1.0 (gap logo ground)))
+                         (etched (make-vector (* 4 count) 0)))
+                    (for-each
+                     (lambda (i)
+                       (let* ((along (/ (apply + (map (lambda (c g a) (* (- c g) a)) (colour i) ground axis)) span))
+                              (shown (max 0.0 (min 1.0 (/ (- along 0.3) 0.45)))))
+                         (vector-set! etched (* 4 i) 217)
+                         (vector-set! etched (+ (* 4 i) 1) 192)
+                         (vector-set! etched (+ (* 4 i) 2) 138)
+                         (vector-set! etched (+ (* 4 i) 3) (inexact->exact (round (* shown (at i 3)))))))
+                     (iota count))
+                    (acons 'rgba etched (alist-delete 'rgba icon))))))))))
+
+(define etched-icons (make-weak-key-hash-table))
+(define (etched-icon icon)
+  (or (hashq-ref etched-icons icon)
+      (let ((etched (etch-icon icon))) (hashq-set! etched-icons icon etched) etched)))
+
 (define (slot-nodes hypr monitor id classes icons x y s)
   (let* ((workspace (find-workspace hypr id))
          (monitors (vector->items (field hypr "monitors")))
@@ -399,10 +448,9 @@
                                   (- bx (* 10 s)) (- by (* 10 s)) (* 64 s) (* 90 s))
                       (hollow-node (key "niche") "card-niche.png" 38 55 (+ bx (/ w 2)) (- by (* 2 s))
                                    #:s s))
-                  (asset-node (key "deck") "cards.png" bx by w h
+                  (asset-node (key "deck") (if active? "cards.png" "cards-etched.png") bx by w h
                               #:source (vector (* (remainder index deck-columns) cw)
-                                               (* (quotient index deck-columns) ch) cw ch)
-                              #:extra (if active? '() `((color . ,idle-tint)))))
+                                               (* (quotient index deck-columns) ch) cw ch)))
             (if other
                 (list (rect-node (key "other-shade") (+ bx w (* -4 s)) (+ by (/ h 2) (* -12 s)) (* 3 s) (* 24 s)
                                  (wood 47 33 23 0.55))
@@ -445,7 +493,7 @@
                 ;; At 16 a 48px icon halves exactly on a 1.5x output.
                 (list `((key . ,(key "app")) (kind . "image")
                         (bounds . ,(box (+ sx (* 3 s)) (+ sy (* 3 s)) (* 16 s) (* 16 s)))
-                        (image . ,icon)))
+                        (image . ,(if active? icon (etched-icon icon)))))
                 (centred-text (key "count") (number->string (field workspace "windows"))
                               (+ sx (* 11 s)) (+ sy (* 11 s)) (* 10 s) parchment))))
          '())
@@ -589,7 +637,8 @@
   (match clock
     ((weekday day hour minute meridiem)
      (append
-      (list (hollow-node "clock" "clock-hollow.png" 48 clock-height cx top))
+      (list (divider-node "clock:above" cx (- top 2))
+            (divider-node "clock:below" cx (+ top clock-height 2)))
       (icon-nodes "clock:icon" "calendar_month" cx (+ top 16.5) 20 clock-ink)
       (centred-text "clock:weekday" weekday cx (+ top 41.5) 16 clock-ink)
       (centred-text "clock:day" day cx (+ top 67) 20 clock-ink)
@@ -622,8 +671,7 @@
       (map (lambda (key) (string-append key ":slot")) keys)
       (map (lambda (y) (box (- cx 22) (- y 22) 44 44)) tops)
       (map (lambda (key entry y)
-             `(,(hollow-node (string-append key ":socket") "tray-hollow.png" 34 34 cx (- y 17))
-               ,@(tray-picture-nodes (string-append key ":icon") entry cx y)
+             `(,@(tray-picture-nodes (string-append key ":icon") entry cx y)
                ,(rect-node key (- cx 18) (- y 18) 36 36 clear '(input . #t) '(radius . 18.0))))
            keys entries tops)))))
 
@@ -637,8 +685,7 @@
          (left (if (and enabled? (positive? total)) (min 1 (/ remaining total)) 0))
          (frame (inexact->exact (round (* 24 left)))))
     (append
-     (list (hollow-node "focus:pill" "focus-hollow.png" 48 focus-height cx top)
-           (hollow-node "focus" "focus-hover.png" 48 focus-height cx top #:extra hover-reveal))
+     (list (hit-node "focus" (- cx 19) top 38 focus-height))
      (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 13) 8.5 ink
                    #:family "DejaVu Sans" #:spacing 0.6)
      ;; timer-rings.png holds the ring's 25 steps at twice its logical size.
@@ -683,6 +730,7 @@
          (tray-y (- clock-top 35 (* tray-step (max 0 (- (length tray) 1)))))
          (focus-top (if (null? tray) (- clock-top 24 focus-height) (- tray-y 30 focus-height)))
          (top 123.5)
+         (panel-top (- focus-top 20))
          (problem
           (cond ((not hypr) "Awaiting compositor state")
                 ((not (find (lambda (m) (equal? monitor (field m "name")))
@@ -700,8 +748,9 @@
                         #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))
       (if problem
           (unavailable-nodes width problem)
-          (workspace-column hypr monitor classes icons cx top (max 80 (- focus-top top 2)) width
+          (workspace-column hypr monitor classes icons cx top (max 80 (- panel-top top)) width
                             motion))
+      (panel-nodes cx panel-top (- height 34))
       (focus-nodes (state "burl-tasks") now-ms cx focus-top)
       (tray-nodes tray cx tray-y motion)
       (clock-nodes clock cx clock-top)

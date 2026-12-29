@@ -162,6 +162,34 @@ function hollow(name, w, h, r, { inlay = brass, alpha = 0.3, width = 0.8, extra 
   stroke-opacity="${alpha}" stroke-width="${width}"/>${extra}`);
 }
 
+// The ebony inlay under the bar's controls: 40px ends with tracery round a 20px middle
+// that is the same on every line, so it stretches to any height.
+function ebonyPanel() {
+  let grain = "";
+  for (let i = 0; i < 48; ++i) {
+    const light = (i * 7919 % 13) / 13;
+    grain += `<rect x="${8 + i}" y="4" width="1" height="92" fill="${light > 0.5 ? "#6b5040" : "#000"}"
+ fill-opacity="${(0.05 + 0.13 * Math.abs(light - 0.5)).toFixed(3)}"/>`;
+  }
+  const end = `<path d="M32 11C24 11 22 16 17 15C12 14 12 22 12 32V50M32 11C40 11 42 16 47 15C52 14 52 22 52 32V50"
+  stroke-opacity="0.75"/><path d="M24 13.5C21 20 16 19 16.5 26M40 13.5C43 20 48 19 47.5 26" stroke-opacity="0.5"/>
+ <path d="M32 7.5L35 11L32 14.5L29 11Z" fill="${brass}" stroke="none"/>`;
+  raster("ebony-panel.png", 60, 100, `
+ <linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#000" stop-opacity="0.8"/>
+  <stop offset="0.36" stop-color="#6b4a30" stop-opacity="0.35"/>
+  <stop offset="0.64" stop-color="#6b4a30" stop-opacity="0.35"/>
+  <stop offset="1" stop-color="#c08f5e" stop-opacity="0.75"/></linearGradient>
+ <filter id="worn" x="-20%" y="-20%" width="140%" height="140%">
+  <feGaussianBlur stdDeviation="0.55"/></filter>
+ <clipPath id="panel"><rect ${box(7, 4, 50, 92, 9)}/></clipPath>
+ <rect ${box(6.5, 3.6, 51, 93.2, 9.5)} fill="none" stroke="url(#lip)" stroke-width="1.5" filter="url(#worn)"/>
+ <g clip-path="url(#panel)"><rect x="7" y="4" width="50" height="92" fill="#15100d"/>${grain}</g>
+ ${castShade(7, 4, 50, 92, 9, 2)}
+ <g fill="none" stroke="${brass}" stroke-width="0.9">${end}
+  <g transform="matrix(1 0 0 -1 0 100)">${end}</g></g>`);
+}
+
 // Laid over a sunken card: the niche's shade falls on it.
 function cardEdge() {
   raster("card-edge.png", 34, 51, `${castShade(0, 0, 34, 51, 3, 1.6)}
@@ -269,11 +297,10 @@ socket(new Canvas(36, 36), 2, 2, 32).write("socket.png", 2);
 hollow("special-seal-idle.png", 40, 40, 20);
 hollow("special-seal-active.png", 40, 40, 20, { inlay: amethyst, alpha: 1, width: 1.6,
   extra: `<path d="${notches}" stroke="${amethyst}" stroke-opacity="0.8" fill="none"/>` });
-hollow("tray-hollow.png", 34, 34, 17);
 hollow("card-niche.png", 38, 55, 5, { alpha: 0 });
-hollow("focus-hollow.png", 48, 78, 11);
-hollow("focus-hover.png", 48, 78, 11, { alpha: 0.9 });
-hollow("clock-hollow.png", 48, 178, 11);
+ebonyPanel();
+raster("divider.png", 44, 8, `<path d="M3 4H16M28 4H41" stroke="${brass}" stroke-opacity="0.55"/>
+ <path d="M22 1L25 4L22 7L19 4Z" fill="${brass}"/>`);
 for (const name of ["slack", "discord"]) {
   execFileSync("rsvg-convert", ["-w", "60", "-h", "60", "-o", join(out, `tray/${name}.png`),
     join(out, `tray/${name}.svg`)]);
