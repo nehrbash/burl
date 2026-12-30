@@ -1,7 +1,7 @@
 (define-module (burl tokens)
   #:use-module (burl schemes)
   #:use-module (hearth theme)
-  #:export (burl-root install-tokens! refresh-tokens! art-color wash))
+  #:export (burl-root install-tokens! refresh-tokens! art-color art-tone toned wash))
 
 ;; The config root is the directory above scheme/burl/, which holds this module.
 (define (burl-root)
@@ -13,10 +13,50 @@
 (define woodland '())
 
 ;; Theme token NAME for ink over the painted wood, pages and night sky, which stay dark
-;; under a light scheme: there it is the woodland colour.
+;; under a light scheme: there it is the woodland colour, its gold in the scheme's hue.
 (define (art-color name)
-  (or (and (light-scheme?) (assq-ref woodland name))
-      (theme-color name)))
+  (let ((painted (and (light-scheme?) (assq-ref woodland name))))
+    (cond ((not painted) (theme-color name))
+          ((eq? name 'primary) (toned painted))
+          (else painted))))
+
+(define tone-strength 0.8)
+
+;; The `tone' that recolours painted art for the scheme: its darks towards the surface,
+;; its gilding towards the token LIGHT.  #f under the colours the art was painted in.
+(define* (art-tone #:key (light 'primary) (strength tone-strength))
+  (define (rgb name)
+    (let ((color (theme-color name)))
+      (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2))))
+  (and (not (equal? (theme-color 'primary) (assq-ref woodland 'primary)))
+       `((shade . ,(rgb 'surface)) (light . ,(rgb light)) (strength . ,strength))))
+
+(define (luminance color)
+  (+ (* 0.2126 (vector-ref color 0)) (* 0.7152 (vector-ref color 1))
+     (* 0.0722 (vector-ref color 2))))
+
+;; The linear COLOR as Hearth's shaders/image.wgsl draws a pixel of it under `art-tone'.
+(define (toned color)
+  (let ((tone (art-tone)))
+    (if (not tone)
+        color
+        (let* ((shade (assq-ref tone 'shade)) (light (assq-ref tone 'light))
+               (lum (luminance color))
+               (at (max 0.0 (min 1.0 (/ (- lum 0.03) 0.32))))
+               (blend (* at at (- 3.0 (* 2.0 at))))
+               (shade-lum (max 1e-4 (luminance shade))) (light-lum (max 1e-4 (luminance light)))
+               (clipped (map (lambda (i)
+                               (min 1.0 (* lum (+ (* (- 1.0 blend) (/ (vector-ref shade i) shade-lum))
+                                                  (* blend (/ (vector-ref light i) light-lum))))))
+                             '(0 1 2)))
+               (lost (- lum (luminance (list->vector clipped))))
+               (white (/ (max 0.0 lost) (max 1e-4 (+ (- 1.0 lum) lost)))))
+          (list->vector
+           (append (map (lambda (i hue)
+                          (+ (* (- 1.0 tone-strength) (vector-ref color i))
+                             (* tone-strength (+ hue (* white (- 1.0 hue))))))
+                        '(0 1 2) clipped)
+                   (list (vector-ref color 3))))))))
 
 (define (light-scheme?) (> (vector-ref (theme-color 'surface) 1) 0.2))
 

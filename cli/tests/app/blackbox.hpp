@@ -69,7 +69,7 @@ struct Fixture {
 
         QJsonObject theme;
         for (const auto* key : {"enableTerm", "enableDiscord", "enableSpicetify", "enablePandora", "enableSatty",
-                                "enableBtop", "enableNvtop", "enableHtop", "enableQt", "enableWarp", "enableCava"}) {
+                                "enableBtop", "enableNvtop", "enableQt", "enableWarp", "enableCava"}) {
             theme.insert(QString::fromLatin1(key), false);
         }
         writeText(sandbox.config + QStringLiteral("/burl/cli.json"),

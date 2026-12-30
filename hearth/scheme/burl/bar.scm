@@ -13,7 +13,7 @@
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (burl places)
-  #:use-module ((burl tokens) #:select (art-color))
+  #:use-module ((burl tokens) #:select (art-color art-tone toned))
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
@@ -43,9 +43,10 @@
 
 (define (f x) (exact->inexact x))
 (define (box x y w h) (vector (f x) (f y) (f w) (f h)))
-;; Wood and parchment are baked into the art, so schemes do not change them.
-(define* (wood r g b #:optional (alpha 1.0))
+(define* (painted r g b #:optional (alpha 1.0))
   (theme-linear-color (vector (/ r 255.0) (/ g 255.0) (/ b 255.0) alpha)))
+;; A colour picked from the art, following it into the scheme.
+(define (wood . channels) (toned (apply painted channels)))
 (define (with-alpha color alpha)
   (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
 
@@ -94,16 +95,18 @@
 (define* (icon-nodes key name cx cy size color #:key filled?)
   (centred-text key (icon-text name) cx cy size color #:family (icon-family filled?)))
 
-(define* (asset-node key name x y w h #:key source (extra '()))
+(define* (asset-node key name x y w h #:key source tone (extra '()))
   `((key . ,key) (kind . "image") (bounds . ,(box x y w h))
     (image . ((asset . ,(string-append asset-prefix name))))
     ,@(if source `((source . ,source)) '())
+    ,@(if tone `((tone . ,tone)) '())
     ,@extra))
 
 ;; An opening W by H cut into the trunk, centred on CX from TOP down at scale S. Its
 ;; picture has a clear margin that ornaments/build.mjs calls MARGIN.
 (define* (hollow-node key name w h cx top #:key (s 1))
-  (asset-node key name (- cx (* s (+ 4 (/ w 2)))) (- top (* 4 s)) (* s (+ w 8)) (* s (+ h 8))))
+  (asset-node key name (- cx (* s (+ 4 (/ w 2)))) (- top (* 4 s)) (* s (+ w 8)) (* s (+ h 8))
+              #:tone (art-tone)))
 
 ;; An icon set into the bark: shaded above, with light on the lower edge of the cut.
 (define* (inlaid-icon-nodes key name cx cy size color #:key filled?)
@@ -112,13 +115,15 @@
    (icon-nodes (string-append key ":lip") name cx (+ cy 1) size (wood 190 145 98 0.4) #:filled? filled?)
    (icon-nodes key name cx cy size color #:filled? filled?)))
 
-(define (divider-node key cx cy) (asset-node key "divider.png" (- cx 22) (- cy 4) 44 8))
+(define (divider-node key cx cy)
+  (asset-node key "divider.png" (- cx 22) (- cy 4) 44 8 #:tone (art-tone)))
 
 ;; The inlay from TOP to BOTTOM behind the controls; build.mjs draws its ends and middle.
 (define (panel-nodes cx top bottom)
   (let* ((x (- cx 30)) (end (min 40 (/ (- bottom top) 2)))
          (slice (lambda (key y height from length)
-                  (asset-node key "ebony-panel.png" x y 60 height #:source (vector 0 from 120 length)))))
+                  (asset-node key "ebony-panel.png" x y 60 height #:source (vector 0 from 120 length)
+                              #:tone (art-tone)))))
     ;; The middle runs under the ends, whose edges are blended on a scaled output.
     (list (slice "panel:middle" (+ top end -2) (max 1 (- bottom top (* 2 end) -4)) 80 40)
           (slice "panel:top" top end 0 80)
@@ -452,7 +457,7 @@
                                   (- bx (* 10 s)) (- top (* 10 s)) (+ w (* 20 s))
                                   (+ h heading (* 24 s)))
                       (asset-node (key "niche") "card-niche.png" (- bx (* 6 s)) (- top (* 6 s))
-                                  (+ w (* 12 s)) (+ h heading (* 12 s))))
+                                  (+ w (* 12 s)) (+ h heading (* 12 s)) #:tone (art-tone)))
                   ;; The numeral heads the card, as on a tarot card, clear of the figure.
                   (rect-node (key "heading") bx top w (+ heading (* 4 s))
                              (if focused? (wood 217 180 110) (wood 26 19 14))
@@ -463,7 +468,7 @@
                                                (* (quotient index deck-columns) ch) cw ch))
                   (if active?
                       (asset-node (key "frame") "card-frame.png" (- bx (* 6 s)) (- top (* 6 s))
-                                  (+ w (* 12 s)) (+ h heading (* 12 s)))
+                                  (+ w (* 12 s)) (+ h heading (* 12 s)) #:tone (art-tone))
                       (rect-node (key "frame") bx top w (+ h heading) clear
                                  `(radius . ,(f (* 3 s)))
                                  `(border . ((width . 1)
@@ -489,7 +494,7 @@
                 (icon (assoc-ref icons (or (assoc-ref classes name) ""))))
            (append
             (list (asset-node (key "occupied") "socket.png" (- sx (* 1.375 s)) (- sy (* 1.375 s))
-                              (* 24.75 s) (* 24.75 s)))
+                              (* 24.75 s) (* 24.75 s) #:tone (art-tone)))
             (if (pair? icon)
                 ;; At 16 a 48px icon halves exactly on a 1.5x output.
                 (list `((key . ,(key "app")) (kind . "image")
@@ -599,7 +604,7 @@
                 (loop (+ i 1) (min left (remainder i width)) (+ n 1) (+ r red) (+ g green) (+ b blue))
                 (loop (+ i 1) left n r g b)))
           (cond ((zero? n) 'none)
-                ((>= left (* 0.4 width)) (wood (/ r n) (/ g n) (/ b n)))
+                ((>= left (* 0.4 width)) (painted (/ r n) (/ g n) (/ b n)))
                 (else #f))))))
 
 ;; (ASSET . DOT) for an item drawn from its mark, DOT as `tray-dot` returns it, else #f.
@@ -691,7 +696,8 @@
                    #:family "DejaVu Sans" #:spacing 0.6)
      ;; timer-rings.png holds the ring's 25 steps at twice its logical size.
      (list (asset-node "focus:ring" "timer-rings.png" (- cx 18) (+ top 18) 36 36
-                       #:source (vector (* 72 frame) (if break? 72 0) 72 72)))
+                       #:source (vector (* 72 frame) (if break? 72 0) 72 72)
+                       #:tone (art-tone #:light (if break? 'accent 'primary))))
      (icon-nodes "focus:icon" "schedule" cx (+ top 36) 20 ivory)
      (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
                    cx (+ top 62) 10 ivory #:family "DejaVu Sans"))))
@@ -743,7 +749,9 @@
       ;; A bar that can hide must see the pointer over its gaps too.
       (list (rect-node "bar-bg" 0 0 width height backdrop
                        (cons 'input (if (bar-hidden? settings services now-ms #f) #t "wheel")))
-            (asset-node "bar-trunk" "trunk-strip.png" 0 0 width height)
+            ;; Bark catches less of the accent than gilding does.
+            (asset-node "bar-trunk" "trunk-strip.png" 0 0 width height
+                        #:tone (art-tone #:light 'text-muted #:strength 0.7))
             (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
                         #:source (vector 0 140 313 480)
                         #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))

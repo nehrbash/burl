@@ -349,11 +349,6 @@ void applyNvtop(const Paths& paths, const Colours& colours) {
     write(paths.configDir + u"/nvtop/nvtop.colors", genReplace(colours, paths.templates + u"/nvtop.colors", true));
 }
 
-void applyHtop(const Paths& paths, const Colours& colours, const ThemeOptions& options) {
-    write(paths.configDir + u"/htop/htoprc", genReplace(colours, paths.templates + u"/htop.theme", true));
-    signalReload(u"htop"_s, options);
-}
-
 // GTK theming is not here: gtk.css and the gtk dconf keys are owned by the
 // Guix Home configuration, and writing them at runtime fights its declarative
 // entries.
@@ -467,9 +462,6 @@ void applyColours(const ThemeLock&, const Paths& paths, const UserConfig& userCo
     }
     if (enabled("enableNvtop")) {
         logged("apply_nvtop", [&] { applyNvtop(paths, colours); });
-    }
-    if (enabled("enableHtop")) {
-        logged("apply_htop", [&] { applyHtop(paths, colours, options); });
     }
     if (enabled("enableQt")) {
         logged("apply_qt", [&] { applyQt(paths, colours, mode); });

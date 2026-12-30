@@ -112,7 +112,7 @@ int main(int argc, char* argv[]) {
     QFile cli(sandbox.config + u"/burl/cli.json");
     cli.open(QIODevice::WriteOnly);
     cli.write(R"({"theme": {"enableTerm": false, "enableSpicetify": false, "enableDiscord": false,
-                 "enableBtop": false, "enableHtop": false, "enableCava": false}})");
+                 "enableBtop": false, "enableCava": false}})");
     cli.close();
 
     const auto variants = runBurl({u"scheme"_s, u"list"_s, u"--variants"_s});
@@ -199,7 +199,7 @@ int main(int argc, char* argv[]) {
     // A hook that reads stdin finishes, and sees the wallpaper path.
     const auto hookOut = sandbox.root.filePath(u"hook.out"_s);
     const QJsonObject theme{{u"enableTerm"_s, false}, {u"enableSpicetify"_s, false}, {u"enableDiscord"_s, false},
-                            {u"enableBtop"_s, false}, {u"enableHtop"_s, false}, {u"enableCava"_s, false}};
+                            {u"enableBtop"_s, false}, {u"enableCava"_s, false}};
     const QJsonObject hooked{{u"theme"_s, theme},
                              {u"wallpaper"_s, QJsonObject{{u"postHook"_s, u"cat; printf '%s' \"$WALLPAPER_PATH\" > '%1'"_s.arg(hookOut)}}}};
     writeText(sandbox.config + u"/burl/cli.json", QJsonDocument(hooked).toJson());

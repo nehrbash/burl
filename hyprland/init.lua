@@ -64,13 +64,25 @@ function M.theme(path)
       },
       misc = { background_color = rgb("surfaceContainer") },
     }
+    local plugins = {}
     if hl.plugin and hl.plugin.hyprbars then
-      config.plugin = { hyprbars = {
+      plugins.hyprbars = {
         bar_color = rgb("surfaceContainer"),
         ["col.text"] = rgb("onSurface"),
         inactive_button_color = rgb("surfaceContainerLow"),
-      } }
+      }
     end
+    if hl.plugin and hl.plugin.overview then
+      plugins.overview = {
+        panelColor = rgba("surface", "e6"),
+        panelBorderColor = rgba("outlineVariant", "ff"),
+        workspaceActiveBackground = rgba("primaryContainer", "99"),
+        workspaceInactiveBackground = rgba("surfaceContainerHigh", "99"),
+        workspaceActiveBorder = rgba("primary", "ff"),
+        workspaceInactiveBorder = rgba("outlineVariant", "ff"),
+      }
+    end
+    if next(plugins) then config.plugin = plugins end
     hl.config(merge(config, overrides))
   end
 
