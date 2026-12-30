@@ -1140,7 +1140,8 @@
 
 (define sky-room
   `((make . ,(lambda () (make-sky "apps")))
-    (data . ,(lambda (_m) '((sensitive . #t) (surface . "desktop-launcher"))))
+    (data . ,(lambda (_m)
+               '((sensitive . #t) (surface . "desktop-launcher") (keyboard . "shared"))))
     (specs . ,sky-specs)
     (start . ,launcher-start!)
     (nodes . ,launcher-nodes)
