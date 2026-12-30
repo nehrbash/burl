@@ -32,7 +32,7 @@
 
 (define card-width 430)
 (define card-gap 8)
-(define image-size 42)
+(define image-size 24)
 (define preview-count 3)
 (define body-limit 4096)          ; the server accepts no longer body
 (define max-groups 20)
@@ -261,7 +261,7 @@
 (define (urgency-of group)
   (fold (lambda (item worst) (max worst (field item "urgency"))) 0 group))
 
-;; The round slot left of a group: its picture, else the application's icon,
+;; The round slot heading a group: its picture, else the application's icon,
 ;; else a glyph guessed from the summary.
 (define (avatar-nodes model key group images?)
   (let* ((urgency (urgency-of group))
@@ -271,7 +271,7 @@
          (picture (and images?
                        (any (lambda (item)
                               (and (list? (field item "image"))
-                                   (scaled-image (field item "image") image-size)))
+                                   (scaled-image (field item "image") (* 2 image-size))))
                             group)))
          (name (any icon-name group))
          (icon (let ((found (and images? name (assoc-ref (icons model) name))))
@@ -285,19 +285,19 @@
                                                    side side)))))))
     (append
      (list `((key . ,slot) (kind . "group")
-             (layout . ((width . ,image-size) (height . ,image-size) (shrink . 0) (self . "start"))))
+             (layout . ((width . ,image-size) (height . ,image-size) (shrink . 0))))
            (child `((key . ,(string-append slot "-disc")) (kind . "rect") (color . ,fill)
                     (radius . ,(/ image-size 2))
                     (bounds . ,(vector 0 0 image-size image-size)))))
-     (cond (picture (list (image-node picture 32)))
-           (icon (list (image-node icon 25)))
+     (cond (picture (list (image-node picture 20)))
+           (icon (list (image-node icon 18)))
            (else
             (call-with-values
                 (lambda () (glyph (notification-icon (field (car group) "summary") urgency) "●"))
               (lambda (text family)
                 (list (child `((key . ,(string-append slot "-glyph")) (kind . "text") (order . 1)
-                               (text . ,text) (font_family . ,family) (font_size . 20)
-                               (color . ,ink) (bounds . #(11 9 22 26))))))))))))
+                               (text . ,text) (font_family . ,family) (font_size . 14)
+                               (color . ,ink) (bounds . #(5 3 16 18))))))))))))
 
 (define (row-key id) (format #f "row-~a" id))
 
@@ -375,9 +375,9 @@
       18
       (let ((body (markup-plain (field item "body") body-limit)))
         (+ 24
-           (* 18 (text-lines (field item "summary") 240 13))
+           (* 18 (text-lines (field item "summary") 294 13))
            6
-           (* 18 (text-lines (if (string-null? body) "-" body) 282 13))
+           (* 18 (text-lines (if (string-null? body) "-" body) 336 13))
            6
            34))))
 
@@ -414,13 +414,14 @@
     (add! pill `(expand ,app))
     ;; (HEIGHT . NODES)
     (cons
-     (+ 24 (max image-size (fold (lambda (height sum) (+ sum row-gap height)) 26 heights)))
-     (layout-row key '((gap . 12) (padding . #(12 12 12 12)) (shrink . 0))
+     (+ 24 (fold (lambda (height sum) (+ sum row-gap height)) 30 heights))
+     (layout-column key '((padding . #(12 12 12 12)) (shrink . 0))
        (layout-fill (string-append key "-bg") (theme-color 'surface-raised) #:input? #t)
-       (avatar-nodes model key all images?)
        (apply layout-column (string-append key "-column")
-              `((grow . 1) (shrink . 1) (basis . 0) (gap . ,row-gap))
-         (layout-row (string-append key "-header") '((gap . 8) (align . "center"))
+              `((shrink . 0) (gap . ,row-gap))
+         (layout-row (string-append key "-header")
+                     '((gap . 8) (align . "center") (padding . #(0 0 4 0)))
+           (avatar-nodes model key all images?)
            (layout-text (string-append key "-app") (clip (one-line app) 64) #:size small
                         #:color (theme-color 'text-muted) #:style '((grow . 1) (shrink . 1)))
            (layout-text (string-append key "-time")
@@ -530,7 +531,12 @@
                                    ((= count 1) "notification")
                                    (else "notifications"))
                              #:color brass #:size (theme-font-size 'larger)
-                             #:style '((grow . 1) (shrink . 1))))
+                             #:style '((grow . 1) (shrink . 1)))
+                (and (> count 0)
+                     (begin
+                       (add! "clear-all" '(command ((type . "clear_all"))))
+                       (layout-button "clear-all" "Clear all" #t 'surface-raised
+                                      #:layout '((shrink . 0) (padding . #(4 12 4 12)))))))
               (groove "title-groove")
               (and message
                    (layout-text "status" message #:color (theme-color 'danger) #:overflow "wrap"))
@@ -542,12 +548,7 @@
                                  #:color (theme-color 'text-muted)
                                  #:style '((self . "center"))))
                   (apply layout-scroll "list" `((grow . 1) (shrink . 1) (min_height . 0) (gap . ,card-gap))
-                         blocks))
-              (and (> count 0)
-                   (begin
-                     (add! "clear-all" '(command ((type . "clear_all"))))
-                     (icon-button "clear-all" "clear_all" "✕" 'primary-soft (theme-color 'text)
-                                  '((position . "absolute") (right . 24) (bottom . 24))))))
+                         blocks)))
             (groove "foot-groove"))))
     (set-actions! model actions)
     (list->vector nodes)))
