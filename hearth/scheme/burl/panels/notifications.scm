@@ -5,6 +5,7 @@
   #:use-module (burl notification-markup)
   #:use-module (burl osd)
   #:use-module (burl panel-kit)
+  #:use-module ((burl popout-kit) #:select (with-tip))
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth links)
@@ -357,13 +358,14 @@
   (apply layout-text key value #:size size #:color color options))
 
 ;; A small button showing the icon NAME, or FALLBACK while the font lacks it.
-(define* (icon-button key name fallback #:key (style 'primary-soft))
+(define* (icon-button key name fallback label #:key (style 'primary-soft))
   (let ((found (glyph name)))
-    (map (lambda (node)
+    (with-tip key label
+     (map (lambda (node)
            (if (and found (equal? (assq-ref node 'key) (string-append key "-text")))
                (acons 'font_family "Burl Icons" node)
                node))
-         (layout-button key (or found fallback) #t style #:layout '((padding . #(4 10 4 10)))))))
+         (layout-button key (or found fallback) #t style #:layout '((padding . #(4 10 4 10))))))))
 
 (define (action-label action)
   (let ((label (field action "label")))
@@ -383,14 +385,15 @@
                    actions (iota (length actions)))))
     (cons (apply layout-row (string-append key "-actions") '((gap . 4) (wrap . #t))
                  (append
-                  (list (icon-button (string-append key "-close") "close" "×" #:style style))
+                  (list (icon-button (string-append key "-close") "close" "×" "Dismiss" #:style style))
                   (map (lambda (action k)
                          (layout-button (format #f "~a-act-~a" key k) (action-label action) #t style
                                         #:layout '((grow . 1) (padding . #(4 10 4 10)))))
                        actions (iota (length actions)))
                   (list (icon-button (string-append key "-copy")
                                      (if copied? "inventory" "content_copy")
-                                     (if copied? "Copied" "Copy") #:style style))))
+                                     (if copied? "Copied" "Copy")
+                                     (if copied? "Copied" "Copy text") #:style style))))
           table)))
 
 (define (hit key)
@@ -456,6 +459,7 @@
                      (text (string-append key "-time") when-text 12 (ink-soft) #:style '((shrink . 0)))
                      (list `((key . ,(string-append key "-gap")) (kind . "group") (layout . ((grow . 1)))))
                      (icon-button chevron (if expanded? "expand_less" "expand_more") (if expanded? "▴" "▾")
+                                  (if expanded? "Show less" "Show more")
                                   #:style (if urgent? 'surface 'primary-soft)))
                     body
                     (and row (car row))))))

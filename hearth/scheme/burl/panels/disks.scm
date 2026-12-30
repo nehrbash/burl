@@ -134,7 +134,7 @@
                         (string-append (if (string-null? fstype) "unknown" fstype) " · "
                                        (size-text (field disk "size")))))
           (pk-layer (key "open") #:radius 12))
-        (pk-icon-button (key "eject") "eject" #:tonal? #t #:enabled? (not busy?)))
+        (pk-icon-button (key "eject") "eject" "Eject" #:tonal? #t #:enabled? (not busy?)))
       (and failure
            (pk-caption (key "error") failure #:overflow "wrap" #:color (theme-color 'danger))))))
 

@@ -1,6 +1,7 @@
 (define-module (burl panels capture)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module ((burl popout-kit) #:select (with-tip))
   #:use-module ((burl panels switcher) #:select (glyph-node fit-size))
   #:use-module ((burl region) #:select (capture-worker-spec))
   #:use-module (hearth ui)
@@ -391,12 +392,13 @@
     (border . ((width . 4) (color . ,(theme-color 'surface-raised))))))
 
 ;; A square icon button.
-(define* (icon-button key glyph fallback enabled? #:key (style 'surface) (color 'text))
-  (group key '((width . 30) (height . 30) (shrink . 0)) enabled?
+(define* (icon-button key glyph fallback label enabled? #:key (style 'surface) (color 'text))
+  (with-tip key label
+   (group key '((width . 30) (height . 30) (shrink . 0)) enabled?
          (fill-rect (string-append key "-bg") #(0 0 30 30) style)
          (glyph-node (string-append key "-glyph") glyph fallback
                      #:color (theme-color (if enabled? color 'text-muted))
-                     #:bounds #(6 6 18 18))))
+                     #:bounds #(6 6 18 18)))))
 
 (define (size name) (theme-font-size name))
 (define (muted) (theme-color 'text-muted))
@@ -444,8 +446,9 @@
         (layout-text "record-elapsed" (string-append "Recording for " (elapsed-text elapsed))
                      #:size (size 'larger)))
       (icon-button "record-pause" (if paused? "play_arrow" "pause") (if paused? ">" "||")
-                   enabled? #:style (if paused? 'primary-soft 'surface))
-      (icon-button "record-stop" "stop" "[]" enabled? #:style 'danger))))
+                   (if paused? "Resume" "Pause") enabled?
+                   #:style (if paused? 'primary-soft 'surface))
+      (icon-button "record-stop" "stop" "[]" "Stop and save" enabled? #:style 'danger))))
 
 (define (recording-row model item live?)
   (let ((id (field item "id"))
@@ -455,9 +458,10 @@
       (layout-column (string-append "recording-title-" id) '((grow . 1) (min_width . 0))
         (layout-text (string-append "recording-name-" id) (recording-title item)
                      #:color (muted)))
-      (icon-button (string-append "play-" id) "play_arrow" ">" enabled?)
-      (icon-button (string-append "recordings-folder-" id) "folder" "Dir" enabled?)
-      (icon-button (string-append "remove-" id) "delete_forever" "x" enabled? #:color 'danger))))
+      (icon-button (string-append "play-" id) "play_arrow" ">" "Play" enabled?)
+      (icon-button (string-append "recordings-folder-" id) "folder" "Dir" "Show in folder" enabled?)
+      (icon-button (string-append "remove-" id) "delete_forever" "x" "Delete" enabled?
+                   #:color 'danger))))
 
 (define (recording-list model live?)
   (let* ((all (recordings model))
@@ -469,7 +473,7 @@
         (layout-column "recordings-title-box" '((grow . 1))
           (layout-text "recordings-title" "Recordings" #:size (size 'larger)))
         (icon-button "recordings-expand" (if open? "unfold_less" "unfold_more")
-                     (if open? "-" "+") live?))
+                     (if open? "-" "+") (if open? "Show fewer" "Show more") live?))
       (if (null? rows)
           (layout-text "recordings-empty" "No recordings found" #:color (muted))
           (apply layout-scroll "recordings-rows"
@@ -501,7 +505,7 @@
                        #:color (muted)))
         (button model "record-start" (caddr (list-ref modes (mode model)))
                 (and live? (not running)) 'primary-soft)
-        (icon-button "record-menu" "expand_more" "v" (and live? (not running))))
+        (icon-button "record-menu" "expand_more" "v" "What to record" (and live? (not running))))
       (and (menu? model) (not running) (mode-menu model live?))
       (if running
           (recording-controls model live?)
@@ -594,10 +598,10 @@
                              (if (eq? #t (field (snapshot model) "truncated")) "+" ""))
                      #:size (size 'smaller) #:color (muted))
         (and (boolean? polish)
-             (icon-button "polish" "rounded_corner" "Polish" (and live? (not (pending model)))
+             (icon-button "polish" "rounded_corner" "Polish" #f (and live? (not (pending model)))
                           #:style (if polish 'primary-soft 'surface)))
         (icon-button "shots-expand" (if open? "unfold_less" "unfold_more") (if open? "-" "+")
-                     live?))
+                     (if open? "Show fewer" "Show more") live?))
       (and (eq? (hover model) 'polish) (boolean? polish)
            (layout-text "polish-hint"
                         (if polish
@@ -658,16 +662,16 @@
                         (corner-mask "capture-view-mask" (car box) (cdr box) 2))
                  (layout-text "capture-view-loading" "Loading…" #:color (muted)))
              (layout-row "capture-view-actions" '((gap . 6) (justify . "center"))
-               (icon-button "view-prev" "chevron_left" "<" enabled?)
-               (icon-button "view-next" "chevron_right" ">" enabled?)
-               (icon-button "view-copy" "content_copy" "C" enabled?)
-               (icon-button "view-edit" "draw" "E" enabled?)
+               (icon-button "view-prev" "chevron_left" "<" "Previous" enabled?)
+               (icon-button "view-next" "chevron_right" ">" "Next" enabled?)
+               (icon-button "view-copy" "content_copy" "C" "Copy image" enabled?)
+               (icon-button "view-edit" "draw" "E" "Annotate" enabled?)
                (and (not (eq? #t (field item "saved")))
-                    (icon-button "view-save" "bookmark_add" "S" enabled?))
-               (icon-button "view-path" "link" "P" enabled?)
-               (icon-button "view-reveal" "folder_open" "Dir" enabled?)
-               (icon-button "view-delete" "delete_forever" "x" enabled? #:color 'danger)
-               (icon-button "view-close" "close" "X" live?))))))
+                    (icon-button "view-save" "bookmark_add" "S" "Keep" enabled?))
+               (icon-button "view-path" "link" "P" "Copy path" enabled?)
+               (icon-button "view-reveal" "folder_open" "Dir" "Show in folder" enabled?)
+               (icon-button "view-delete" "delete_forever" "x" "Delete" enabled? #:color 'danger)
+               (icon-button "view-close" "close" "X" "Close" live?))))))
 
 (define (capture-ui-nodes model)
   (let ((live? (not (or (confirm model) (view model)))))

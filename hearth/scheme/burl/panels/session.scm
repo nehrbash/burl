@@ -177,6 +177,7 @@
                  (pk-icon-button (string-append "session-action" suffix)
                                  (burl-setting (settings model) (list "session" "icons" (list-ref entry 4))
                                                (list-ref entry 5))
+                                 #f
                                  #:enabled? (and idle? (not (disabled? model id)))
                                  #:checked? chosen? #:tonal? #t #:size 56 #:icon-size 26
                                  #:color (if (equal? id "poweroff") 'danger 'primary))

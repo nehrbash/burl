@@ -5,7 +5,7 @@
   #:use-module (burl panel-kit)
   #:use-module ((burl popout-kit)
                 #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving pk-motion?
-                          off-track off-thumb))
+                          off-track off-thumb with-tip))
   #:use-module ((burl panels capture)
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
@@ -301,14 +301,16 @@
            (centred (string-append key "-caption") caption (+ x 6) y (- w 12) h 13
                     (if hovered? 'text color)))))
 
-(define* (icon-button model key name fallback x y side #:key (background 'surface) (color 'text))
+(define* (icon-button model key name fallback label x y side
+                      #:key (background 'surface) (color 'text))
   (let ((hovered? (equal? key (hovered model))))
-    (cons* (shape (string-append key "-face") x y side side (quotient side 2)
+    (with-tip key label
+     (cons* (shape (string-append key "-face") x y side side (quotient side 2)
                   (if hovered? 'primary-soft background))
            (trim key x y side side (quotient side 2))
            (hit key x y side side)
            (symbol-label (string-append key "-icon") name fallback (+ x (quotient side 2))
-                         (+ y (quotient side 2)) 18 (if hovered? 'text color)))))
+                         (+ y (quotient side 2)) 18 (if hovered? 'text color))))))
 
 ;; A card with a bark rim.
 (define (card name y height)
@@ -399,7 +401,7 @@
     (append
      (text-button model "record-start" (caddr (list-ref record-modes (mode model)))
                   left (+ y 2) 124 34 back ink)
-     (icon-button model "record-menu" "expand_more" "▾" (+ left 126) (+ y 2) 34
+     (icon-button model "record-menu" "expand_more" "▾" "What to record" (+ left 126) (+ y 2) 34
                   #:background back #:color ink))))
 
 (define (mode-menu model x y w)
@@ -432,8 +434,9 @@
       (label "record-elapsed" (string-append "Recording for " (elapsed-text elapsed))
              (+ x 82) (+ y 8) (- w 166) 20 14 'text))
      (icon-button model "record-pause" (if paused? "play_arrow" "pause") (if paused? "▶" "‖")
+                  (if paused? "Resume" "Pause")
                   (+ x (- w 76)) y 34 #:background (if paused? 'primary-soft 'surface))
-     (icon-button model "record-stop" "stop" "■" (+ x (- w 36)) y 34
+     (icon-button model "record-stop" "stop" "■" "Stop and save" (+ x (- w 36)) y 34
                   #:background 'danger #:color 'on-danger))))
 
 (define (recording-row model item x y w)
@@ -448,9 +451,10 @@
         (append
          (list (label (key "recording-name-") (recording-title item) x (+ y 6) (- w 100) 18 13
                       'text-muted))
-         (icon-button model (key "play-") "play_arrow" "▶" (+ x (- w 92)) y 28)
-         (icon-button model (key "recordings-folder-") "folder" "⌂" (+ x (- w 60)) y 28)
-         (icon-button model (key "remove-") "delete_forever" "×" (+ x (- w 28)) y 28
+         (icon-button model (key "play-") "play_arrow" "▶" "Play" (+ x (- w 92)) y 28)
+         (icon-button model (key "recordings-folder-") "folder" "⌂" "Show in folder"
+                      (+ x (- w 60)) y 28)
+         (icon-button model (key "remove-") "delete_forever" "×" "Delete" (+ x (- w 28)) y 28
                       #:color 'danger)))))
 
 ;; (HEIGHT . NODES) of the list below the header.
@@ -464,7 +468,8 @@
      (append
       (list (label "recordings-title" "Recordings" x (+ y 6) 200 20 14 'text))
       (icon-button model "recordings-expand" (if (expanded? model) "unfold_less" "unfold_more")
-                   (if (expanded? model) "−" "+") (+ x (- w 28)) y 28)
+                   (if (expanded? model) "−" "+") (if (expanded? model) "Show fewer" "Show more")
+                   (+ x (- w 28)) y 28)
       (if (null? shown)
           (list (label "recordings-empty" "No recordings found" x (+ y 40) 240 20 13
                        'text-muted))
@@ -651,22 +656,23 @@
            (text-button model "cancel-delete" "Cancel" (+ x (- w 72)) (+ below 3) 72 28
                         'surface 'text))
           (let* ((buttons
-                  `(("view-prev" "chevron_left" "<" text)
-                    ("view-next" "chevron_right" ">" text)
-                    ("view-copy" "content_copy" "C" text)
-                    ("view-edit" "draw" "E" text)
+                  `(("view-prev" "chevron_left" "<" text "Previous")
+                    ("view-next" "chevron_right" ">" text "Next")
+                    ("view-copy" "content_copy" "C" text "Copy image")
+                    ("view-edit" "draw" "E" text "Annotate")
                     ,@(if (eq? #t (field shot "saved"))
                           '()
-                          '(("view-save" "bookmark_add" "S" text)))
-                    ("view-path" "link" "P" text)
-                    ("view-reveal" "folder_open" "D" text)
-                    ("view-delete" "delete_forever" "×" danger)
-                    ("view-close" "close" "x" text)))
+                          '(("view-save" "bookmark_add" "S" text "Keep")))
+                    ("view-path" "link" "P" text "Copy path")
+                    ("view-reveal" "folder_open" "D" text "Show in folder")
+                    ("view-delete" "delete_forever" "×" danger "Delete")
+                    ("view-close" "close" "x" text "Close")))
                  (n (length buttons))
                  (left (+ x (quotient (- w (- (* n 42) 8)) 2))))
             (append-map
              (lambda (button index)
                (icon-button model (car button) (cadr button) (caddr button)
+                            (list-ref button 4)
                             (+ left (* index 42)) below 34 #:color (cadddr button)))
              buttons (iota n))))))))
 
@@ -753,6 +759,7 @@
       (append-map
        (lambda (button index)
          (icon-button model (car button) (cadr button) (caddr button)
+                      #f ; `header-tip' names these in the card's header
                       (+ x (- w 142) (* index 37)) (+ y 17) 31
                       #:background (cadddr button) #:color ink))
        `(("capture-full" "fullscreen" "F" surface)

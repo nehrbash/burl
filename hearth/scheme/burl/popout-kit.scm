@@ -8,7 +8,7 @@
   #:use-module (hearth ui)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (tint off-track off-thumb
+  #:export (tint off-track off-thumb with-tip
             pk-popout pk-icon pk-layer pk-box pk-icon-button pk-button pk-switch
             pk-toggle-row pk-radio pk-radio-row pk-title pk-heading pk-caption pk-divider
             pk-slider pk-slider-of pk-slider-input
@@ -124,6 +124,19 @@
             (font_family . ,(icon-family #f)) (font_size . ,size) (color . ,color)
             (layout . ((shrink . 0)))))))
 
+;; NODES with TEXT as the hover label of the input node KEY.  TEXT is #f for a control
+;; that something beside it already names; a disabled one takes no pointer.
+(define (with-tip key text nodes)
+  (map (lambda (node)
+         (if (and text (equal? (assq-ref node 'key) key) (eq? #t (assq-ref node 'input)))
+             (append node
+                     `((tooltip . ((text . ,text) (color . ,(theme-color 'text))
+                                   (background . ,(theme-color 'background))
+                                   ,(brass-border 0.45) (radius . 8)
+                                   (font_size . ,(theme-font-size 'smaller))))))
+             node))
+       nodes))
+
 ;; The input node of a control: hover styles reach only the node under the
 ;; pointer, so a translucent overlay carries them above the content.
 (define* (pk-layer key #:key (enabled? #t) (radius 999))
@@ -147,9 +160,11 @@
           (color . ,(tint 'primary 0.0)) ,(brass-border 0.28)
           (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))))
 
-(define* (pk-icon-button key name #:key (enabled? #t) (checked? #f) (tonal? #f)
+;; LABEL says what the button does; see `with-tip'.
+(define* (pk-icon-button key name label #:key (enabled? #t) (checked? #f) (tonal? #f)
                          (size 32) (icon-size 18) (color #f) (fill? #t) (busy? #f))
-  (pk-box key `((align . "center") (justify . "center") (width . ,size) (height . ,size)
+  (with-tip key label
+   (pk-box key `((align . "center") (justify . "center") (width . ,size) (height . ,size)
                 (shrink . 0))
     (and fill? (or checked? tonal?)
          (layout-fill (string-append key "-bg")
@@ -164,7 +179,7 @@
                        (if busy? (tint ink 0.0) (theme-color ink))))
     (and busy? (pk-spinner (string-append key "-spinner")
                            (theme-color (if checked? 'on-primary 'primary))))
-    (pk-layer key #:enabled? enabled?)))
+    (pk-layer key #:enabled? enabled?))))
 
 ;; STYLE is 'tonal, 'primary, 'plain or 'danger.
 (define* (pk-button key label #:key (icon #f) (style 'plain) (enabled? #t) (layout '())

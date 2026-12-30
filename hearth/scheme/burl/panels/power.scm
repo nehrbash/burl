@@ -137,6 +137,7 @@
           (lambda (entry)
             (let ((name (car entry)))
               (pk-icon-button (string-append "power-profile-" name) (assoc-ref profile-icons name)
+                              (cdr entry)
                               #:enabled? (and (not (pending model)) (member name (advertised model)) #t)
                               #:checked? (equal? name current) #:fill? #f
                               #:size profile-size #:icon-size 22)))))

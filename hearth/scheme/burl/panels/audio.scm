@@ -341,6 +341,7 @@
                           (cond ((eq? mute #t) (if input? "mic_off" "volume_mute"))
                                 (input? "mic")
                                 (else "volume_up"))
+                          (if (eq? mute #t) "Unmute" "Mute")
                           #:enabled? mute? #:checked? (eq? mute #t))
           (and level
                (pk-slider (slider-key node) slider-width level #:enabled? slider?)))))

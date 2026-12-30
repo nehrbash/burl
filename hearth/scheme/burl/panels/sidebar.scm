@@ -7,6 +7,7 @@
   #:use-module (burl notification-markup)
   #:use-module (burl ornament)
   #:use-module (burl panel-kit)
+  #:use-module ((burl popout-kit) #:select (with-tip))
   #:use-module (burl tokens)
   #:use-module ((burl panels notifications)
                 #:select (make-notifications-ui notifications-message! notifications-snapshot
@@ -175,8 +176,9 @@
       (list `((key . ,key) (kind . "text") (order . 3) (text . ,text) (font_size . ,size)
               (font_family . ,family) (color . ,color) (layout . ((shrink . 0) ,@layout)))))))
 
-(define (icon-button key name fallback style ink layout)
-  (cons `((key . ,key) (kind . "group") (order . 3) (input . #t) (input_role . "button")
+(define (icon-button key name fallback label style ink layout)
+  (with-tip key label
+   (cons `((key . ,key) (kind . "group") (order . 3) (input . #t) (input_role . "button")
           (states . ((hover . ((offset . #(0 -1)))) (pressed . ((offset . #(0 1))))))
           (layout . ((direction . "row") (align . "center") (justify . "center")
                      (padding . #(6 12 6 12)) (shrink . 0) ,@layout))
@@ -184,7 +186,7 @@
         (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
              (append (layout-fill (string-append key "-bg") (theme-color style)
                                   #:states `((focus . ((color . ,(theme-color 'accent))))))
-                     (icon-label (string-append key "-icon") name fallback 16 ink '())))))
+                     (icon-label (string-append key "-icon") name fallback 16 ink '()))))))
 
 (define (groove key)
   (layout-column key '((gap . 0) (shrink . 0))
@@ -334,10 +336,11 @@
                         #:color ink #:style '((shrink . 1) (max_width . "60%")))
            (layout-text (string-append key "-body") (clip (one-line body) 200)
                         #:color muted #:style '((grow . 1) (shrink . 1) (basis . 0))))
-        (let ((button (lambda (suffix name fallback action)
+        (let ((button (lambda (suffix name fallback label action)
                         (let ((button-key (string-append key suffix)))
                           (add! button-key action)
-                          (icon-button button-key name fallback 'surface-raised ink '((grow . 1))))))
+                          (icon-button button-key name fallback label 'surface-raised ink
+                                       '((grow . 1))))))
               (text (body-node (string-append key "-body")
                                (if (string-null? body) "No body here! :/" (field item "body"))
                                (theme-font-size 'normal) muted)))
@@ -355,7 +358,8 @@
             text
             (apply layout-row (string-append key "-actions") '((gap . 8) (wrap . #t))
               (append
-               (list (button "-close" "close" "×" `(command ((type . "dismiss") (id . ,id)))))
+               (list (button "-close" "close" "×" "Dismiss"
+                             `(command ((type . "dismiss") (id . ,id)))))
                (if (and (active? item) (eq? #t (field item "actionable")))
                    (map (lambda (action index)
                           (let ((action-key (format #f "~a-action-~a" key index)))
@@ -367,7 +371,8 @@
                               (min 4 (length (items (field item "actions")))))
                         (iota 4))
                    '())
-               (list (button "-copy" "content_copy" "❐" `(copy ,(field item "body")))))))))))
+               (list (button "-copy" "content_copy" "❐" "Copy text"
+                             `(copy ,(field item "body")))))))))))
 
 ;; About how tall a row comes out, for closing the list up.
 (define (row-height item expanded?)

@@ -239,10 +239,11 @@
      (list (pk-caption (string-append "syncthing-folder-state-" suffix) (folder-detail folder))
            (pk-caption (string-append "syncthing-folder-path-" suffix)
                        (or (text-field folder "path") "")))
-     (list (pk-icon-button (string-append "syncthing-scan-" suffix) "refresh" #:size 30
+     (list (pk-icon-button (string-append "syncthing-scan-" suffix) "refresh" "Rescan" #:size 30
                            #:enabled? (and (not blocked) (not paused?)))
            (pk-icon-button (string-append "syncthing-pause-folder-" suffix)
-                           (if paused? "play_arrow" "pause") #:size 30 #:enabled? (not blocked)))
+                           (if paused? "play_arrow" "pause") (if paused? "Resume" "Pause")
+                           #:size 30 #:enabled? (not blocked)))
      (and (not paused?) (member (text-field folder "state") '("Syncing" "Out of sync"))
           (progress-bar (string-append "syncthing-progress-" suffix)
                         (num (field folder "progress")) 'primary)))))
@@ -255,7 +256,8 @@
      (list (pk-caption (string-append "syncthing-device-state-" suffix)
                        (device-detail device (updated model))))
      (list (pk-icon-button (string-append "syncthing-pause-device-" suffix)
-                           (if (eq? (field device "paused") #t) "play_arrow" "pause") #:size 30
+                           (if (eq? (field device "paused") #t) "play_arrow" "pause")
+                           (if (eq? (field device "paused") #t) "Resume" "Pause") #:size 30
                            #:enabled? (not (blocked? model)))))))
 
 (define (syncthing-ui-nodes model)
@@ -271,8 +273,8 @@
       (list
        (layout-row "syncthing-header" '((align . "center") (gap . 4))
          (pk-title "syncthing-title" "Syncthing" #:style '((grow . 1)))
-         (pk-icon-button "syncthing-refresh" "sync" #:enabled? (not (blocked? model)))
-         (pk-icon-button "syncthing-web" "open_in_new"
+         (pk-icon-button "syncthing-refresh" "sync" "Refresh" #:enabled? (not (blocked? model)))
+         (pk-icon-button "syncthing-web" "open_in_new" "Open web interface"
                          #:enabled? (and (available? model) (local-web-url (web-url model)) #t)))
        (pk-caption "syncthing-status" (header-status model) #:overflow "wrap")
        (tab-strip "syncthing-tabs"

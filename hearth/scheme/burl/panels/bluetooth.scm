@@ -234,10 +234,10 @@
                (equal? (assoc-ref (pending model) 'path) (field device "path"))
                (member (assoc-ref (pending model) 'kind) kinds)
                #t))
-        (define (icon-action number name . options)
+        (define (icon-action number name label . options)
           (let ((key (format #f "device-~a-~a" index number)))
             (when idle? (act key (list-ref actions-of number)))
-            (apply pk-icon-button key name #:enabled? idle? #:size 30 options)))
+            (apply pk-icon-button key name label #:enabled? idle? #:size 30 options)))
         (pk-arriving
          (layout-row (string-append "device-card-" suffix) '((align . "center") (gap . 4) (min_height . 40))
           (pk-icon (format #f "device-~a-icon" index)
@@ -248,11 +248,14 @@
             (layout-text (format #f "device-~a" index) (clean (field device "alias"))
                          #:color (theme-color (if connected? 'primary 'text)))
             (pk-caption (format #f "address-~a" index) (device-summary device)))
-          (icon-action 0 (if connected? "link_off" "link") #:checked? connected?
+          (icon-action 0 (if connected? "link_off" "link") (if connected? "Disconnect" "Connect")
+                       #:checked? connected?
                        #:busy? (busy-with? "connect" "disconnect"))
-          (and (not (field device "paired")) (icon-action 1 "add" #:busy? (busy-with? "pair")))
-          (icon-action 2 (if trusted? "bookmark" "bookmark_add") #:color (if trusted? 'primary 'text-muted))
-          (icon-action 3 "delete"))
+          (and (not (field device "paired"))
+               (icon-action 1 "add" "Pair" #:busy? (busy-with? "pair")))
+          (icon-action 2 (if trusted? "bookmark" "bookmark_add") (if trusted? "Stop trusting" "Trust")
+                       #:color (if trusted? 'primary 'text-muted))
+          (icon-action 3 "delete" "Remove"))
          (and (member (field device "path") away) #t))))
     (define (adapter-section)
       (let ((adapters (inventory model "adapters")))
@@ -273,7 +276,8 @@
                                   (clean (field adapter "alias")))
                               #:style '((grow . 1) (shrink . 1)))
                   (and (> (length adapters) 1)
-                       (pk-icon-button (act "adapter-next" '(adapter-next)) "chevron_right" #:size 28)))
+                       (pk-icon-button (act "adapter-next" '(adapter-next)) "chevron_right"
+                                       "Next adapter" #:size 28)))
                 (toggle "power" "Enabled" powered
                         (list 'action (field adapter "path") `((action . "power") (value . ,(not powered))))
                         idle?)

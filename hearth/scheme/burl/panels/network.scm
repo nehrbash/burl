@@ -217,6 +217,7 @@
     (define (link-button name linked? action busy?)
       (pk-icon-button (act (if action name (string-append name "-idle")) action)
                       (if linked? "link_off" "link")
+                      (if linked? "Disconnect" "Connect")
                       #:enabled? (and action #t) #:checked? linked? #:size 30 #:busy? busy?))
     (define (row key icon linked? . children)
       (apply layout-row key '((align . "center") (gap . 8) (min_height . 36))
