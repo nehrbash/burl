@@ -1,10 +1,10 @@
-"""Cut the painted limbs and arch off their magenta ground for the window switcher.
+"""Cut the painted limbs, arch and sound tree off their magenta ground.
 
-Writes limb-N.png and arch.png, each with its -growth.png, beside this file, and prints each
-limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
+Writes limb-N.png and arch.png, each with its -growth.png, and sound-tree.png with its -map.png
+beside this file, and prints each limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
 
 Usage: guix shell python python-pillow python-numpy python-scipy python-scikit-image -- \
-           python3 -I limbs.py LIMB... ARCH
+           python3 -I limbs.py LIMB... ARCH TREE
 """
 import math
 import pathlib
@@ -25,6 +25,11 @@ STRAIGHTEN = 0.8
 TWIGS = 44
 ARCH = (3200, 1800)
 ARCH_MAP = (800, 450)
+TREE = (480, 1920)
+# The left side of the tree's trunk, (y, x) as fractions; what is left of it is branches.
+TRUNK = ((0.0, 0.94), (0.115, 0.905), (0.27, 0.89), (0.39, 0.862), (0.52, 0.848), (0.66, 0.832),
+         (0.78, 0.81), (0.87, 0.78), (0.93, 0.76), (0.94, 0.0), (1.0, 0.0))
+BRANCHES = 13
 
 
 def cut_out(path):
@@ -112,6 +117,35 @@ def raise_lead(image):
                       for i in range(4)])
 
 
+def branch_map(alpha):
+    """Red is how far along its branch each part of the tree is, green which branch, from the
+    lowest, and blue how near the wood is. Red and green carry on past the wood's edges."""
+    height, width = alpha.shape
+    wood = largest(alpha > 0.4)
+    rows, columns = np.mgrid[:height, :width]
+    trunk = np.interp(np.arange(height) / height, *zip(*TRUNK))[:, None] * width
+    # The crown above the highest fork is the last branch.
+    limbs = wood & ((columns < trunk) | (rows < 0.115 * height))
+    labels, count = ndimage.label(limbs, np.ones((3, 3)))
+    sizes = ndimage.sum(limbs, labels, range(1, count + 1))
+    chosen = sorted(np.argsort(sizes)[-BRANCHES:] + 1,
+                    key=lambda label: -np.where(labels == label)[0].max())
+    print("    // sound-tree.png's branches, from the lowest:", [int(sizes[i - 1]) for i in chosen])
+    along, which = np.zeros(alpha.shape), np.zeros(alpha.shape)
+    stem = wood & ~limbs
+    for number, label in enumerate(chosen):
+        branch = labels == label
+        roots = np.argwhere(branch & ndimage.binary_dilation(stem, iterations=2))
+        far = MCP_Geometric(np.where(branch, 1.0, 1e4)).find_costs([tuple(at) for at in roots])[0]
+        along[branch] = far[branch] / far[branch].max()
+        which[branch] = number
+    branches = np.isin(labels, chosen)
+    band = which[tuple(ndimage.distance_transform_edt(~branches, return_distances=False,
+                                                      return_indices=True))]
+    away, nearest = ndimage.distance_transform_edt(~wood, return_indices=True)
+    return np.dstack([along[tuple(nearest)], band / BRANCHES, np.exp(-away / (0.035 * width))])
+
+
 def twig_ends(alpha):
     mask = largest(np.asarray(Image.fromarray(alpha.astype(np.float32)).resize((971, 404))) > 0.5)
     height, width = mask.shape
@@ -136,7 +170,7 @@ def twig_ends(alpha):
     return [found[i * len(found) // TWIGS] for i in range(TWIGS)] if len(found) > TWIGS else found
 
 
-for number, path in enumerate(sys.argv[1:-1], 2):
+for number, path in enumerate(sys.argv[1:-2], 2):
     limb = straighten(resize(cut_out(path), SIZE))
     save(limb, HERE / f"limb-{number}.png")
     grown = growth(limb[..., 3])
@@ -148,7 +182,12 @@ for number, path in enumerate(sys.argv[1:-1], 2):
     for i in range(0, TWIGS, 3):
         print("    " + " ".join("vec3(%.3f, %.3f, %.2f)," % end for end in ends[i:i + 3]))
 
-arch = raise_lead(resize(cut_out(sys.argv[-1]), ARCH))
+arch = raise_lead(resize(cut_out(sys.argv[-2]), ARCH))
 save(arch, HERE / "arch.png")
 Image.fromarray((growth(arch[..., 3], ARCH_MAP) * 255).round().astype(np.uint8)).convert("RGB").save(
     HERE / "arch-growth.png", optimize=True)
+
+tree = resize(cut_out(sys.argv[-1]), TREE)
+save(tree, HERE / "sound-tree.png")
+Image.fromarray((branch_map(tree[..., 3]) * 255).round().astype(np.uint8)).save(
+    HERE / "sound-tree-map.png", optimize=True)

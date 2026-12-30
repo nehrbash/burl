@@ -10,9 +10,11 @@
   #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
   #:export (visualiser-options parse-cava-frame monstercat visualiser-visible?
             visualiser-nodes visualiser-surface-thickness cava-config cava-action
-            cava-retry-ms run-visualiser))
+            cava-retry-ms make-cava-feed cava-feed-poll! cava-feed-ports cava-feed-stop!
+            run-visualiser))
 
 ;; Cava bars on a click-through layer surface below the windows. The surface is
 ;; docked to the bottom edge, leaving the bar's exclusive zone to the bar.
@@ -43,10 +45,10 @@
       (spacing . ,(factor "spacing"))
       (bars . ,(if (exact-integer? bars) (max 1 (min 128 bars)) 45)))))
 
-(define (cava-config bars)
+(define* (cava-config bars #:key (channels "mono") (framerate 30) (noise-reduction 85))
   (format #f "[general]
 bars = ~a
-framerate = 30
+framerate = ~a
 lower_cutoff_freq = 50
 higher_cutoff_freq = 10000
 [input]
@@ -59,10 +61,10 @@ data_format = ascii
 ascii_max_range = ~a
 bar_delimiter = 59
 frame_delimiter = 10
-channels = mono
+channels = ~a
 [smoothing]
-noise_reduction = 85
-" bars ascii-range))
+noise_reduction = ~a
+" bars framerate ascii-range channels noise-reduction))
 
 ;; COUNT values in 0..1 from one line of cava's ascii output, or #f.
 (define (parse-cava-frame line count)
@@ -157,13 +159,13 @@ noise_reduction = 85
         ((and (not running?) (>= now retry-at)) 'start)
         (else #f)))
 
-(define (start-cava bars)
+(define (start-cava config)
   (let* ((directory (string-append (or (getenv "XDG_RUNTIME_DIR") "/tmp") "/hearth"))
          (file (string-append directory "/burl-visualiser-" (number->string (getpid)) ".conf"))
          (ends (pipe))
          (null (open-file "/dev/null" "r+")))
     (false-if-exception (mkdir directory #o700))
-    (call-with-output-file file (lambda (port) (display (cava-config bars) port)))
+    (call-with-output-file file (lambda (port) (display config port)))
     (let ((pid (false-if-exception
                 (spawn "cava" (list "cava" "-p" file)
                        #:input null #:output (cdr ends) #:error null))))
@@ -193,46 +195,81 @@ noise_reduction = 85
           (cons (substring text (if start (+ start 1) 0) end)
                 (substring text (+ end 1)))))))
 
+;; A cava run on CONFIG only while its bars are wanted.
+(define-record-type <cava-feed>
+  (%make-cava-feed config cava buffer retry-at)
+  cava-feed?
+  (config feed-config)
+  (cava feed-cava set-feed-cava!)
+  (buffer feed-buffer set-feed-buffer!)
+  (retry-at feed-retry-at set-feed-retry-at!))
+
+(define (make-cava-feed config) (%make-cava-feed config #f "" 0))
+
+(define (cava-feed-ports feed)
+  (match (feed-cava feed)
+    ((_ port _) (list port))
+    (#f '())))
+
+(define (cava-feed-stop! feed)
+  (when (feed-cava feed)
+    (stop-cava! (feed-cava feed))
+    (set-feed-cava! feed #f)
+    (set-feed-buffer! feed "")))
+
+;; The newest line of bars since the last call, `ended' once cava has stopped, or #f.
+(define (cava-feed-poll! feed wanted? now)
+  (define (retry-later!) (set-feed-retry-at! feed (+ now cava-retry-ms)))
+  (case (cava-action wanted? (and (feed-cava feed) #t) now (feed-retry-at feed))
+    ((stop) (cava-feed-stop! feed) 'ended)
+    ((start)
+     (set-feed-cava! feed (start-cava (feed-config feed)))
+     (unless (feed-cava feed) (retry-later!))
+     #f)
+    (else
+     (match (cava-feed-ports feed)
+       (() #f)
+       ((port)
+        (and (pair? (car (select (list port) '() '() 0 0)))
+             (let ((chunk (get-bytevector-some port)))
+               (if (eof-object? chunk)
+                   (begin (cava-feed-stop! feed) (retry-later!) 'ended)
+                   (match (newest-line (string-append (feed-buffer feed) (utf8->string chunk)))
+                     ((line . rest)
+                      (set-feed-buffer! feed (if (> (string-length rest) max-buffer) "" rest))
+                      line))))))))))
+
 (define (run-visualiser socket output)
+  (define (silence options) (make-list (assq-ref options 'bars) 0.0))
+  (define (feed-for options) (make-cava-feed (cava-config (assq-ref options 'bars))))
   (let* ((options (visualiser-options (load-burl-settings)))
-         (values (make-list (assq-ref options 'bars) 0.0))
+         (values (silence options))
+         (feed (feed-for options))
          (visible? #f)
          (watch (make-scheme-watch))
-         (cava #f)
-         (retry-at 0)
-         (buffer "")
          (polled 0)
          (loaded 0))
-    (define (stop!)
-      (when cava
-        (stop-cava! cava)
-        (set! cava #f)
-        (set! buffer "")
-        (set! values (make-list (assq-ref options 'bars) 0.0))))
     ;; #t when the values changed.
     (define (read-frame! now)
-      (and cava (pair? (car (select (list (cadr cava)) '() '() 0 0)))
-           (let ((chunk (get-bytevector-some (cadr cava))))
-             (if (eof-object? chunk)
-                 (begin (stop!) (set! retry-at (+ now cava-retry-ms)) #t)
-                 (match (newest-line (string-append buffer (utf8->string chunk)))
-                   ((line . rest)
-                    (set! buffer (if (> (string-length rest) max-buffer) "" rest))
-                    (let ((frame (and line (parse-cava-frame line (length values)))))
-                      (and frame
-                           (let ((next (monstercat frame)))
-                             (and (not (equal? next values))
-                                  (begin (set! values next) #t)))))))))))
+      (match (cava-feed-poll! feed visible? now)
+        (#f #f)
+        ('ended (set! values (silence options)) #t)
+        (line
+         (let ((frame (parse-cava-frame line (length values))))
+           (and frame
+                (let ((next (monstercat frame)))
+                  (and (not (equal? next values))
+                       (begin (set! values next) #t))))))))
     (define (step! now)
       (let ((changed? (scheme-watch-poll! watch now)))
         (when (>= (- now loaded) reload-ms)
           (set! loaded now)
           (let ((next (visualiser-options (load-burl-settings))))
             (unless (equal? next options)
-              (stop!)
-              (set! retry-at 0)
+              (cava-feed-stop! feed)
               (set! options next)
-              (set! values (make-list (assq-ref options 'bars) 0.0))
+              (set! feed (feed-for options))
+              (set! values (silence options))
               (set! changed? #t))))
         (when (>= (- now polled) windows-poll-ms)
           (set! polled now)
@@ -244,11 +281,6 @@ noise_reduction = 85
             (unless (eq? next visible?)
               (set! visible? next)
               (set! changed? #t))))
-        (case (cava-action visible? (and cava #t) now retry-at)
-          ((stop) (stop!))
-          ((start)
-           (set! cava (start-cava (assq-ref options 'bars)))
-           (unless cava (set! retry-at (+ now cava-retry-ms)))))
         (or (read-frame! now) changed?)))
     (dynamic-wind
       (lambda () #t)
@@ -259,8 +291,8 @@ noise_reduction = 85
                                (visualiser-nodes options values width height visible?)
                                #()))
                          step!
-                         #:sources (lambda () (if cava (list (cadr cava)) '()))))
-      stop!)))
+                         #:sources (lambda () (cava-feed-ports feed))))
+      (lambda () (cava-feed-stop! feed)))))
 
 (when (string-suffix? "scheme/burl/visualiser.scm" (car (command-line)))
   (sigaction SIGPIPE SIG_IGN)

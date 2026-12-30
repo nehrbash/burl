@@ -44,7 +44,10 @@ Alt+Tab; `burl shell canopy toggle` opens it to browse with the arrows or pointe
 
 These controllers are not panels and run as services: `(burl osd)`,
 `(burl notification-popups)`, `(burl toasts)`, `(burl drawers)`,
-`(burl desktop-clock)`, `(burl visualiser)` and `(burl task-nudge)`.
+`(burl desktop-clock)`, `(burl visualiser)`, `(burl sound-trees)` and `(burl task-nudge)`.
+
+`(burl sound-trees)` grows a painted tree on each side of the windows whose class
+`background.soundTrees.beside` lists, such as `["spotify"]`. The left and right channels light their branches, bass at the roots.
 
 ## Tests
 

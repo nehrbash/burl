@@ -1,5 +1,5 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl desktop-clock) (burl visualiser) (json) (srfi srfi-1))
+(use-modules (burl desktop-clock) (burl visualiser) (burl sound-trees) (json) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 (define (find-node nodes key)
   (find (lambda (n) (equal? (assq-ref n 'key) key)) (vector->list nodes)))
@@ -77,4 +77,30 @@
        "and is restarted after the delay")
 (check (eq? 'stop (cava-action #f #t 0 0)) "hidden bars stop cava")
 
-(display "Desktop clock and visualiser tests passed\n")
+;;; Sound trees
+
+(define (player workspace)
+  `(("class" . "Spotify") ("workspace" ("id" . -1) ("name" . ,workspace)) ("fullscreen" . 0)
+    ("at" . #(-775 140)) ("size" . #(1690 1150))))
+(define (screen special)
+  (vector `(("name" . "DP-1") ("x" . -1210) ("y" . 0)
+            ("activeWorkspace" ("id" . 3) ("name" . "3"))
+            ("specialWorkspace" ("id" . -1) ("name" . ,special)))))
+(define (beside special)
+  (window-beside '("spotify") (screen special) (vector (player "special:spot")) "DP-1"))
+(check (equal? (beside "special:spot") #(435 140 1690 1150)) "the player's place on its output")
+(check (not (beside "")) "a put-away player")
+(check (not (beside "special:mini")) "another special workspace")
+
+(check (equal? (channel-levels '(3 2 1 4 5 6)) '((1 2 3) . (4 5 6))) "bass first in both channels")
+
+(define (trees window)
+  (vector->list (sound-tree-nodes (channel-levels (make-list 26 0.5)) window 2560 #t)))
+(check (= 2 (length (trees (beside "special:spot")))) "a tree on each side")
+(check (every (lambda (tree)
+                (= 16 (vector-length (assq-ref (assq-ref tree 'shader) 'params))))
+              (trees (beside "special:spot")))
+       "a level for every branch")
+(check (= 1 (length (trees #(60 140 1690 1150)))) "no tree where there is no room")
+
+(display "Desktop clock, visualiser and sound tree tests passed\n")
