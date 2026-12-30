@@ -297,10 +297,14 @@
      (string-append key "-switch") "row" '((width . 46) (height . 26) (shrink . 0))
      (list
       (kit-shape (string-append key "-track") (rounded-commands 46 26 13) 46 26
-                 (kit-color (if on? "primary" "surfaceContainerHighest") alpha)
+                 (if on?
+                     (kit-color "primary" alpha)
+                     (kit-mix "surfaceContainer" "primary" 0.3))
                  #:style `((position . "absolute") (left . 0) (top . 0) (width . 46) (height . 26)))
       (list `((key . ,(string-append key "-knob")) (kind . "path") (order . 3)
-              (color . ,(kit-color (if on? "onPrimary" "outline") alpha))
+              (color . ,(if on?
+                            (kit-color "onPrimary" alpha)
+                            (kit-mix "surfaceContainer" "primary" (if enabled? 0.7 0.4))))
               (bounds . #(0 0 20 20)) (offset . ,(vector (if on? 20 0) 0))
               (transitions . ((offset . 350)))
               (path . ((commands . ,(circle-commands 10 10 10)) (fill . #t)))

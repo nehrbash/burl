@@ -4,7 +4,8 @@
   #:use-module (burl ornament)
   #:use-module (burl panel-kit)
   #:use-module ((burl popout-kit)
-                #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving pk-motion?))
+                #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving pk-motion?
+                          off-track off-thumb))
   #:use-module ((burl panels capture)
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
@@ -257,9 +258,11 @@
              node))
        nodes))
 
+(define (ink-of color) (if (vector? color) color (theme-color color)))
+
 (define (shape key x y w h radius color . extra)
   `((key . ,key) (parent . ,root) (kind . "rect") (bounds . ,(vector x y w h))
-    (color . ,(theme-color color)) (radius . ,radius)
+    (color . ,(ink-of color)) (radius . ,radius)
     ,@extra))
 
 (define* (label key text x y w h size color #:optional (family #f))
@@ -332,7 +335,7 @@
      height
      (append
       (card "awake" y height)
-      (cons (shape "awake-disc" (+ x 20) (+ y 16) 44 44 22 (if on? 'primary 'surface))
+      (cons (shape "awake-disc" (+ x 20) (+ y 16) 44 44 22 (if on? 'primary (off-track)))
             (symbol-label "awake-icon" "coffee" "☕" (+ x 42) (+ y 38) 22
                           (if on? 'on-primary 'text)))
       (list
@@ -343,9 +346,9 @@
                     (else "Normal power management"))
               (+ x 76) (+ y 40) 240 20 13 'text-muted)
        (shape "awake-switch-face" (+ x (- inner 72)) (+ y 24) 52 28 14
-              (if on? 'primary 'surface))
+              (if on? 'primary (off-track)))
        (shape "awake-knob" (+ x (- inner 68)) (+ y 28) 20 20 10
-              (if on? 'on-primary 'text-muted)
+              (if on? 'on-primary (off-thumb))
               `(state . ,(if on? "on" ""))
               '(states . ((on . ((offset . #(24 0)))))))
        (hit "awake-switch" (+ x (- inner 72)) (+ y 24) 52 28))
@@ -767,7 +770,7 @@
 
 (define (stroke-line key x y color thickness)
   `((key . ,key) (parent . ,root) (kind . "path") (bounds . ,(vector x y 20 20))
-    (color . ,(theme-color color))
+    (color . ,(ink-of color))
     (path . ((commands . #(#("M" 2 2) #("L" 18 18))) (fill . #f)
              (stroke . ((width . ,thickness)))))))
 
@@ -775,7 +778,7 @@
   (let* ((face (or (assoc-ref toggle-faces id) (list id "help" "help")))
          (value (toggle-value model id))
          (on? (eq? value #t))
-         (background (if on? 'primary 'surface))
+         (background (if on? 'primary (off-track)))
          (ink (cond (on? 'on-primary) ((eq? value 'null) 'text-muted) (else 'text)))
          (cx (+ x (quotient w 2))) (cy (+ y (quotient button-height 2)))
          (key (string-append "toggle-" id)))

@@ -8,7 +8,8 @@
   #:use-module (hearth ui)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (tint pk-popout pk-icon pk-layer pk-box pk-icon-button pk-button pk-switch
+  #:export (tint off-track off-thumb
+            pk-popout pk-icon pk-layer pk-box pk-icon-button pk-button pk-switch
             pk-toggle-row pk-radio pk-radio-row pk-title pk-heading pk-caption pk-divider
             pk-slider pk-slider-of pk-slider-input
             pk-motion? pk-capabilities! pk-shaders? pk-spinner
@@ -20,6 +21,16 @@
 (define (tint name opacity)
   (let ((color (theme-color name)))
     (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) opacity)))
+
+;; The primary colour at OPACITY over the surface, as one opaque colour.
+(define (primary-wash opacity)
+  (list->vector (map (lambda (under over) (+ (* under (- 1 opacity)) (* over opacity)))
+                     (vector->list (theme-color 'surface))
+                     (vector->list (theme-color 'primary)))))
+
+;; A switched-off toggle keeps the scheme's hue: many schemes' surfaces are grey.
+(define (off-track) (primary-wash 0.06))
+(define* (off-thumb #:optional (enabled? #t)) (primary-wash (if enabled? 0.45 0.15)))
 
 ;;; Motion
 
@@ -187,13 +198,12 @@
   (define ms (if (pk-motion?) 150 0))
   (pk-box key '((width . 44) (height . 24) (shrink . 0))
     (list `((key . ,(string-append key "-track")) (kind . "rect") (order . -1) (radius . 12)
-            (color . ,(theme-color (if on? 'primary 'surface-raised)))
+            (color . ,(if on? (theme-color 'primary) (off-track)))
             (transitions . ((color . ,ms)))
-            ,@(if on? '() `((border . ((width . 1) (color . ,(tint 'text-muted 0.5))))))
+            ,@(if on? '() (list (brass-border 0.4)))
             (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
     (list `((key . ,(string-append key "-thumb")) (kind . "rect") (order . 1) (radius . 9)
-            (color . ,(theme-color (cond (on? 'on-primary) (enabled? 'text-muted)
-                                         (else 'bark))))
+            (color . ,(if on? (theme-color 'on-primary) (off-thumb enabled?)))
             (offset . ,(vector (if on? 20 0) 0))
             (transitions . ((offset . ,ms) (color . ,ms)))
             (layout . ((position . "absolute") (left . 3) (top . 3) (width . 18) (height . 18)))))
