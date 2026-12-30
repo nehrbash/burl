@@ -362,11 +362,14 @@
 (define card-width 40)
 (define card-height 60)
 (define socket-size 22)
-(define slot-gap 12)
+;; An active card's frame reaches 14 above its slot, and a socket to the foot of it.
+(define slot-gap 20)
 
 (define (slot-card-height id) (if (< id 0) card-width card-height))
+;; Numbered cards keep room for a socket, so that they stay put as workspaces fill and empty.
 (define (slot-extent hypr id)
-  (+ (slot-card-height id) (if (occupied? (find-workspace hypr id)) 13 0)))
+  (+ (slot-card-height id)
+     (if (or (>= id 0) (occupied? (find-workspace hypr id))) 10 0)))
 
 ;; Offsets of IDS from the top of the column, and its total height. The special
 ;; workspaces stand off from the ordinary ones.
@@ -482,7 +485,7 @@
                               (if (string-null? bare) "?" (string-upcase (substring bare 0 1)))
                               cx cy (* 20 s) parchment)))))
      (if (occupied? workspace)
-         (let* ((sx (+ x (* 9 s))) (sy (+ y card-h (* -0.45 socket-size s)))
+         (let* ((sx (+ x (* 9 s))) (sy (+ y card-h (* -0.6 socket-size s)))
                 (icon (assoc-ref icons (or (assoc-ref classes name) ""))))
            (append
             (list (asset-node (key "occupied") "socket.png" (- sx (* 1.375 s)) (- sy (* 1.375 s))
