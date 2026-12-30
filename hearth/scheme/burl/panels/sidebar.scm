@@ -167,7 +167,7 @@
 (define (glyph name fallback)
   (catch #t
     (lambda () (values (icon-text name) (icon-family #f)))
-    (lambda _ (values fallback "DejaVu Sans"))))
+    (lambda _ (values fallback "Iosevka Aile"))))
 
 (define (icon-label key name fallback size color layout)
   (call-with-values (lambda () (glyph name fallback))

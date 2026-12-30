@@ -44,8 +44,8 @@ brush-smooth-history-size = 10
 no-window-decoration = true
 
 [font]
-# The burl sans (packages/fonts.scm font-rubik), same face the shell uses.
-family = "Rubik"
+# The font Burl draws its text in.
+family = "Iosevka Aile"
 style = "Regular"
 
 [color-palette]

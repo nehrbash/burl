@@ -97,7 +97,7 @@
                   (layout . ,layout) ,@extra)))
         (define* (text! key parent text size color #:key (weight 400) (spacing 0) (lift 0))
           (let ((style `((kind . "text") (text . ,text) (font_size . ,(px size))
-                         (font_family . "Rubik") (font_weight . ,weight)
+                         (font_weight . ,weight)
                          (letter_spacing . ,(px spacing)))))
             (group! key parent '((shrink . 0)) `(offset . ,(vector 0 (px lift))))
             (when (assq-ref options 'shadow)

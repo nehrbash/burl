@@ -33,7 +33,7 @@
   },
   "motion": true,
   "clock": {
-    "twelve_hour": true, "meridiem": false, "font_family": "DejaVu Serif", "letter_spacing": 6,
+    "twelve_hour": true, "meridiem": false, "letter_spacing": 6,
     "color": "#f3e7c9", "date_color": "#d9c391"
   },
   "icon_font": "Burl Icons",

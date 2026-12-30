@@ -113,7 +113,7 @@
          (append
           (map list (seal-nodes "timer-seal" 0 0 size ink opacity))
           (map list (progress-nodes "timer-progress" 0 0 size margin 3 value foreground track))
-          (list (label "timer-time" time #:size 30 #:family "DejaVu Sans Mono")
+          (list (label "timer-time" time #:size 30 #:family "Iosevka")
                 (label "timer-caption" caption #:size 10 #:spacing 2 #:color ink)))))
 
 (define (heading text)

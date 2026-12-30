@@ -345,7 +345,7 @@
                                         (if break? (theme-color 'accent) brass)
                                         (with-alpha brass 0.12)))
               (list (label "clockin-time" (if enabled? remaining "FOCUS")
-                           #:size (if enabled? 20 13) #:family "DejaVu Sans Mono"))))
+                           #:size (if enabled? 20 13) #:family "Iosevka"))))
       (layout-column "clockin-heading" '((gap . 6) (grow . 1) (basis . 0))
         (label "clockin-kicker" (if break? "REST & REFLECT" "CHOOSE YOUR TASK")
                #:size (size 'smaller) #:color brass #:spacing 2)

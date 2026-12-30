@@ -1,12 +1,14 @@
-"""Subset the bar's fonts and print (NAME . CODEPOINT) for each icon.
+"""Subset Burl's fonts; `icons` also prints (NAME . CODEPOINT) for each icon.
 
-Usage: guix shell python python-fonttools -- python3 -I build.py \
-         MaterialSymbolsRounded.ttf GoogleSansFlex.ttf 'Rubik[wght].ttf' Cinzel-Black.ttf OUT_DIR
+Usage: guix shell python python-fonttools -- python3 -I build.py KIND SOURCE OUT_DIR
+  icons    MaterialSymbolsRounded.ttf
+  numerals Cinzel-Black.ttf
+  text     the directory of font-iosevka's and font-iosevka-aile's .ttc files
 """
 import sys
 
 from fontTools import subset
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTCollection, TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 ICONS = """
@@ -57,24 +59,34 @@ window work work_off workspaces
 """.split()
 
 
-def rename(font, family):
+# Latin, Greek, Cyrillic, punctuation, arrows, mathematics and symbols.
+TEXT = [*range(0x20, 0x530), *range(0x1E00, 0x2000), *range(0x2000, 0x2C00), 0xFFFD]
+TEXT_FACES = {
+    "IosevkaAile": ("Iosevka Aile", ("Regular", "Medium", "SemiBold", "Bold")),
+    "Iosevka": ("Iosevka", ("Regular", "Bold")),
+}
+
+
+def rename(font, family, style="Regular"):
     for record in list(font["name"].names):
         if record.nameID in (1, 3, 4, 6, 16, 17, 21, 22, 25):
             font["name"].removeNames(nameID=record.nameID)
-    for name_id, value in ((1, family), (2, "Regular"), (3, family), (4, family),
-                           (6, family.replace(" ", ""))):
+    full = family if style == "Regular" else f"{family} {style}"
+    for name_id, value in ((1, family), (2, style), (3, full), (4, full),
+                           (6, full.replace(" ", ""))):
         font["name"].setName(value, name_id, 3, 1, 0x409)
 
 
-def write(font, family, codepoints, path):
+def write(font, family, codepoints, path, style="Regular", features=("kern",)):
     options = subset.Options()
     options.name_IDs = [0, 1, 2, 3, 4, 6, 13, 14]
-    options.layout_features = ["kern"]
+    options.layout_features = list(features)
     options.notdef_outline = True
+    options.hinting = False
     subsetter = subset.Subsetter(options)
     subsetter.populate(unicodes=codepoints)
     subsetter.subset(font)
-    rename(font, family)
+    rename(font, family, style)
     font.save(path)
 
 
@@ -93,16 +105,23 @@ def icon_codepoints(font):
     return {name: found[name] for name in ICONS}
 
 
-symbols, sans, clock, numerals, out = sys.argv[1:6]
-icons = icon_codepoints(TTFont(symbols))
-for fill, family in ((0, "Burl Icons"), (1, "Burl Icons Filled")):
-    font = instantiateVariableFont(
-        TTFont(symbols), {"FILL": fill, "GRAD": -25, "opsz": 20, "wght": 400})
-    write(font, family, icons.values(), f"{out}/{family.replace(' ', '')}.ttf")
-font = instantiateVariableFont(
-    TTFont(sans), {"opsz": 14, "wdth": 100, "wght": 400, "GRAD": 0, "ROND": 25, "slnt": 0})
-write(font, "Burl Sans", range(0x20, 0x250), f"{out}/BurlSans.ttf")
-write(TTFont(clock), "Rubik", range(0x20, 0x250), f"{out}/Rubik.ttf")
-write(TTFont(numerals), "Burl Numerals", map(ord, "IVXLCDM"), f"{out}/BurlNumerals.ttf")
-for name, code in sorted(icons.items()):
-    print(f'    ("{name}" . #x{code:x})')
+kind, source, out = sys.argv[1:4]
+if kind == "icons":
+    icons = icon_codepoints(TTFont(source))
+    for fill, family in ((0, "Burl Icons"), (1, "Burl Icons Filled")):
+        font = instantiateVariableFont(
+            TTFont(source), {"FILL": fill, "GRAD": -25, "opsz": 20, "wght": 400})
+        write(font, family, icons.values(), f"{out}/{family.replace(' ', '')}.ttf")
+    for name, code in sorted(icons.items()):
+        print(f'    ("{name}" . #x{code:x})')
+elif kind == "numerals":
+    write(TTFont(source), "Burl Numerals", map(ord, "IVXLCDM"), f"{out}/BurlNumerals.ttf")
+elif kind == "text":
+    for file, (family, styles) in TEXT_FACES.items():
+        for style in styles:
+            # The first face of each collection is the upright one.
+            font = TTCollection(f"{source}/{file}-{style}.ttc").fonts[0]
+            write(font, family, TEXT, f"{out}/{file}-{style}.ttf", style,
+                  ("ccmp", "kern", "locl", "mark", "mkmk"))
+else:
+    sys.exit(__doc__)

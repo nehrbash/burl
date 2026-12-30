@@ -72,7 +72,7 @@
 
 ;; TEXT centred in the box; the renderer measures it.
 (define* (label-nodes key text x y w h size color
-                      #:key (family "Burl Sans") (weight 400) parent (order 1))
+                      #:key (family "Iosevka Aile") (weight 400) parent (order 1))
   (list `((key . ,(string-append key ":at")) (kind . "group") (order . ,order)
           ,@(if parent `((parent . ,parent)) '())
           (bounds . ,(vector x y w h))

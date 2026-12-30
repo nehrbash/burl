@@ -100,7 +100,7 @@
                   (text-node "search-text" (+ tx 2) (+ ty 3) tw 20 placeholder 14
                              (hex-linear "4a3425" 0.8))
                   (text-node "search-text" tx ty tw th shown text-size (hex-linear "2f2117")
-                             #:overflow "clip" #:family "DejaVu Sans"))
+                             #:overflow "clip"))
               (rect-node "search-caret" (or (x-of cursor) tx) ty 2 th (hex-linear "2f2117")))
         (if (or (string-null? query) (not close))
             '()

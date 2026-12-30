@@ -351,7 +351,7 @@
               (letter (if (string-null? name) "!" (string-upcase (substring name 0 1)))))
          (cons (circle (string-append key "-disc") 0 0 size back key)
                (label-nodes (string-append key "-glyph") (or found letter) 0 0 size size 20 front
-                            #:parent key #:family (if found "Burl Icons" "Burl Sans")))))))))
+                            #:parent key #:family (if found "Burl Icons" "Iosevka Aile")))))))))
 
 (define (text key value size color . options)
   (apply layout-text key value #:size size #:color color options))

@@ -78,7 +78,7 @@
     (font_size . ,(f size)) (color . ,color) (overflow . ,overflow)))
 
 ;; Text centred on (CX, CY); the renderer measures it.
-(define* (centred-text key text cx cy size color #:key (family "Burl Sans") (weight 400) (spacing 0))
+(define* (centred-text key text cx cy size color #:key (family "Iosevka Aile") (weight 400) (spacing 0))
   (let ((w 80) (h (* 2 size)))
     (list `((key . ,(string-append key ":at")) (kind . "group")
             (bounds . ,(box (- cx (/ w 2)) (- cy (/ h 2)) w h))
@@ -638,7 +638,7 @@
            (match icon
              ((letter)
               (centred-text (string-append key ":icon") letter cx y 16 brass
-                            #:family "DejaVu Sans Mono" #:weight 700))
+                            #:family "Iosevka" #:weight 700))
              (_ (inlaid-icon-nodes (string-append key ":icon") icon cx y 20 (if alert? alert parchment-edge)
                             #:filled? filled?))))))))
    (iota (length icons)) icons))
@@ -697,14 +697,14 @@
     (append
      (list (hit-node "focus" (- cx 19) top 38 focus-height))
      (centred-text "focus:label" (if break? "BREAK" "FOCUS") cx (+ top 13) 8.5 ink
-                   #:family "DejaVu Sans" #:spacing 0.6)
+                   #:spacing 0.6)
      ;; timer-rings.png holds the ring's 25 steps at twice its logical size.
      (list (asset-node "focus:ring" "timer-rings.png" (- cx 18) (+ top 18) 36 36
                        #:source (vector (* 72 frame) (if break? 72 0) 72 72)
                        #:tone (art-tone #:light (if break? 'accent 'primary))))
      (icon-nodes "focus:icon" "schedule" cx (+ top 36) 20 clock-ink)
      (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
-                   cx (+ top 62) 10 clock-ink #:family "DejaVu Sans"))))
+                   cx (+ top 62) 10 clock-ink))))
 
 ;;; Scene
 

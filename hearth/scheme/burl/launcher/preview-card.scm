@@ -21,7 +21,7 @@
     `((key . ,key) (kind . "text") (bounds . ,(vector x y w height))
       (text . ,(clip-text text 512))
       (font_size . ,size) (color . ,color) (overflow . ,overflow)
-      (font_family . ,(or family "Burl Sans"))
+      (font_family . ,(or family "Iosevka Aile"))
       ,@(if weight `((font_weight . ,weight)) '())
       ,@(if parent `((parent . ,parent)) '()))))
 

@@ -27,7 +27,7 @@
 (define* (centred-text key x y limit text size color within #:key family)
   `((key . ,key) (kind . "text") (bounds . #(0 0 0 0)) (text . ,(clip-text text 256))
     (font_size . ,size) (color . ,color) (overflow . "ellipsis")
-    (font_family . ,(or family "Burl Sans"))
+    (font_family . ,(or family "Iosevka Aile"))
     (layout . ((max_width . ,limit)
                (anchor . ((point . ,(vector x y)) (align . #(0.5 0))
                           (within . ,(vector 0 0 (car within) (cdr within)))))))))
@@ -75,7 +75,7 @@
          (parchment (hex-linear "f3e7c9")))
     (append
      (list (centred-text "grid-title" middle (- y0 28) (min 500 width) title 18 parchment
-                         (cons viewport-width bottom) #:family "DejaVu Serif"))
+                         (cons viewport-width bottom)))
      (branch-nodes x0 y0 width (length choices))
      (append-map
       (lambda (label i)

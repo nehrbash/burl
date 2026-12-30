@@ -252,7 +252,7 @@
                                 '())))
                  (width . 260) (size . 14) (hover_size . 16) (gap . 8)
                  (color . ,(ui 'text)) (outline . ,(scheme-ink "surface" "111319"))
-                 (font_family . "Burl Sans")))
+                 (font_family . "Iosevka Aile")))
       (orbit . ,(and sway? (not still?)))
       (motion . ,(not still?))
       ,@(if grow? `((enter . ((scale . 0.4) (swirl . ,spin) (rate . 6)))) '())
