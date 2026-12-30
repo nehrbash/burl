@@ -11,7 +11,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-26)
   #:use-module (stage-control)
-  #:export (sound-trees-beside window-beside follow bloom-targets sound-tree-nodes run-sound-trees))
+  #:export (sound-trees-beside window-beside follow bloom-targets beats push-beats sound-tree-nodes run-sound-trees))
 
 ;; A painted tree on each side of the music player, its boughs lit by the left and the
 ;; right channel and in leaf and blossom while they stay loud. The overlay is unmapped, and nothing listens, while no player shows.
@@ -32,9 +32,14 @@
 (define glow-ms '(220 . 900))
 ;; Bloom follows the swell of the music and not its beats, which would open the leaves in jerks.
 (define swell-ms '(2200 . 5500))
-(define bloom-ms '(1200 . 2500))
-;; How far the swell sinks before the leaves do, as a share of it.
-(define bloom-hold 0.6)
+(define bloom-ms '(1200 . 1800))
+;; How long the music has been silent before the leaves go.
+(define rest-ms 4000)
+;; Beats are what stands out of the sound around them. As many as sound-tree.wgsl's TRAIL are
+;; on their way out along a bough, one every BEAT-MS.
+(define around-ms '(420 . 420))
+(define trail 9)
+(define beat-ms 75)
 (define windows-poll-ms 250)
 (define reload-ms 1000)
 
@@ -85,19 +90,38 @@
            (if (and (= target 0) (< next 0.01)) 0.0 next)))
        values targets))
 
-;; What BLOOMS are to follow while the music swells to SWELL: they stay where they are until it
-;; has sunk well below them, or leaves half open would shiver.
-(define (bloom-targets blooms swell)
-  (map (lambda (bloom swell) (min (max bloom swell) (* swell (+ 1 bloom-hold))))
-       blooms swell))
+;; What BLOOMS are to follow while the music swells to SWELL. They only grow while it is
+;; PLAYING?, and all go when it is not.
+(define (bloom-targets blooms swell playing?)
+  (map (lambda (bloom swell) (if playing? (max bloom swell) 0.0)) blooms swell))
+
+;; How far each of LEVELS stands out of the sound AROUND it, 0..1.
+(define (beats levels around)
+  (map (lambda (level around) (max 0.0 (min 1.0 (* 2.4 (- level around 0.03))))) levels around))
+
+;; TRAILS, a list of every band's beat from the newest, having heard NOW. NEXT? starts a new one.
+(define (push-beats trails now next?)
+  (if next?
+      (cons now (drop-right trails 1))
+      (cons (map max now (car trails)) (cdr trails))))
+
+;; TRAILS bough by bough, three beats to a number, as sound-tree.wgsl unpacks them.
+(define (pack-trails trails)
+  (define (pack . beats)
+    (let loop ((bytes (map (lambda (beat) (inexact->exact (round (* 255 beat)))) beats)))
+      (match bytes
+        (() '())
+        ((a b c . rest) (cons (+ (* 65536 a) (* 256 b) c) (loop rest))))))
+  (apply append-map pack trails))
 
 ;; A bough's level and bloom as sound-tree.wgsl unpacks them.
 (define (pack-bough level bloom)
   (+ (round (* 1000 level)) (min 0.99 (/ (round (* 250 bloom)) 250))))
 
 ;; The trees standing on WINDOW's bottom edge, as tall as it where there is room. LEVELS are
-;; the left channel's from the bass up, then the right's, and so are BLOOMS.
-(define (sound-tree-nodes levels blooms window output-width shown?)
+;; the left channel's from the bass up, then the right's, and so are BLOOMS and each of TRAILS,
+;; whose newest is as far THROUGH its time.
+(define (sound-tree-nodes levels blooms trails through window output-width shown?)
   (match window
     (#(x y width height)
      (define (tree name room edge part boughs mirrored?)
@@ -122,7 +146,11 @@
                                                     (bough-levels (part blooms) boughs))
                                                (list (let ((accent (pack-color (art-color 'primary))))
                                                        (if mirrored? (- -1 accent) accent)))
-                                               (bark-hues))))
+                                               (bark-hues)
+                                               (pack-trails
+                                                (map (lambda (beats) (bough-levels (part beats) boughs))
+                                                     trails))
+                                               (list through))))
                            (fps . ,fps)
                            (progress . ((from . ,(if shown? 0 1)) (to . ,(if shown? 1 0))
                                         (ms . ,(if shown? grow-ms fade-ms))
@@ -134,6 +162,7 @@
     (_ #())))
 
 (define silence (make-list (* 2 bands) 0.0))
+(define no-beats (make-list trail silence))
 
 (define (run-sound-trees socket control output)
   (let ((client (make-ui-client socket "sound-trees" #()
@@ -142,6 +171,7 @@
         (feed (make-spectrum-feed bands #:channels 2 #:fps fps))
         (classes '())
         (levels silence) (glow silence) (swell silence) (blooms silence) (heard 0)
+        (around silence) (trails no-beats) (newest 0) (played #f)
         (window #f) (shown? #f) (mapped? #f) (unmap-at #f)
         (width #f) (loaded 0) (polled 0))
     (define (drain!)
@@ -179,7 +209,16 @@
       (let ((ms (min 100 (- now heard))))
         (set! glow (follow glow levels glow-ms ms))
         (set! swell (follow swell levels swell-ms ms))
-        (set! blooms (follow blooms (bloom-targets blooms swell) bloom-ms ms))
+        (set! around (follow around levels around-ms ms))
+        (when (any (cut > <> 0.05) levels) (set! played now))
+        (set! blooms (follow blooms
+                             (bloom-targets blooms swell (and played (< (- now played) rest-ms)))
+                             bloom-ms ms))
+        (let ((next? (>= (- now newest) beat-ms)))
+          (set! trails (push-beats trails (beats levels around) next?))
+          ;; Kept to its pace, so that the pulses run evenly.
+          (when next?
+            (set! newest (if (> (- now newest) (* 3 beat-ms)) now (+ newest beat-ms)))))
         (set! heard now)))
     (ui-connect! client)
     (dynamic-wind
@@ -193,10 +232,15 @@
             (map! now)
             (listen! now)
             (ui-sync! client (if (and mapped? width)
-                                 (sound-tree-nodes glow blooms window width shown?)
+                                 (sound-tree-nodes glow blooms trails
+                                                   (max 0.0 (min 1.0 (/ (- now newest) beat-ms 1.0)))
+                                                   window width shown?)
                                  #())))
           (select (cons (ui-port client) (spectrum-feed-ports feed)) '() '()
-                  0 (if (or shown? mapped?) 50000 250000))
+                  0 (cond ((not (or shown? mapped?)) 250000)
+                          ;; A frame, while pulses are running.
+                          ((equal? trails no-beats) 50000)
+                          (else 15000)))
           (loop)))
       (lambda ()
         (spectrum-feed-stop! feed)

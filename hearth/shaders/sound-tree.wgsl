@@ -1,6 +1,6 @@
-// A painted tree whose boughs are a spectrum, bass at the roots and treble at the crown. While
-// a band stays loud, light runs out along its bough and leaves and then blossom open behind it.
-// Only brightness follows the beat: anything that moves with it looks like shaking.
+// A painted tree whose boughs are a spectrum, bass at the roots and treble at the crown. Every
+// beat of a band runs out along its bough as a pulse of light, and leaves and then blossom open
+// as the music goes on. Nothing goes back and forth with the beat, which looks like shaking.
 // Composites in sRGB, as the art was painted, and is converted to linear once at the end.
 // image0 is the tree; image1's red is how far along its bough each part is, green which
 // bough, between two where they fork, and blue how near the wood is.
@@ -10,10 +10,14 @@
 // fraction how far it is in bloom.
 // params[13] accent as `pack-color` in tokens.scm packs it, or -1 less it to mirror the tree,
 // so that it grows rightwards.
+// params[16..54] the beats that each bough lately had, TRAIL of them from the newest, three to
+// a number as bytes; params[55] how far through the newest's time it is.
 // params[14] and params[15] the hues of the bark's shadows and lights, from `bark-hues` there.
 
 // LEVELS in ../assets/woodland/limbs.py.
 const BOUGHS: f32 = 13.0;
+// As in sound-trees.scm.
+const TRAIL: i32 = 9;
 // Twice LEAF_REACH there.
 const LEAF_SPAN: f32 = 128.0;
 // Clear pixels round the painting, as in sound-trees.scm.
@@ -65,11 +69,19 @@ fn sound(bough: i32) -> vec2<f32> {
     return vec2(floor(packed) / 1000.0, fract(packed));
 }
 
+// How strong the beat was that BOUGH had AT beats ago.
+fn beat(bough: i32, at: i32) -> f32 {
+    let index = 16 + clamp(bough, 0, 12) * 3 + clamp(at, 0, TRAIL - 1) / 3;
+    let bits = i32(u.params[index / 4][index % 4]);
+    return f32((bits >> u32(16 - 8 * (clamp(at, 0, TRAIL - 1) % 3))) & 255) / 255.0;
+}
+
 struct Part {
     along: f32,
     level: f32,
     near: f32,
     bloom: f32,
+    bough: f32,
 }
 
 fn part(uv: vec2<f32>) -> Part {
@@ -77,15 +89,24 @@ fn part(uv: vec2<f32>) -> Part {
     let bough = map.g * BOUGHS;
     let first = i32(floor(bough));
     let heard = mix(sound(first), sound(first + 1), fract(bough));
-    return Part(map.r, heard.x, map.b, heard.y);
+    return Part(map.r, heard.x, map.b, heard.y, bough);
 }
 
-// How much light there is at a part of a bough: it runs out as the bough blooms, brightens with
-// the sound, and carries slow waves outwards.
+// The beats on their way out along a bough, each reaching its twigs a while after it was heard.
+fn pulse(at: Part) -> f32 {
+    let ago = at.along * (f32(TRAIL) - 1.6) + 0.5 - u.params[13].w;
+    let newer = i32(floor(ago));
+    let between = smoothstep(0.0, 1.0, fract(ago));
+    let bough = i32(floor(at.bough));
+    let near = mix(beat(bough, newer), beat(bough, newer + 1), between);
+    let next = mix(beat(bough + 1, newer), beat(bough + 1, newer + 1), between);
+    return mix(near, next, fract(at.bough));
+}
+
+// The steady light in a bough, which runs out along it once, as it comes into bloom.
 fn lit(at: Part) -> f32 {
     let front = 1.5 * smoothstep(0.0, 0.34, at.bloom);
-    let wave = pow(0.5 + 0.5 * sin(9.0 * at.along - 1.7 * u.age), 2.0);
-    return smoothstep(0.0, 0.4, front - at.along) * (0.30 + 0.70 * at.level) * (0.78 + 0.34 * wave);
+    return smoothstep(0.0, 0.4, front - at.along) * (0.16 + 0.34 * at.level);
 }
 
 // Premultiplied linear, four samples a pixel, as the art is drawn under its own size.
@@ -141,7 +162,8 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
 
     // The trunk climbs from its roots, and each bough then follows.
     let grown = smoothstep(0.0, 0.06, u.progress * 1.7 - (1.0 - uv.y) * 0.9 - at.along * 0.7);
-    let light = lit(at);
+    let beats = pulse(at);
+    let light = min(lit(at) + beats, 1.15);
     // The trunk is every bough's start, so it only glimmers.
     let limb = smoothstep(0.0, 0.12, at.along);
     let edge = smoothstep(-12.0, 0.0, px.x) * (1.0 - smoothstep(size.x, size.x + 4.0, px.x))
@@ -154,7 +176,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     var out = vec4(0.0, 0.0, 0.0, 0.78 * grown * dusk);
     out = over(out, vec3(0.0), 0.55 * grown * painting(image0, (px + lift - vec2(2.0, 5.0)) / size, size).a);
     let halo = 0.66 * at.near * at.near + 0.20 * sqrt(at.near);
-    out = over(out, accent, halo * grown * light * limb * edge);
+    out = over(out, mix(accent, vec3(1.0), 0.08 * beats), halo * grown * light * limb * edge);
 
     let texel = painting(image0, uv, size) * grown;
     if texel.a > 0.0 {
@@ -162,15 +184,15 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         let grey = dot(paint, vec3(0.2126, 0.7152, 0.0722));
         let twig = smoothstep(0.35, 0.85, at.along);
         let wood = max(mix(vec3(grey), paint, 0.66) - 0.06, vec3(0.0)) * mix(0.76, 1.25, twig);
-        let glow = mix(accent, vec3(1.0), 0.08 * at.level) * (0.38 + 1.25 * grey);
-        let colour = mix(wood, glow, light * mix(0.22, mix(0.62, 0.9, twig), limb));
+        let glow = mix(accent, vec3(1.0), 0.14 * beats) * (0.38 + 1.25 * grey + 0.35 * beats);
+        let colour = mix(wood, glow, light * mix(0.12, mix(0.66, 0.92, twig), limb));
         out = over(out, min(colour, vec3(1.0)), texel.a);
     }
 
     let leaf = foliage(uv, size, at.bloom) * grown * smoothstep(0.0, 6.0, px.x) * smoothstep(0.0, 6.0, px.y);
     if leaf.a > 0.0 {
         let paint = to_srgb(leaf.rgb / leaf.a);
-        let sunlit = paint * (0.80 + 0.42 * light) + accent * paint.g * 0.34 * light;
+        let sunlit = paint * (0.78 + 0.55 * light) + accent * paint.g * 0.45 * light;
         out = over(out, min(sunlit, vec3(1.0)), leaf.a);
     }
 
@@ -182,7 +204,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         let t = clock - turn_;
         let start = vec2(0.05 + 0.85 * hash(n + turn_ * 3.0), (n + hash(n + turn_ * 5.0)) / 21.0 * 0.86);
         let twig = part(start);
-        let loud = smoothstep(0.25, 0.7, twig.level) * lit(twig)
+        let loud = min(lit(twig) + 1.4 * pulse(twig), 1.0)
             * smoothstep(0.35, 0.5, twig.along) * smoothstep(0.4, 0.6, twig.near);
         if i % 3 == 2 {
             let petal = start * size + vec2(16.0 * sin(t * 5.0 + n), 90.0 * t);
