@@ -10,6 +10,7 @@
   #:use-module (burl panels workspace)
   #:use-module (burl places)
   #:use-module (burl popout-kit)
+  #:use-module ((burl system-worker) #:select (burl-setting load-burl-settings))
   #:use-module (hearth controls)
   #:use-module (hearth panel)
   #:use-module (hearth theme)
@@ -70,8 +71,8 @@
 ;; The top and height of the band each of COUNT limbs ends in on a screen HEIGHT tall, the
 ;; whole crown below the arch.
 (define (bands count height)
-  (let ((top (max edge-gap (* 0.15 height))))
-    (values top (min 134 (/ (- height top 20) (max 1 count))))))
+  (let ((top (max edge-gap (* 0.135 height))))
+    (values top (min 156 (/ (- height top 14) (max 1 count))))))
 
 ;; How far out the bough in ROW of COUNT starts to bear windows: the middle ones furthest.
 (define (crown-reach row count room)
@@ -83,7 +84,7 @@
   (let* ((seed (bough-seed name))
          ;; Where it has settled, which takes a limb with far to fall longer.
          (start (+ 235 out (max 0 (- (* 0.9 drop) 280)) (* 50 (random-at (+ seed 5)))))
-         (step (min 205 (/ (- room bar-width start) (max 1 (- count 1)))))
+         (step (min 226 (/ (- room bar-width start) (max 1 (- count 1)))))
          (alongs (map (lambda (i)
                         (+ start (* i step) (* (min 16 (/ step 5)) (random-at (+ seed (* i 31))))))
                       (iota count))))
@@ -207,7 +208,7 @@
 ;; The most the preview's picture may take up inside the arch.
 (define (preview-box model)
   (match (viewport model)
-    ((width . height) (cons (min 1000 (whole (* 0.32 width))) (min 640 (whole (* 0.4 height)))))))
+    ((width . height) (cons (min 1000 (whole (* 0.32 width))) (min 720 (whole (* 0.46 height)))))))
 
 (define mat 22)                         ; between a preview and its frame, for the filigree
 
@@ -276,7 +277,7 @@
                                 (let ((xs (map first (fifth limb))))
                                   (map - (cdr xs) (drop-right xs 1))))
                               placed))
-            (height (min (- band 46) (* 9/16 (- (fold min 178 gaps) 14)))))
+            (height (min (- band 46) (* 9/16 (- (fold min 210 gaps) 14)))))
        (and (hung? band) (>= height 40)
             (cons (whole (* 16/9 height)) (whole height)))))))
 
@@ -709,8 +710,16 @@
         panel-activate! panel-input! panel-input-stale? panel-tick! panel-closed?
         panel-capabilities! panel-viewport!)
 (define (make-panel _name)
-  (make-canopy (hypr-json "clients") #:hold (hold-file)
+  (make-canopy (switchable (hypr-json "clients")) #:hold (hold-file)
                #:places (places-read (focused-monitor (hypr-json "monitors")))))
+;; CLIENTS but those whose class the setting general.switcher.leaveOut lists.
+(define (switchable clients)
+  (let ((left-out (burl-setting (load-burl-settings) '("general" "switcher" "leaveOut") #())))
+    (if (and (vector? clients) (vector? left-out))
+        (list->vector (remove (lambda (client)
+                                (member (field client "class") (vector->list left-out)))
+                              (vector->list clients)))
+        clients)))
 (define (focused-monitor monitors)
   (field (and (vector? monitors)
               (find (lambda (monitor) (eq? #t (field monitor "focused"))) (vector->list monitors)))

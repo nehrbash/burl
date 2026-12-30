@@ -93,16 +93,21 @@ def ease(low, high, x):
 
 
 def raise_lead(image):
-    """The arch with its run from the trunk lifted clear of the windows under it."""
+    """The arch with its run from the trunk lifted clear of the windows under it, and slimmer."""
     height, width = image.shape[:2]
     rows, columns = np.mgrid[:height, :width]
     x = np.arange(width) / width
     solid = ndimage.uniform_filter(image[: height // 2, :, 3], 41)
     middle = (solid * np.arange(height // 2)[:, None]).sum(0) / np.maximum(solid.sum(0), 1e-6)
     middle = ndimage.gaussian_filter1d(middle, width / 14, mode="nearest") / height
-    wanted = 0.085 + 0.065 * np.exp(-x / 0.09)
-    shift = (middle - wanted) * (1 - ease(0.42, 0.68, x))
-    shift = shift[None, :] * (1 - ease(0.40, 0.55, rows / height))
+    lead = 1 - ease(0.42, 0.68, x)
+    wanted = middle + lead * (0.066 + 0.085 * np.exp(-x / 0.12) - middle)
+    slim = 1 - 0.42 * lead
+    y = rows / height
+    # The arch's tip, from halfway down, stays where it is; nothing is drawn above it.
+    source = middle + (y - wanted) / slim
+    source = np.where((lead > 0) & (y < 0.5), np.where(source < 0.5, source, -1), y)
+    shift = source - y
     return np.dstack([ndimage.map_coordinates(image[..., i], [rows + shift * height, columns], order=1)
                       for i in range(4)])
 
