@@ -1,10 +1,10 @@
 """Cut the painted limbs, arch and sound trees off their magenta ground.
 
 Writes limb-N.png and arch.png, each with its -growth.png, and sound-tree-SIDE.png with its
--map.png beside this file, and prints each limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
+-map.png, -leaf.png and -leaf-map.png beside this file, and prints each limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
 
 Usage: guix shell python python-pillow python-numpy python-scipy python-scikit-image -- \
-           python3 -I limbs.py LIMB... ARCH LEFT RIGHT
+           python3 -I limbs.py LIMB... ARCH LEFT RIGHT LEFT-LEAF RIGHT-LEAF
 """
 import math
 import pathlib
@@ -13,6 +13,7 @@ import sys
 import numpy as np
 from PIL import Image
 from scipy import ndimage
+from skimage.feature import peak_local_max
 from skimage.graph import MCP_Geometric
 from skimage.morphology import skeletonize
 from skimage.segmentation import watershed
@@ -44,6 +45,8 @@ TRUNKS = {
 BOUGH = 0.004
 # How many levels sound-tree.wgsl takes.
 LEVELS = 13
+# The furthest that a leaf reaches from where it grows, in pixels of its map, as in sound-tree.wgsl.
+LEAF_REACH = 64
 
 
 def cut_out(path):
@@ -181,6 +184,52 @@ def bough_map(alpha, trunk):
     return np.dstack([along[tuple(nearest)], band / LEVELS, np.exp(-away / (0.035 * width))]), len(chosen)
 
 
+def foliage(leafy, bare):
+    """What LEAFY adds to BARE, and its map: red is how much sound opens each leaf or blossom,
+    green and blue the way from each part of it to where it grows from."""
+    shade = leafy[..., :3] / np.maximum(leafy[..., 3:], 0.05)
+    solid = leafy[..., 3] > 0.3
+    green = solid & (shade[..., 1] > 1.04 * shade[..., 0]) & (shade[..., 1] > 1.3 * shade[..., 2])
+    cream = solid & (shade.min(2) > 0.42) & (shade[..., 0] > 0.75)
+    blossom = ndimage.binary_closing(ndimage.binary_opening(cream, iterations=1), iterations=3)
+    changed = np.abs(leafy - bare).sum(2) > 0.35
+    near_leaf = ndimage.binary_dilation(ndimage.binary_opening(green) | blossom, iterations=5)
+    added = solid & near_leaf & (changed | (bare[..., 3] < 0.3))
+    # Their golden hearts and inked outlines are theirs too.
+    blossom = ndimage.binary_dilation(ndimage.binary_fill_holes(blossom), iterations=2) & added
+
+    rest = added & ~blossom
+    depth = ndimage.gaussian_filter(ndimage.distance_transform_edt(rest), 1)
+    seeds = np.zeros(added.shape, int)
+    for number, at in enumerate(peak_local_max(depth, min_distance=7, labels=rest.astype(int)), 1):
+        seeds[tuple(at)] = number
+    parts = watershed(-depth, seeds, mask=rest)
+    flowers, _ = ndimage.label(blossom)
+    parts = np.where(flowers > 0, flowers + parts.max(), parts)
+
+    to_wood = ndimage.distance_transform_edt(bare[..., 3] < 0.5)
+    chance = np.random.default_rng(7)
+    way = np.zeros((*added.shape, 3))
+    for label, box in enumerate(ndimage.find_objects(parts), 1):
+        if box is None:
+            continue
+        part = parts[box] == label
+        rows, columns = np.nonzero(part)
+        flower = blossom[box][part].any()
+        if flower:
+            root = rows.mean(), columns.mean()
+        else:
+            nearest = to_wood[box][part].argmin()
+            root = rows[nearest], columns[nearest]
+        way[box][part] = np.column_stack([
+            np.full(len(rows), chance.uniform(0.62, 1.0) if flower else chance.uniform(0.0, 0.7)),
+            0.5 + (root[1] - columns) / (2 * LEAF_REACH), 0.5 + (root[0] - rows) / (2 * LEAF_REACH)])
+    # Carried past the edges, so that they stay soft.
+    nearest = ndimage.distance_transform_edt(parts == 0, return_distances=False, return_indices=True)
+    soft = ndimage.binary_dilation(added, iterations=1) & (added | (bare[..., 3] < 0.3))
+    return leafy * soft[..., None], np.clip(way[tuple(nearest)], 0, 1), parts.max()
+
+
 def twig_ends(alpha):
     mask = largest(np.asarray(Image.fromarray(alpha.astype(np.float32)).resize((971, 404))) > 0.5)
     height, width = mask.shape
@@ -205,7 +254,7 @@ def twig_ends(alpha):
     return [found[i * len(found) // TWIGS] for i in range(TWIGS)] if len(found) > TWIGS else found
 
 
-for number, path in enumerate(sys.argv[1:-3], 2):
+for number, path in enumerate(sys.argv[1:-5], 2):
     limb = straighten(resize(cut_out(path), SIZE))
     save(limb, HERE / f"limb-{number}.png")
     grown = growth(limb[..., 3])
@@ -217,16 +266,20 @@ for number, path in enumerate(sys.argv[1:-3], 2):
     for i in range(0, TWIGS, 3):
         print("    " + " ".join("vec3(%.3f, %.3f, %.2f)," % end for end in ends[i:i + 3]))
 
-arch = raise_lead(resize(cut_out(sys.argv[-3]), ARCH))
+arch = raise_lead(resize(cut_out(sys.argv[-5]), ARCH))
 save(arch, HERE / "arch.png")
 Image.fromarray((growth(arch[..., 3], ARCH_MAP) * 255).round().astype(np.uint8)).convert("RGB").save(
     HERE / "arch-growth.png", optimize=True)
 
-for (side, trunk), path in zip(TRUNKS.items(), sys.argv[-2:]):
-    painting = cut_out(path)
-    tree = resize(painting[int(SKY * len(painting)):], TREE)
+for (side, trunk), *paths in zip(TRUNKS.items(), sys.argv[-4:-2], sys.argv[-2:]):
+    tree, leafy = (resize(painting[int(SKY * len(painting)):], TREE) for painting in map(cut_out, paths))
     save(tree, HERE / f"sound-tree-{side}.png")
     where, count = bough_map(tree[..., 3], trunk)
     print(f"    // sound-tree-{side}.png has {count} boughs")
     Image.fromarray((where * 255).round().astype(np.uint8)).save(
         HERE / f"sound-tree-{side}-map.png", optimize=True)
+    leaves, way, count = foliage(leafy, tree)
+    save(leaves, HERE / f"sound-tree-{side}-leaf.png")
+    print(f"    // sound-tree-{side}-leaf.png has {count} leaves and blossoms")
+    Image.fromarray((way * 255).round().astype(np.uint8)).save(
+        HERE / f"sound-tree-{side}-leaf-map.png", optimize=True)

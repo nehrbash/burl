@@ -9,11 +9,12 @@
   #:use-module (hearth ui)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-26)
   #:use-module (stage-control)
-  #:export (sound-trees-beside window-beside sound-tree-nodes run-sound-trees))
+  #:export (sound-trees-beside window-beside bloom sound-tree-nodes run-sound-trees))
 
 ;; A painted tree on each side of the music player, its boughs lit by the left and the
-;; right channel. The overlay is unmapped, and nothing listens, while no player shows.
+;; right channel and in leaf and blossom while they stay loud. The overlay is unmapped, and nothing listens, while no player shows.
 
 ;; As in shaders/sound-tree.wgsl.
 (define bands 13)
@@ -27,6 +28,9 @@
 (define fps 60)
 (define grow-ms 1100)
 (define fade-ms 260)
+;; How long a bough takes to come most of the way into bloom, and to lose it again.
+(define bloom-ms 1400)
+(define wither-ms 5000)
 (define windows-poll-ms 250)
 (define reload-ms 1000)
 
@@ -68,12 +72,24 @@
                (iota boughs))
           (make-list (- bands boughs) 0.0)))
 
+;; BLOOMS, MS later, having followed LEVELS. In steps, so that a silent tree comes to rest.
+(define (bloom blooms levels ms)
+  (map (lambda (now level)
+         (let* ((pace (if (> level now) bloom-ms wither-ms))
+                (next (+ now (* (- level now) (- 1 (exp (- (/ ms pace))))))))
+           (if (and (= level 0) (< next 0.01)) 0.0 next)))
+       blooms levels))
+
+;; A bough's level and bloom as sound-tree.wgsl unpacks them.
+(define (pack-bough level bloom)
+  (+ (round (* 1000 level)) (min 0.99 (/ (round (* 250 bloom)) 250))))
+
 ;; The trees standing on WINDOW's bottom edge, as tall as it where there is room. LEVELS are
-;; the left channel's from the bass up, then the right's.
-(define (sound-tree-nodes levels window output-width shown?)
+;; the left channel's from the bass up, then the right's, and so are BLOOMS.
+(define (sound-tree-nodes levels blooms window output-width shown?)
   (match window
     (#(x y width height)
-     (define (tree name room edge levels boughs mirrored?)
+     (define (tree name room edge part boughs mirrored?)
        (let* ((wide (min room (* aspect height)))
               (tall (/ wide aspect))
               (left (if mirrored? edge (- edge wide))))
@@ -86,9 +102,13 @@
                                    (exact->inexact (+ tall (* 2 pad)))))
                 (shader . ((name . "sound-tree.wgsl")
                            (images . ,(vector (string-append "woodland/sound-tree-" name ".png")
-                                              (string-append "woodland/sound-tree-" name "-map.png")))
+                                              (string-append "woodland/sound-tree-" name "-map.png")
+                                              (string-append "woodland/sound-tree-" name "-leaf.png")
+                                              (string-append "woodland/sound-tree-" name "-leaf-map.png")))
                            (params . ,(list->vector
-                                       (append (bough-levels levels boughs)
+                                       (append (map pack-bough
+                                                    (bough-levels (part levels) boughs)
+                                                    (bough-levels (part blooms) boughs))
                                                (list (let ((accent (pack-color (art-color 'primary))))
                                                        (if mirrored? (- -1 accent) accent)))
                                                (bark-hues))))
@@ -97,8 +117,8 @@
                                         (ms . ,(if shown? grow-ms fade-ms))
                                         (easing . ,(if shown? "out_cubic" "linear")))))))))))
      (list->vector
-      (append (tree "left" (- x bar-width) x (take levels bands) left-boughs #f)
-              (tree "right" (- output-width x width) (+ x width) (drop levels bands)
+      (append (tree "left" (- x bar-width) x (cut take <> bands) left-boughs #f)
+              (tree "right" (- output-width x width) (+ x width) (cut drop <> bands)
                     right-boughs #t))))
     (_ #())))
 
@@ -110,7 +130,7 @@
         (watch (make-scheme-watch))
         (feed (make-spectrum-feed bands #:channels 2 #:fps fps))
         (classes '())
-        (levels silence)
+        (levels silence) (blooms silence) (heard 0)
         (window #f) (shown? #f) (mapped? #f) (unmap-at #f)
         (width #f) (loaded 0) (polled 0))
     (define (drain!)
@@ -144,7 +164,9 @@
       (match (spectrum-feed-poll! feed shown? now)
         (#f #f)
         ('ended (set! levels silence))
-        (next (set! levels next))))
+        (next (set! levels next)))
+      (set! blooms (bloom blooms levels (min 100 (- now heard))))
+      (set! heard now))
     (ui-connect! client)
     (dynamic-wind
       (const #t)
@@ -157,7 +179,7 @@
             (map! now)
             (listen! now)
             (ui-sync! client (if (and mapped? width)
-                                 (sound-tree-nodes levels window width shown?)
+                                 (sound-tree-nodes levels blooms window width shown?)
                                  #())))
           (select (cons (ui-port client) (spectrum-feed-ports feed)) '() '()
                   0 (if (or shown? mapped?) 50000 250000))
