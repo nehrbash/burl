@@ -11,7 +11,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-26)
   #:use-module (stage-control)
-  #:export (sound-trees-beside window-beside follow sound-tree-nodes run-sound-trees))
+  #:export (sound-trees-beside window-beside follow bloom-targets sound-tree-nodes run-sound-trees))
 
 ;; A painted tree on each side of the music player, its boughs lit by the left and the
 ;; right channel and in leaf and blossom while they stay loud. The overlay is unmapped, and nothing listens, while no player shows.
@@ -29,10 +29,12 @@
 (define grow-ms 1100)
 (define fade-ms 260)
 ;; How long the light takes to come most of the way up to the sound, and to sink back.
-(define glow-ms '(160 . 650))
+(define glow-ms '(220 . 900))
 ;; Bloom follows the swell of the music and not its beats, which would open the leaves in jerks.
 (define swell-ms '(2200 . 5500))
-(define bloom-ms '(1000 . 1000))
+(define bloom-ms '(1200 . 2500))
+;; How far the swell sinks before the leaves do, as a share of it.
+(define bloom-hold 0.6)
 (define windows-poll-ms 250)
 (define reload-ms 1000)
 
@@ -82,6 +84,12 @@
                 (next (+ value (* (- target value) (- 1 (exp (- (/ ms pace))))))))
            (if (and (= target 0) (< next 0.01)) 0.0 next)))
        values targets))
+
+;; What BLOOMS are to follow while the music swells to SWELL: they stay where they are until it
+;; has sunk well below them, or leaves half open would shiver.
+(define (bloom-targets blooms swell)
+  (map (lambda (bloom swell) (min (max bloom swell) (* swell (+ 1 bloom-hold))))
+       blooms swell))
 
 ;; A bough's level and bloom as sound-tree.wgsl unpacks them.
 (define (pack-bough level bloom)
@@ -171,7 +179,7 @@
       (let ((ms (min 100 (- now heard))))
         (set! glow (follow glow levels glow-ms ms))
         (set! swell (follow swell levels swell-ms ms))
-        (set! blooms (follow blooms swell bloom-ms ms))
+        (set! blooms (follow blooms (bloom-targets blooms swell) bloom-ms ms))
         (set! heard now)))
     (ui-connect! client)
     (dynamic-wind

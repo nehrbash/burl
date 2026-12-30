@@ -112,6 +112,8 @@
 (check (> (followed 0.0 0.8 200) 0.7) "rises while it is loud")
 (check (> (followed 0.8 0.0 60) 0.6) "holds through a rest")
 (check (= 0 (followed 0.8 0.0 2000)) "comes to rest after the music")
+(check (equal? (bloom-targets '(0.5 0.5 0.5) '(0.4 0.7 0.0)) '(0.5 0.7 0.0))
+       "leaves hold still through a lull")
 (check (= 1 (length (trees #(60 140 1690 1150)))) "no tree where there is no room")
 
 (display "Desktop clock, visualiser and sound tree tests passed\n")
