@@ -107,14 +107,13 @@ fn leaf_map(uv: vec2<f32>) -> vec3<f32> {
 // The foliage at UV, each leaf as large as BLOOM has opened it.
 fn foliage(uv: vec2<f32>, size: vec2<f32>, bloom: f32) -> vec4<f32> {
     let leaf = leaf_map(uv);
-    let opens = 0.10 + 0.52 * leaf.r;
-    let open = smoothstep(opens, opens + 0.16, bloom);
+    let opens = 0.06 + 0.42 * leaf.r;
+    let open = smoothstep(opens, opens + 0.26, bloom);
     if open < 0.04 {
         return vec4(0.0);
     }
-    let grown = open * (1.0 + 0.18 * sin(3.14159 * open));
     let way = (leaf.gb - 0.5) * LEAF_SPAN / vec2<f32>(textureDimensions(image3));
-    let at = uv + way * (1.0 - 1.0 / grown);
+    let at = uv + way * (1.0 - 1.0 / open);
     if abs(leaf_map(at).r - leaf.r) > 0.002 {
         return vec4(0.0);
     }

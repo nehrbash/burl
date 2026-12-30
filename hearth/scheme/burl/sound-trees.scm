@@ -11,7 +11,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-26)
   #:use-module (stage-control)
-  #:export (sound-trees-beside window-beside bloom sound-tree-nodes run-sound-trees))
+  #:export (sound-trees-beside window-beside follow sound-tree-nodes run-sound-trees))
 
 ;; A painted tree on each side of the music player, its boughs lit by the left and the
 ;; right channel and in leaf and blossom while they stay loud. The overlay is unmapped, and nothing listens, while no player shows.
@@ -28,9 +28,11 @@
 (define fps 60)
 (define grow-ms 1100)
 (define fade-ms 260)
-;; How long a bough takes to come most of the way into bloom, and to lose it again.
-(define bloom-ms 1400)
-(define wither-ms 5000)
+;; How long the light takes to come most of the way up to the sound, and to sink back.
+(define glow-ms '(160 . 650))
+;; Bloom follows the swell of the music and not its beats, which would open the leaves in jerks.
+(define swell-ms '(2200 . 5500))
+(define bloom-ms '(1000 . 1000))
 (define windows-poll-ms 250)
 (define reload-ms 1000)
 
@@ -72,13 +74,14 @@
                (iota boughs))
           (make-list (- bands boughs) 0.0)))
 
-;; BLOOMS, MS later, having followed LEVELS. In steps, so that a silent tree comes to rest.
-(define (bloom blooms levels ms)
-  (map (lambda (now level)
-         (let* ((pace (if (> level now) bloom-ms wither-ms))
-                (next (+ now (* (- level now) (- 1 (exp (- (/ ms pace))))))))
-           (if (and (= level 0) (< next 0.01)) 0.0 next)))
-       blooms levels))
+;; VALUES after MS of following TARGETS at PACE, as (RISE . FALL). They come to rest at 0, so
+;; that a silent tree is not drawn again.
+(define (follow values targets pace ms)
+  (map (lambda (value target)
+         (let* ((pace (if (> target value) (car pace) (cdr pace)))
+                (next (+ value (* (- target value) (- 1 (exp (- (/ ms pace))))))))
+           (if (and (= target 0) (< next 0.01)) 0.0 next)))
+       values targets))
 
 ;; A bough's level and bloom as sound-tree.wgsl unpacks them.
 (define (pack-bough level bloom)
@@ -130,7 +133,7 @@
         (watch (make-scheme-watch))
         (feed (make-spectrum-feed bands #:channels 2 #:fps fps))
         (classes '())
-        (levels silence) (blooms silence) (heard 0)
+        (levels silence) (glow silence) (swell silence) (blooms silence) (heard 0)
         (window #f) (shown? #f) (mapped? #f) (unmap-at #f)
         (width #f) (loaded 0) (polled 0))
     (define (drain!)
@@ -165,8 +168,11 @@
         (#f #f)
         ('ended (set! levels silence))
         (next (set! levels next)))
-      (set! blooms (bloom blooms levels (min 100 (- now heard))))
-      (set! heard now))
+      (let ((ms (min 100 (- now heard))))
+        (set! glow (follow glow levels glow-ms ms))
+        (set! swell (follow swell levels swell-ms ms))
+        (set! blooms (follow blooms swell bloom-ms ms))
+        (set! heard now)))
     (ui-connect! client)
     (dynamic-wind
       (const #t)
@@ -179,7 +185,7 @@
             (map! now)
             (listen! now)
             (ui-sync! client (if (and mapped? width)
-                                 (sound-tree-nodes levels blooms window width shown?)
+                                 (sound-tree-nodes glow blooms window width shown?)
                                  #())))
           (select (cons (ui-port client) (spectrum-feed-ports feed)) '() '()
                   0 (if (or shown? mapped?) 50000 250000))
