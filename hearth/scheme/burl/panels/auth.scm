@@ -12,7 +12,8 @@
   #:export (auth-view-nodes run-auth-view))
 
 (define card-width 460)
-(define card-padding 16)
+;; Clears the corner filigree.
+(define card-padding 24)
 (define field-height 48)
 
 (define (field state key) (ui-field state key))
@@ -120,7 +121,7 @@
       `((key . "auth-entry-field") (parent . "auth-field") (kind . "group") (order . 1)
         (bounds . ,(vector 0 0 entry-width field-height)) (input . #t) (autofocus . #t))
       `((key . "auth-entry") (parent . "auth-entry-field") (kind . "text")
-        (bounds . ,(vector 16 14 (- entry-width 24) 20))
+        (bounds . ,(vector 16 15 (- entry-width 24) 18))
         (text . ,(cond (busy? "Checking…")
                        ((string-null? prompt) "Password")
                        (else prompt)))
