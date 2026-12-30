@@ -22,6 +22,10 @@ save("$primary = aabbcc\n$outlineVariant = 123456\n$surface = not-a-colour\n")
 theme = burl.theme(path)
 assert(theme.rgb("primary") == "rgb(aabbcc)")
 assert(theme.rgb("surface") == "rgb(111319)")
+hl.plugin = { overview = {} }
+theme.apply()
+assert(applied.plugin.overview.workspaceActiveBorder == "rgba(aabbccff)")
+assert(applied.plugin.hyprbars == nil)
 hl.plugin = { hyprbars = {} }
 theme.apply({ general = { col = { active_border = "rgb(ffffff)" } } })
 assert(applied.general.col.active_border == "rgb(ffffff)")
