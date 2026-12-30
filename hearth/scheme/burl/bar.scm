@@ -58,7 +58,8 @@
 (define-ink parchment (wood 243 231 201))
 (define-ink parchment-edge (wood 217 195 145))
 (define-ink clock-ink (wood 248 232 200))
-(define-ink backdrop (art-color 'background))
+;; Shows through the gaps in the bark, and must equal the screen border's colour in drawers.scm.
+(define-ink backdrop (theme-color 'surface))
 (define-ink brass (art-color 'primary))
 (define-ink break-ink (art-color 'accent))
 (define-ink alert (art-color 'danger))

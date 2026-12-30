@@ -16,7 +16,6 @@ WIDTH, HEIGHT = 60, 1440
 STRIP_SCALE = 2
 TRUNK_WIDTH = (WIDTH + 4) * 5.6
 TRUNK_X = WIDTH / 2 - TRUNK_WIDTH * 0.265
-FRAME = np.array([14, 15, 19]) / 255
 BRIGHTNESS, SATURATION = -0.16, -0.35
 SHADE = np.array([0.035, 0.027, 0.021])
 ROOTS_SCALE = 2
@@ -56,9 +55,8 @@ def save(pixels, path):
 
 left, width = round(-TRUNK_X * STRIP_SCALE), WIDTH * STRIP_SCALE
 rgb, alpha = (a[:, left:left + width] for a in trunk_art(STRIP_SCALE))
-out = rgb * alpha + FRAME * (1 - alpha)
 shade = shade_at((np.arange(width) + 0.5) / STRIP_SCALE)
-save(out * (1 - shade) + SHADE * shade, sys.argv[2])
+save(np.concatenate((rgb * (1 - shade) + SHADE * shade, alpha), -1), sys.argv[2])
 
 rgb, alpha = trunk_art(ROOTS_SCALE)
 width = ROOTS_WIDTH * ROOTS_SCALE
