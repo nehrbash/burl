@@ -89,6 +89,8 @@
 (dashboard-message! model "performance:performance" (wire performance-sample))
 (set! now (settle! model now))
 (check (contains? model "Fixture CPU") "performance page not composed")
+(check (> (vector-ref (ui-field (node model "pg.performance/perf-cpu-bg") "bounds") 2) 400)
+       "the book does not enlarge its page")
 (dashboard-activate! model "book-close")
 (check (equal? (car sent) '("performance:performance" (type . "watch") (active . #f)))
        "performance keeps sampling after closing")

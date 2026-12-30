@@ -211,7 +211,7 @@
 
 ;;; Grimoire
 
-;; Keys: stage-top, stage (x y w h the open book claims), page (x y w h of the
+;; Keys: stage (x y w h the open book claims), page (x y w h of the
 ;; parchment), book (x y w h of the image).
 (define (book-geometry width height)
   (let* ((stage-w (min 1600 (* width 0.90)))
@@ -227,8 +227,7 @@
          (page-y (+ stage-y (/ (- stage-h page-h) 2)))
          (book-w (/ page-w 0.644657969))
          (book-h (/ (* book-w 500) 720)))
-    `((stage-top . ,stage-y)
-      (stage . (,stage-x ,stage-y ,stage-w ,stage-h))
+    `((stage . (,stage-x ,stage-y ,stage-w ,stage-h))
       (page . (,page-x ,page-y ,page-w ,page-h))
       (book . (,(- page-x (* book-w 0.262282372)) ,(- page-y (* book-h 0.187282503))
                ,book-w ,book-h)))))

@@ -97,6 +97,45 @@
 
 (define (field object key) (panel-field object (symbol->string key)))
 
+;;; Pages are drawn for popouts, so a book enlarges them to fill its page
+
+;; The width and height each page needs at its own size.
+(define page-designs
+  '(("dashboard" 900 . 650) ("media" 1020 . 370) ("performance" 960 . 400)
+    ("weather" 900 . 540) ("tasks" 1040 . 640)))
+
+(define layout-lengths
+  '(gap padding basis width height min_width min_height max_width max_height
+        left top right bottom))
+
+(define (scale-node k node)
+  (define (scaled value)
+    (cond ((number? value) (* k value))
+          ((vector? value) (list->vector (map scaled (vector->list value))))
+          (else value)))
+  (define (scaled-in keys object)
+    (map (lambda (entry)
+           (if (memq (car entry) keys) (cons (car entry) (scaled (cdr entry))) entry))
+         object))
+  (map (match-lambda
+         (((and key (or 'bounds 'offset 'radius 'letter_spacing)) . value)
+          (cons key (scaled value)))
+         (('font_size . size) (cons 'font_size (round (* k size))))
+         (('layout . style) (cons 'layout (scaled-in layout-lengths style)))
+         (('border . (? pair? border)) (cons 'border (scaled-in '(width) border)))
+         (('path . path)
+          (cons 'path
+                (map (match-lambda
+                       (('commands . commands) (cons 'commands (scaled commands)))
+                       (('stroke . (? pair? stroke)) (cons 'stroke (scaled-in '(width) stroke)))
+                       (entry entry))
+                     path)))
+         (('states . states)
+          (cons 'states (map (lambda (state) (cons (car state) (scale-node k (cdr state))))
+                             states)))
+         (entry entry))
+       node))
+
 ;; NODES with their keys namespaced, the root stretched to its container and no
 ;; initial focus, which belongs to the tree.
 (define (adopt-page name nodes)
@@ -426,7 +465,18 @@
 
 (define (content-box width height)
   (match (book-ref (book-geometry width height) 'page)
-    ((x y w h) (list (+ x 30) (+ y 66) (- w 64) (- h 94)))))
+    ((x y w h) (list (+ x page-gutter) (+ y 66) (- w page-gutter 40) (- h 94)))))
+
+;; The painted page starts this far inside its rectangle, clear of the spine and runes.
+(define page-gutter 50)
+
+(define (page-scale model section)
+  (let ((design (assoc-ref page-designs section)))
+    (if design
+        (match (content-box (car (size model)) (cdr (size model)))
+          ((_ _ width height)
+           (clamp (min (/ width (car design)) (/ height (cdr design))) 1.0 1.6)))
+        1.0)))
 
 (define (place-own-page! model)
   (let ((page (page-named model "settings")))
@@ -1198,7 +1248,7 @@
       (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.08)
                  #:extra '((radius . 15)))
       (glyph-node "user-wm-icon" 146 11 24 24 "select_window" 18 (color 'accent))
-      (text-node "user-wm" 176 14 156 20 (string-append (env model 'desktop) "...")
+      (text-node "user-wm" 176 14 156 20 (env model 'desktop)
                  (font 'normal) (color 'text))
       (glyph-node "user-uptime-icon" 142 92 28 28 "clock_arrow_up" 22 (color 'primary))
       (text-node "user-uptime" 176 97 180 20 (uptime-text ((env model 'uptime)))
@@ -1247,7 +1297,6 @@
          (can (lambda (name) (and (eq? #t (field (field player 'capabilities) name)) #t)))
          (playing? (equal? (field player 'playback_status) "playing")))
     (layout-row "dash-media" '((gap . 16) (align . "center") (shrink . 0))
-      (small-button "dash-open-media" "Media" #t)
       (layout-column "dash-track" '((gap . 4) (grow . 1) (shrink . 1))
         (layout-text "dash-title"
                      (if (and (string? title) (not (string-null? title))) title "Nothing playing")
@@ -1255,7 +1304,7 @@
         (layout-text "dash-artist"
                      (if (and (vector? artists) (> (vector-length artists) 0))
                          (string-join (vector->list artists) ", ")
-                         "Open Media to choose a player")
+                         "Play something for it to show up here")
                      #:size (font 'small) #:color (color 'text)))
       (small-button "dash-previous" "Previous" (can 'previous))
       (small-button "dash-play" (if playing? "Pause" "Play") (can (if playing? 'pause 'play)))
@@ -1275,10 +1324,6 @@
   (list (header model)
         (divider "dash-rule-top")
         (page-nodes model "dashboard")
-        (layout-row "dash-links" '((gap . 12) (shrink . 0))
-          (small-button "dash-open-tasks" "Tasks" #t)
-          (small-button "dash-open-performance" "Performance" #t)
-          (small-button "dash-open-weather" "Weather" #t))
         (divider "dash-rule-bottom")
         (media-strip model)))
 
@@ -1332,7 +1377,7 @@
                            (section-label section) (section-icon section)))
                    (orbs model))
               (string-append "tab-" (shown model)) width
-              #:ink (section-accent model (shown model)) #:ground (color 'background))
+              #:ink (section-accent model (shown model)))
    x y width tab-strip-height))
 
 (define (section-accent model section)
@@ -1438,13 +1483,9 @@
 (define (book-content model section geometry)
   (match (book-ref geometry 'page)
     ((x y w h)
-     (let ((accent (section-accent model section))
-           (title (or (and=> (assoc section sections) section-label) "")))
+     (let ((accent (section-accent model section)))
        (append
-        (tabs model x (- (book-ref geometry 'stage-top) 48) w)
-        (text-node "book-title" (+ x 34) (+ y 22) (- w 120) 20 (string-upcase title)
-                   (font 'larger) accent #:extra '((letter_spacing . 3)))
-        (rect-node "book-rule" (+ x 34) (+ y 48) (- w 68) 1 (faded accent 0.3))
+        (tabs model (+ x page-gutter) (+ y 8) (- w page-gutter 70))
         (append-map (lambda (glyph i)
                       (text-node (format #f "book-rune-~a" i) (+ x 8) (+ y 78 (* i 20)) 14 18
                                  glyph (font 'small) (faded accent 0.38)))
@@ -1463,10 +1504,21 @@
             (if (deferred? section)
                 (page-nodes model section)
                 (apply layout-scroll "book-content" '((gap . 12))
-                       (cond ((picker model) (picker-page model))
-                             ((equal? section "dashboard") (dashboard-page model))
-                             (else (list (page-nodes model section))))))
+                       (if (picker model)
+                           (picker-page model)
+                           (page-content model section))))
             left top width height))))))))
+
+(define (page-content model section)
+  (let* ((k (page-scale model section))
+         (enlarged (lambda (nodes) (map (lambda (node) (scale-node k node)) nodes))))
+    (cond ((equal? section "dashboard") (map enlarged (dashboard-page model)))
+          ((equal? section "tasks") (list (enlarged (page-nodes model section))))
+          ;; The others are shorter than the page.
+          (else
+           (list (layout-column "book-middle"
+                                '((min_height . "100%") (justify . "center") (shrink . 0))
+                   (enlarged (page-nodes model section))))))))
 
 ;; Uncaptured, Escape hides the surface before an open menu or field can take it.
 (define (capturing-escape model nodes)
@@ -1513,8 +1565,6 @@
     ((member key '("tree-ground" "tree-close")) (close! model) #t)
     ((string-prefix? "orb-" key) (toggle-section! model (substring key 4)))
     ((string-prefix? "tab-" key) (open-section! model (substring key 4)))
-    ((equal? key "dash-open-tasks") (open-tasks! model "tasks"))
-    ((string-prefix? "dash-open-" key) (open-section! model (substring key 10)))
     ((string-prefix? "root-" key)
      (let ((id (substring key 5)))
        (and (not (needs-hold? id)) (run-action! model id))))
@@ -1655,6 +1705,13 @@
 
 ;; MESSAGE is a renderer input; the rest are the host's panel-input! arguments.
 (define (dashboard-input! model message channel epoch applied sequence)
+  ;; Page NAME's own coordinates, before the book enlarged it.
+  (define (unscaled name message)
+    (let ((k (page-scale model (or (shown model) name))))
+      (map (match-lambda
+             (((and key (or "x" "y")) . (? number? value)) (cons key (/ value k)))
+             (entry entry))
+           message)))
   (let ((event (field message 'event))
         (key (field message 'key)))
     (match (split-page-key key)
@@ -1663,7 +1720,8 @@
          (and page
               (let ((changed?
                      (page-call page 'panel-input! #f
-                                (acons "key" inner (alist-delete "key" message))
+                                (acons "key" inner
+                                       (alist-delete "key" (unscaled name message)))
                                 channel epoch applied sequence (page-send model page))))
                 (close-if-page-closed! model page)
                 changed?))))
@@ -1811,7 +1869,8 @@
 
 (define tree-room
   `((make . ,(lambda () (make-dashboard)))
-    (data . ,(lambda (_model) '((sensitive . #t) (service . "dashboard"))))
+    (data . ,(lambda (_model)
+               '((sensitive . #t) (service . "dashboard") (keyboard . "shared"))))
     (specs . ,dashboard-worker-specs)
     (capabilities . ,dashboard-capabilities!)
     (start . ,dashboard-start!)

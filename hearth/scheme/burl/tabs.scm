@@ -59,11 +59,9 @@
 
 ;; TABS is a list of (KEY LABEL ICON), ICON an icon name or #f, and SELECTED the shown one's
 ;; KEY.  KEY is what a click activates; node keys otherwise start with NAME.  The strip is
-;; WIDTH wide, its tabs equal and no wider than TAB-LIMIT.  GROUND, a colour, backs a strip
-;; that lies on artwork.
+;; WIDTH wide, its tabs equal and no wider than TAB-LIMIT.
 (define* (tab-strip name tabs selected width
-                    #:key small? (ink (theme-color 'primary)) (tab-limit 190) (style '())
-                    ground)
+                    #:key small? (ink (theme-color 'primary)) (tab-limit 190) (style '()))
   (define height (if small? small-height tab-strip-height))
   (define base (- height 6.5))
   (define count (max 1 (length tabs)))
@@ -158,15 +156,7 @@
   (cons `((key . ,name) (kind . "group")
           (layout . ((width . ,width) (height . ,height) (shrink . 0) ,@style)))
         (map (lambda (node) (if (assq 'parent node) node (in name node)))
-             (append (if ground
-                         (list `((key . ,(key "-ground")) (kind . "rect") (order . 0)
-                                 (color . #(1 1 1 1)) (bounds . ,(vector 0 0 width base))
-                                 (gradient . ((kind . "linear") (angle . 90)
-                                              (stops . ,(vector (vector 0 (fade ground 0.0))
-                                                                (vector 0.35 (fade ground 0.85))
-                                                                (vector 1 (fade ground 0.94))))))))
-                         '())
-                     (list (rail "-rail-left" 0 gap-from) (rail "-rail-right" gap-to width))
+             (append (list (rail "-rail-left" 0 gap-from) (rail "-rail-right" gap-to width))
                      (list (path "-ends" 0 width
                                  (append (diamond 2 base 2) (diamond (- width 2) base 2))
                                  0.7 #:fill? #t))
