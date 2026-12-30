@@ -1,4 +1,5 @@
 (define-module (burl media-worker)
+  #:use-module (burl spectrum)
   #:use-module (json)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 binary-ports)
@@ -12,7 +13,7 @@
             base64-encode parse-lrc lyric-index local-lyrics-path
             lrclib-request netease-search-request netease-lyric-request
             netease-match lrclib-result track-key read-lyrics-map
-            write-lyrics-pref! media-settings cava-config parse-cava-frame
+            write-lyrics-pref! media-settings
             art-command control-request make-lyrics-session lyrics-load!
             media-worker-spec run-media-worker run-media-control))
 
@@ -492,41 +493,6 @@
                            (expand-home dir home)
                            (string-append home "/Music/Lyrics"))))))
 
-;;; Visualiser
-
-(define (cava-config bars)
-  (format #f "[general]
-bars = ~a
-framerate = 30
-autosens = 1
-lower_cutoff_freq = 50
-higher_cutoff_freq = 10000
-
-[input]
-method = pipewire
-source = auto
-
-[output]
-method = raw
-raw_target = /dev/stdout
-data_format = ascii
-ascii_max_range = 1000
-channels = mono
-mono_option = average
-
-[smoothing]
-noise_reduction = 85
-monstercat = 1
-" bars))
-
-;; "a;b;c;" in 0..1000 to a vector of BARS values in 0..1, or #f.
-(define (parse-cava-frame line bars)
-  (let ((values (filter-map string->number
-                            (string-split line #\;))))
-    (and (= (length values) bars)
-         (list->vector
-          (map (lambda (value) (/ (max 0 (min 1000 value)) 1000.0)) values)))))
-
 ;;; Keybind control
 
 (define (player-list envelope)
@@ -658,9 +624,7 @@ monstercat = 1
          (wanted #f)
          (loaded #f)
          (outdated? #f)
-         (cava-pid #f)
-         (cava-port #f)
-         (cava-text "")
+         (feed (make-spectrum-feed bars))
          (frame #f)
          (pending #vu8())
          (stopping? #f))
@@ -763,11 +727,7 @@ monstercat = 1
            (let ((next (eq? #t (field message "active"))))
              (unless (eq? next watched?)
                (set! watched? next)
-               (cond (next (start-cava!) (show!))
-                     (else
-                      (stop-cava!)
-                      (set! cava-text "")
-                      (set! frame #f))))))
+               (if next (show!) (set! frame #f)))))
           ("player" (choose! message))
           (_ #f))))
     (define (show!)
@@ -803,46 +763,16 @@ monstercat = 1
                           (split (+ at 1) (+ at 1))))
                        (else (split start (+ at 1)))))
                #t))))
-    (define (stop-cava!)
-      (when cava-pid
-        (false-if-exception (close-port cava-port))
-        (false-if-exception (kill cava-pid SIGKILL))
-        (false-if-exception (waitpid cava-pid))
-        (set! cava-pid #f)
-        (set! cava-port #f)))
-    (define (start-cava!)
-      (when (positive? bars)
-        (let ((config (string-append scratch "/cava")))
-          (write-atomically! config (cava-config bars))
-          (let ((ends (pipe))
-                (null (open-file "/dev/null" "r+")))
-            (set! cava-pid
-                  (catch 'system-error
-                    (lambda ()
-                      (spawn "cava" (list "cava" "-p" config)
-                             #:input null #:output (cdr ends) #:error null))
-                    (lambda _ #f)))
-            (close-port (cdr ends))
-            (close-port null)
-            (if cava-pid
-                (begin (setvbuf (car ends) 'block 65536) (set! cava-port (car ends)))
-                (close-port (car ends)))))))
-    ;; Only the newest complete frame is published.
-    (define (read-cava!)
-      (let ((chunk (get-bytevector-some cava-port)))
-        (if (eof-object? chunk)
-            (stop-cava!)
-            (let* ((text (string-append cava-text
-                                        (list->string (map integer->char
-                                                           (bytevector->u8-list chunk)))))
-                   (parts (string-split text #\newline))
-                   (complete (drop-right parts 1))
-                   (next (and (pair? complete) (parse-cava-frame (last complete) bars))))
-              (set! cava-text (let ((rest (last parts)))
-                                (if (> (string-length rest) 4096) "" rest)))
-              (when (and next (not (equal? next frame)))
-                (set! frame next)
-                (emit! `(("type" . "bars") ("values" . ,next))))))))
+    (define (listen!)
+      (match (spectrum-feed-poll! feed (and watched? (positive? bars))
+                                  (quotient (* 1000 (get-internal-real-time))
+                                            internal-time-units-per-second))
+        ((? pair? levels)
+         (let ((next (list->vector (monstercat levels))))
+           (unless (equal? next frame)
+             (set! frame next)
+             (emit! `(("type" . "bars") ("values" . ,next))))))
+        (_ #f)))
     (set-port-encoding! out "UTF-8")
     (setvbuf in 'block 65536)
     (sigaction SIGPIPE SIG_IGN)
@@ -864,14 +794,14 @@ monstercat = 1
               (set! jobs (append remaining jobs))))
           (let ((ready (catch 'system-error
                          (lambda ()
-                           (car (select (cons in (if cava-port (list cava-port) '()))
+                           (car (select (cons in (spectrum-feed-ports feed))
                                         '() '() 0 (if (null? jobs) 250000 30000))))
                          (lambda _ '()))))
-            (when (and cava-port (memq cava-port ready)) (read-cava!))
+            (listen!)
             (when (and (not stopping?) (or (not (memq in ready)) (read-input!)))
               (loop)))))
       (lambda ()
-        (stop-cava!)
+        (spectrum-feed-stop! feed)
         (for-each kill-job! jobs)
         (for-each (lambda (name) (discard! (string-append scratch "/" name)))
                   (or (scandir scratch (lambda (name) (not (member name '("." "..")))))

@@ -4,11 +4,15 @@
 // image0 is the tree; image1's red is how far along its branch each part is, green which
 // branch, and blue how near the wood is.
 // params[0..12] the branches' levels from the lowest, 0..1.
-// params[13] accent, sRGB as 0xRRGGBB.
-// params[14] 1 to mirror the tree, so that it grows rightwards.
-// params[15] clear pixels round the painting.
+// params[13] accent as `pack-color` in tokens.scm packs it, or -1 less it to mirror the tree,
+// so that it grows rightwards.
+// params[14] and params[15] the hues of the bark's shadows and lights, from `bark-hues` there.
 
 const BRANCHES: f32 = 13.0;
+// Clear pixels round the painting, as in sound-trees.scm.
+const PAD: f32 = 40.0;
+// `bark-tone`'s strength in tokens.scm.
+const BARK: f32 = 0.4;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -25,6 +29,26 @@ fn over(dst: vec4<f32>, colour: vec3<f32>, alpha: f32) -> vec4<f32> {
 
 fn hash(n: f32) -> f32 {
     return fract(sin(n * 127.1 + 311.7) * 43758.5453);
+}
+
+fn unpack(packed: f32) -> vec3<f32> {
+    let bits = i32(packed);
+    return vec3(f32(bits >> 16u), f32((bits >> 8u) & 255), f32(bits & 255)) / 255.0;
+}
+
+fn hue(packed: f32) -> vec3<f32> {
+    let colour = unpack(packed);
+    return colour / max(dot(colour, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+}
+
+// Linear COLOUR in the scheme's hues at its own luminance, as limb.wgsl tones the limbs.
+fn toned(colour: vec3<f32>) -> vec3<f32> {
+    if u.params[3].z < 0.0 {
+        return colour;
+    }
+    let luminance = dot(colour, vec3(0.2126, 0.7152, 0.0722));
+    let tint = mix(hue(u.params[3].z), hue(u.params[3].w), smoothstep(0.03, 0.35, luminance));
+    return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
 }
 
 fn level(branch: i32) -> f32 {
@@ -64,12 +88,11 @@ fn painting(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
-    let pad = u.params[3].w;
-    let size = u.size / u.scale - 2.0 * pad;
-    var px = input.uv * u.size / u.scale - pad;
-    px.x = select(px.x, size.x - px.x, u.params[3].z > 0.5);
-    let packed = i32(u.params[3].y);
-    let accent = vec3(f32(packed >> 16u), f32((packed >> 8u) & 255), f32(packed & 255)) / 255.0;
+    let size = u.size / u.scale - 2.0 * PAD;
+    var px = input.uv * u.size / u.scale - PAD;
+    let mirrored = u.params[3].y < 0.0;
+    px.x = select(px.x, size.x - px.x, mirrored);
+    let accent = to_srgb(unpack(select(u.params[3].y, -1.0 - u.params[3].y, mirrored)));
 
     let here = part(px / size);
     // A branch lifts with its sound, and stirs a little without.
@@ -89,20 +112,21 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let reach = mix(0.80, 0.02, smoothstep(0.02, 0.88, px.y / size.y));
     let dusk = smoothstep(reach - 0.22, reach + 0.22, px.x / size.x)
         * smoothstep(-0.03, 0.10, px.y / size.y) * (1.0 - smoothstep(0.96, 1.03, px.y / size.y))
-        * smoothstep(-pad, 0.0, px.x) * (1.0 - smoothstep(size.x - 1.0, size.x, px.x));
+        * smoothstep(-PAD, 0.0, px.x) * (1.0 - smoothstep(size.x - 1.0, size.x, px.x));
     var out = vec4(0.0, 0.0, 0.0, 0.78 * smoothstep(0.0, 0.8, u.progress) * dusk);
     out = over(out, vec3(0.0), 0.55 * grown * painting((px + lift - vec2(2.0, 5.0)) / size, size).a);
     out = over(out, accent, 0.42 * grown * light * limb * edge * at.near * at.near * (0.4 + 0.6 * at.level));
 
     let texel = painting(uv, size) * grown;
     if texel.a > 0.0 {
-        let paint = to_srgb(texel.rgb / texel.a);
+        let plain = to_srgb(texel.rgb / texel.a);
+        let paint = to_srgb(toned(texel.rgb / texel.a));
         let grey = dot(paint, vec3(0.2126, 0.7152, 0.0722));
-        let leaf = smoothstep(0.72, 0.86, paint.g / max(paint.r, 0.01)) * smoothstep(0.15, 0.3, grey);
+        let leaf = smoothstep(0.72, 0.86, plain.g / max(plain.r, 0.01)) * smoothstep(0.15, 0.3, grey);
         let wood = max(mix(vec3(grey), paint, 0.66) - 0.06, vec3(0.0)) * 0.76;
         // Brightest where the light has got to.
         let head = light * exp(-pow((at.along - at.level * 1.02) / 0.09, 2.0));
-        let glow = mix(accent, vec3(1.0), 0.18 * at.level) * (0.40 + 1.75 * grey);
+        let glow = mix(accent, vec3(1.0), 0.08 * at.level) * (0.38 + 1.25 * grey);
         var colour = mix(wood, glow, light * mix(0.22, mix(0.62, 0.9, leaf), limb));
         colour += accent * head * limb * (0.25 + 0.35 * grey);
         out = over(out, min(colour, vec3(1.0)), texel.a);

@@ -3,22 +3,22 @@
   #:use-module (burl hypr-ipc)
   #:use-module (burl motion)
   #:use-module (burl scheme-watch)
+  #:use-module (burl spectrum)
   #:use-module (burl system-worker)
   #:use-module (burl tokens)
-  #:use-module (burl visualiser)
-  #:use-module (hearth theme)
   #:use-module (hearth ui)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (stage-control)
-  #:export (sound-trees-beside channel-levels window-beside sound-tree-nodes run-sound-trees))
+  #:export (sound-trees-beside window-beside sound-tree-nodes run-sound-trees))
 
 ;; A painted tree on each side of the music player, its branches lit by the left and the
-;; right channel. The overlay is unmapped, and cava stopped, while no player shows.
+;; right channel. The overlay is unmapped, and nothing listens, while no player shows.
 
-(define branches 13)                    ; as in shaders/sound-tree.wgsl
-(define aspect 1/4)
+;; As in shaders/sound-tree.wgsl.
+(define branches 13)
 (define pad 40)
+(define aspect 1/4)
 (define bar-width 60)
 (define narrowest 120)
 (define fps 60)
@@ -33,11 +33,6 @@
     (if (vector? classes)
         (map string-downcase (filter string? (vector->list classes)))
         '())))
-
-;; (LEFT . RIGHT) levels, each from the bass up. Cava puts the bass of both in the middle.
-(define (channel-levels values)
-  (let ((count (quotient (length values) 2)))
-    (cons (reverse (take values count)) (drop values count))))
 
 (define (field value . keys)
   (fold (lambda (key value) (and (pair? value) (assoc-ref value key))) value keys))
@@ -60,13 +55,8 @@
        (vector (- x (field monitor "x")) (- y (field monitor "y")) width height))
       (_ #f))))
 
-(define (accent)
-  (match (theme-color 'primary)
-    (#(r g b _)
-     (fold (lambda (value sum) (+ (* 256 sum) (inexact->exact (round (* 255 value))))) 0
-           (list r g b)))))
-
-;; The trees standing on WINDOW's bottom edge, as tall as it where there is room.
+;; The trees standing on WINDOW's bottom edge, as tall as it where there is room. LEVELS are
+;; the left channel's from the bass up, then the right's.
 (define (sound-tree-nodes levels window output-width shown?)
   (match window
     (#(x y width height)
@@ -84,16 +74,17 @@
                 (shader . ((name . "sound-tree.wgsl")
                            (images . #("woodland/sound-tree.png" "woodland/sound-tree-map.png"))
                            (params . ,(list->vector
-                                       (append levels (list (accent) (if mirrored? 1 0) pad))))
+                                       (append levels
+                                               (list (let ((accent (pack-color (art-color 'primary))))
+                                                       (if mirrored? (- -1 accent) accent)))
+                                               (bark-hues))))
                            (fps . ,fps)
                            (progress . ((from . ,(if shown? 0 1)) (to . ,(if shown? 1 0))
                                         (ms . ,(if shown? grow-ms fade-ms))
                                         (easing . ,(if shown? "out_cubic" "linear")))))))))))
      (list->vector
-      (match levels
-        ((left . right)
-         (append (tree "left" (- x bar-width) x left #f)
-                 (tree "right" (- output-width x width) (+ x width) right #t))))))
+      (append (tree "left" (- x bar-width) x (take levels branches) #f)
+              (tree "right" (- output-width x width) (+ x width) (drop levels branches) #t))))
     (_ #())))
 
 (define silence (make-list (* 2 branches) 0.0))
@@ -102,10 +93,9 @@
   (let ((client (make-ui-client socket "sound-trees" #()
                                 '((input_region . "nodes") (keyboard . "none"))))
         (watch (make-scheme-watch))
-        (feed (make-cava-feed (cava-config (* 2 branches) #:channels "stereo" #:framerate fps
-                                           #:noise-reduction 70)))
+        (feed (make-spectrum-feed branches #:channels 2 #:fps fps))
         (classes '())
-        (values silence)
+        (levels silence)
         (window #f) (shown? #f) (mapped? #f) (unmap-at #f)
         (width #f) (loaded 0) (polled 0))
     (define (drain!)
@@ -136,10 +126,10 @@
              (set! unmap-at #f)
              (set! window #f))))
     (define (listen! now)
-      (match (cava-feed-poll! feed shown? now)
+      (match (spectrum-feed-poll! feed shown? now)
         (#f #f)
-        ('ended (set! values silence))
-        (line (set! values (or (parse-cava-frame line (* 2 branches)) values)))))
+        ('ended (set! levels silence))
+        (next (set! levels next))))
     (ui-connect! client)
     (dynamic-wind
       (const #t)
@@ -152,13 +142,13 @@
             (map! now)
             (listen! now)
             (ui-sync! client (if (and mapped? width)
-                                 (sound-tree-nodes (channel-levels values) window width shown?)
+                                 (sound-tree-nodes levels window width shown?)
                                  #())))
-          (select (cons (ui-port client) (cava-feed-ports feed)) '() '()
+          (select (cons (ui-port client) (spectrum-feed-ports feed)) '() '()
                   0 (if (or shown? mapped?) 50000 250000))
           (loop)))
       (lambda ()
-        (cava-feed-stop! feed)
+        (spectrum-feed-stop! feed)
         (ui-close! client)))))
 
 (when (string-suffix? "scheme/burl/sound-trees.scm" (car (command-line)))
@@ -166,7 +156,8 @@
   (sigaction SIGTERM (lambda (_) (throw 'quit 0)))
   (sigaction SIGINT (lambda (_) (throw 'quit 0)))
   (match (command-line)
-    ((_ "--ui-socket" socket "--control" control "--bin" _ "--config" config "--" output)
+    ((_ "--ui-socket" socket "--control" control "--bin" bin "--config" config "--" output)
+     (setenv "HEARTH_BIN" bin)
      (install-tokens! config)
      (run-sound-trees socket control output))
     (_ (display "Usage: sound-trees.scm, as `hearth run --surface overlay --hidden' starts it, -- OUTPUT\n"

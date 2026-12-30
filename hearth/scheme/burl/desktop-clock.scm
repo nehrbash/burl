@@ -142,12 +142,12 @@
 ;;; Layer surface controller
 
 ;; --ui-socket S [--bin DIR] [--config DIR] [-- ARGS...] as `hearth run` passes
-;; them: (SOCKET CONFIG ARGS).
+;; them: (SOCKET CONFIG ARGS).  The workers are then taken from --bin.
 (define (layer-arguments arguments)
   (let loop ((arguments arguments) (socket #f) (config #f))
     (match arguments
       (("--ui-socket" value . rest) (loop rest value config))
-      (("--bin" _ . rest) (loop rest socket config))
+      (("--bin" bin . rest) (setenv "HEARTH_BIN" bin) (loop rest socket config))
       (("--config" value . rest) (loop rest socket value))
       (("--" . rest) (list socket config rest))
       (() (list socket config '()))

@@ -1,5 +1,5 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl desktop-clock) (burl visualiser) (burl sound-trees) (json) (srfi srfi-1))
+(use-modules (burl desktop-clock) (burl visualiser) (burl sound-trees) (burl spectrum) (json) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 (define (find-node nodes key)
   (find (lambda (n) (equal? (assq-ref n 'key) key)) (vector->list nodes)))
@@ -39,8 +39,8 @@
 ;;; Visualiser
 
 (define visual (visualiser-options (settings '() '(("enabled" . #t)))))
-(check (equal? (parse-cava-frame "0;500;1000;2000;\n" 4) '(0.0 0.5 1.0 1.0)) "frame")
-(check (not (parse-cava-frame "1;2;" 4)) "short frame")
+(check (equal? (parse-levels "0;500;1000;2000;\n" 4) '(0.0 0.5 1.0 1.0)) "frame")
+(check (not (parse-levels "1;2;" 4)) "short frame")
 
 (let ((smoothed (monstercat '(0.0 0.9 0.0 0.0))))
   (check (< (abs (- (car smoothed) 0.6)) 1e-9) "spreads to the left")
@@ -72,10 +72,10 @@
 (check (= 0 (vector-length (visualiser-nodes two '(1.0) 20 442 #t))) "no room, no bars")
 (check (string? (scm->json-string bars)) "serializable")
 
-(check (not (cava-action #t #f 1000 (+ 1000 cava-retry-ms))) "a dead cava is not restarted at once")
-(check (eq? 'start (cava-action #t #f (+ 1000 cava-retry-ms) (+ 1000 cava-retry-ms)))
+(check (not (feed-action #t #f 1000 (+ 1000 retry-ms))) "a dead listener is not restarted at once")
+(check (eq? 'start (feed-action #t #f (+ 1000 retry-ms) (+ 1000 retry-ms)))
        "and is restarted after the delay")
-(check (eq? 'stop (cava-action #f #t 0 0)) "hidden bars stop cava")
+(check (eq? 'stop (feed-action #f #t 0 0)) "hidden bars stop listening")
 
 ;;; Sound trees
 
@@ -92,10 +92,8 @@
 (check (not (beside "")) "a put-away player")
 (check (not (beside "special:mini")) "another special workspace")
 
-(check (equal? (channel-levels '(3 2 1 4 5 6)) '((1 2 3) . (4 5 6))) "bass first in both channels")
-
 (define (trees window)
-  (vector->list (sound-tree-nodes (channel-levels (make-list 26 0.5)) window 2560 #t)))
+  (vector->list (sound-tree-nodes (make-list 26 0.5) window 2560 #t)))
 (check (= 2 (length (trees (beside "special:spot")))) "a tree on each side")
 (check (every (lambda (tree)
                 (= 16 (vector-length (assq-ref (assq-ref tree 'shader) 'params))))
