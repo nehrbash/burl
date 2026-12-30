@@ -5,6 +5,7 @@
   #:use-module ((burl media-worker) #:select (image-type base64-encode))
   #:use-module ((burl panels weather) #:select (weather-icon-name))
   #:use-module (burl launcher world)
+  #:use-module ((burl list-motion) #:select ((faded . dim)))
   #:use-module (burl motion)
   #:use-module (burl ornament)
   #:use-module (burl tokens)
@@ -27,10 +28,10 @@
             dashboard-tick! dashboard-message! dashboard-viewport! dashboard-start!
             dashboard-worker-specs dashboard-closed? dashboard-open-section
             dashboard-focus dashboard-picker-directory session-actions uptime-text
-            dashboard-input-stale? dashboard-arrive! dashboard-leave!)
+            dashboard-input-stale? dashboard-arrive! dashboard-leave! dashboard-depart!)
   #:re-export (panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
                panel-input! panel-input-stale? panel-tick! panel-closed? panel-start!
-               panel-viewport! panel-capabilities!))
+               panel-viewport! panel-capabilities! panel-leave!))
 
 ;; The living-tree dashboard: a full-output overlay whose orbs open book pages,
 ;; each composed from another panel module's hooks.
@@ -176,7 +177,8 @@
   (%make-dashboard config routes pages size now born open shown flight-start closing?
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
-                   shaders? still? sprout? away? bumps pulses rune loader own drift)
+                   shaders? still? sprout? away? bumps pulses rune loader own drift
+                   sized? waited departing)
   dashboard?
   (config config)
   (routes routes)
@@ -223,7 +225,12 @@
   ;; (SEND . WORKERS) of the deferred page, whose workers the host does not run.
   (own own set-own!)
   ;; 0 while the orbs hang in the tree, 1 beside the open book.
-  (drift drift set-drift!))
+  (drift drift set-drift!)
+  ;; Whether the output's size is known, and since when the tree has waited for it.
+  (sized? sized? set-sized!)
+  (waited waited set-waited!)
+  ;; #(START ENTRANCE MS) once the tree is on its way back into the bar.
+  (departing departing set-departing!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -384,7 +391,7 @@
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
      #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f
-     loader #f 0)))
+     loader #f 0 #f #f #f)))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -512,6 +519,7 @@
 
 (define (dashboard-viewport! model width height)
   (set-size! model (cons width height))
+  (set-sized! model #t)
   (for-each (lambda (page)
               (unless (deferred? (page-name page))
                 (when (member (page-name page) '("media" "tasks"))
@@ -549,9 +557,28 @@
     (set-picker! model #f)
     (set-closed! model #t)))
 
+;; Sends the tree back into the bar, and closes once it is there.
+(define (dashboard-depart! model)
+  (cond
+    ((departing model) #f)
+    ((or (still? model) (not (shaders? model)) (not (born model))) (close! model) #t)
+    (else
+     (visibility! model (dashboard-open-section model) #f)
+     (set-hold! model #f)
+     (set-hover! model #f)
+     (set-ember! model #f)
+     (let ((from (entrance model)))
+       (set-departing! model (vector (now model) from (max 1 (* depart-ms from)))))
+     #t)))
+
+(define (departed model)
+  (match (departing model)
+    (#f 0)
+    (#(start _ ms) (clamp (/ (- (now model) start) ms) 0 1))))
+
 (define (close-if-page-closed! model page)
   (when (page-call page 'panel-closed? #f)
-    (close! model)))
+    (dashboard-depart! model)))
 
 ;;; Sections
 
@@ -613,7 +640,34 @@
 (define (growth model)
   (cond ((not (born model)) 0.0)
         ((still? model) 1.0)
-        (else (exact->inexact (ease-out-cubic (/ (- (now model) (born model)) grow-ms))))))
+        (else (exact->inexact (growth-at (entrance model))))))
+
+;; 0..1, how far the bar's trunk has come on its way to being the tree.
+(define (entrance model)
+  (cond ((not (born model)) 0.0)
+        ((still? model) 1.0)
+        (else (exact->inexact (clamp (/ (- (now model) (born model)) grow-ms) 0 1)))))
+
+;; The same as a shader's progress, which the renderer runs; #f for a tree grown elsewhere.
+(define (entrance-spec model)
+  (define (spec from to ms) `((from . ,from) (to . ,to) (ms . ,ms) (easing . "linear")))
+  (match (departing model)
+    (#(_ from ms) (spec from 0.0 ms))
+    (#f (cond ((or (still? model) (not (sprout? model))) #f)
+              ((born model) (spec 0.0 1.0 grow-ms))
+              (else (spec 0.0 0.0 1))))))
+
+;; 0..1, how far the medallion at the end of a limb reached at ARRIVAL has lit.
+(define (kindled model arrival)
+  (cond ((not (born model)) 0.0)
+        ((or (still? model) (not (sprout? model))) 1.0)
+        (else (exact->inexact
+               (clamp (/ (- (now model) (born model) (kindle-start arrival)) kindle-ms) 0 1)))))
+
+;; 0..1, how much of KINDLED from FROM to TO has passed, eased.
+(define (stage kindled from to)
+  (let ((p (clamp (/ (- kindled from) (- to from)) 0 1)))
+    (exact->inexact (* p p (- 3 (* 2 p))))))
 
 ;; Decoration moves only on a grown tree that is in sight and not paused.
 (define (ambient? model)
@@ -820,8 +874,7 @@
                ((x . y) (list (section-id section) x y))))
            (orbs model) (iota (length (orbs model))))
       (map (lambda (action index)
-             (let* ((route (root-route (routes model) index))
-                    (point (route-point (cdr route) (/ (growth model) (car route)))))
+             (let ((point (route-point (cdr (root-route (routes model) index)) 1)))
                (list (string-append "root:" (car action))
                      (+ ax (* (car point) aw)) (+ ay (* (cdr point) ah)))))
            (session-actions (config model))
@@ -834,8 +887,7 @@
 (define (orb-place model index)
   (match (tree-rect model)
     ((ax ay aw ah)
-     (let* ((route (orb-route (routes model) index))
-            (point (route-point (cdr route) (/ (growth model) (car route)))))
+     (let ((point (orb-tip model index)))
        (cons (+ ax (* (car point) aw)) (+ ay (* (cdr point) ah)))))))
 
 ;; The room behind the tree painted at AX AY AW AH.  FPS 0 holds it still.
@@ -854,14 +906,15 @@
                (params . ,(list->vector
                            (map exact->inexact
                                 (append (list (if (zero? fps) 1 0) veil (if camera? 1 0) turn)
-                                        (vector->list art)))))
+                                        (vector->list art) (list bar-centre)))))
                (fps . ,fps)))))
 
 ;; Fog lying over the roots.
 (define (veil-nodes model width ay aw ah)
   (if (shaders? model)
       (list (scene-shader "tree-veil" 0 (+ ay (* 0.78 ah)) width (* 0.22 ah)
-                          "woodland/tree/veil-fog.png" (scene-fps model) 1.0 #(0 0 0 0)))
+                          "woodland/tree/veil-fog.png" (scene-fps model) 1.0 #(0 0 0 0)
+                          #:turn (growth model)))
       '()))
 
 (define (scene-fps model) (if (or (still? model) (away? model)) 0 pulse-fps))
@@ -926,20 +979,28 @@
       (image-node "tree-art" ax ay aw ah "woodland/tree/tree.png"
                   #:alpha (growth model) #:extra '((transitions . ((color . 60)))))
       (let* ((accent (color 'primary))
-             (sprout (and (sprout? model) (not (still? model)))))
+             (height (cdr (size model)))
+             ;; Only on its way out of the bar and back does it need the whole output.
+             (place (if (and (>= (entrance model) 1) (not (departing model)))
+                        (list ax ay aw ah)
+                        (list 0 0 (car (size model)) height))))
         (list
-         `((key . "tree-growth") (kind . "shader") (bounds . ,(vector ax ay aw ah))
+         `((key . "tree-growth") (kind . "shader")
+           (bounds . ,(list->vector place))
            (shader
             . ((name . "tree.wgsl")
                (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"
-                           "woodland/tree/veins.png"))
+                           "woodland/tree/veins.png" "woodland/roots.png"))
                (params . ,(list->vector
-                           (cons* (vector-ref accent 0) (vector-ref accent 1)
-                                  (vector-ref accent 2) (if (still? model) 0.0 1.0)
-                                  (sent-light model))))
+                           (map exact->inexact
+                                (append (list (vector-ref accent 0) (vector-ref accent 1)
+                                              (vector-ref accent 2) (if (still? model) 0 1))
+                                        (sent-light model) (bark-hues)
+                                        (list ax ay aw ah
+                                              bar-centre (first place) (second place) height)))))
                (fps . ,(if (or (still? model) (away? model)) 0 tree-fps))
-               (progress . ((from . ,(if sprout 0.0 1.0)) (to . 1.0)
-                            (ms . ,(if sprout grow-ms 0)) (easing . "out_cubic"))))))))))
+               (progress . ,(or (entrance-spec model)
+                                '((from . 1.0) (to . 1.0) (ms . 1) (easing . "linear")))))))))))
 
 ;; The alpha and fade time of mote I.
 (define (mote-target model i)
@@ -1088,7 +1149,7 @@
 
 ;; A medallion D across that breathes and turns, set apart from the others by PHASE.
 ;; ENERGY is its glow at rest, LIT how far it is lit and FLARE the arriving light.
-(define (living-medallion model key cx cy d accent phase energy lit flare alpha)
+(define (living-medallion model key cx cy d accent phase energy lit flare)
   (let ((glow (* d 2.6)))
     (list
      `((key . ,(string-append key "-medallion")) (kind . "shader")
@@ -1097,15 +1158,17 @@
         . ((name . "medallion.wgsl")
            (params . ,(vector (vector-ref accent 0) (vector-ref accent 1) (vector-ref accent 2)
                               energy phase (if (still? model) 0.0 1.0)
-                              (exact->inexact lit) (exact->inexact alpha)
+                              (exact->inexact lit) 1.0
                               (exact->inexact flare)))
-           (fps . ,(if (or (still? model) (away? model)) 0 pulse-fps))))))))
+           (fps . ,(if (or (still? model) (away? model)) 0 pulse-fps))
+           (progress . ((from . ,(if (or (still? model) (not (sprout? model))) 1.0 0.0))
+                        (to . 1.0) (ms . ,kindle-ms) (easing . "linear")))))))))
 
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
-         (route (orb-route (routes model) index))
-         (reveal (orb-reveal (growth model) (car route))))
-    (if (<= reveal 0.01)
+         (light (kindled model (car (orb-route (routes model) index))))
+         (reveal (stage light 0.45 0.85)))
+    (if (<= light 0)
         '()
         (let* ((place (orb-place model index))
                (cx (car place))
@@ -1116,7 +1179,7 @@
                         ;; Beside the book the smallest orb is as large as the rest.
                         (max (orb-radius index) (* 0.03 (turn model)))))
                (swell (bump model id))
-               (d (* disc (+ 0.18 (* 0.82 reveal)) (+ 1 (* 0.18 swell))))
+               (d (* disc (+ 1 (* 0.18 swell))))
                (glow (* d 2.6))
                (label (section-label section))
                (plate (+ 16 (* 0.62 (font 'normal) (string-length label))))
@@ -1134,10 +1197,10 @@
                        (* d 1.35) (* d 1.4)
                        (if lit "woodland/tree/cradle-selected.png"
                            "woodland/tree/cradle-idle.png")
-                       #:alpha (exact->inexact reveal))
+                       #:alpha (stage light 0.25 0.75))
            (if (shaders? model)
                (living-medallion model key cx cy d (rgba (section-hue index)) (+ index 1)
-                                 0.65 swell (pulse model id) reveal)
+                                 0.65 swell (pulse model id))
                (append (medallion "-off" (not lit))
                        (medallion "-on" lit)
                        (pulse-nodes key cx cy d (rgba (section-hue index)) (pulse model id))))
@@ -1145,13 +1208,14 @@
                        (section-icon section) (* d 0.285) (parchment reveal))
            ;; Keeps the label legible over the bark.
            (rect-node (string-append key "-plate") (- cx (/ plate 2)) below plate 22
-                      (rgba '(14 11 16) (* 0.62 reveal)) #:extra '((radius . 11) (order . 1)))
+                      (rgba '(14 11 16) (* 0.62 (stage light 0.6 1)))
+                      #:extra '((radius . 11) (order . 1)))
            (fading
             (centered-text (string-append key "-label")
                            (- cx 70) (+ below 1) 140 20 label (font 'normal)
                            (cond (open? (rgba (section-hue index)))
                                  ((equal? (hover model) id) (parchment 1))
-                                 (else (parchment (* 0.82 reveal)))))
+                                 (else (parchment (* 0.82 (stage light 0.6 1))))))
             180)
            (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
                      #:extra '((input . #t))))))))
@@ -1166,17 +1230,17 @@
   (let* ((id (car action))
          (target (string-append "root:" id))
          (route (root-route (routes model) index))
-         (progress (root-route-progress (growth model) (car route)))
-         (reveal (root-reveal progress)))
-    (if (<= reveal 0.01)
+         (light (kindled model (car route)))
+         (reveal (stage light 0.45 0.85)))
+    (if (<= light 0)
         '()
-        (let* ((point (route-point (cdr route) (/ (growth model) (car route))))
+        (let* ((point (route-point (cdr route) 1))
                (cx (+ ax (* (car point) aw)))
                (cy (+ ay (* (cdr point) ah)))
                (lit (lit? model target))
                (disc (* 2 root-radius (full-width model)))
                (swell (bump model target))
-               (scale (* (+ 0.25 (* 0.75 reveal)) (+ 1 (* 0.18 swell))))
+               (scale (+ 1 (* 0.18 swell)))
                (d (* disc scale))
                (glow (* d 2.6))
                (accent (color (if (equal? id "shutdown") 'danger 'primary)))
@@ -1194,7 +1258,7 @@
            (if (shaders? model)
                (living-medallion model key cx cy d
                                  (rgba (if danger? '(255 180 171) '(199 174 123)))
-                                 (+ index 40) 0.2 swell (pulse model target) reveal)
+                                 (+ index 40) 0.2 swell (pulse model target))
                (append (medallion "-off" (string-append name ".png") (not lit))
                        (medallion "-on" (string-append name "-on.png") lit)
                        (pulse-nodes key cx cy d accent (pulse model target))))
@@ -1602,34 +1666,62 @@
     ((width . height)
      (match (tree-rect model)
        ((ax ay aw ah)
-        (let ((actions (session-actions (config model))))
-          (list->vector
-           (capturing-escape
-            model
-            (append
-            (backdrop-nodes model width height ax ay aw ah)
-            (tree-nodes model ax ay aw ah)
-            (veil-nodes model width ay aw ah)
-            (rune-nodes model ax ay aw ah)
-            (mote-nodes model width height)
-            (rect-node "tree-trunk" (- (+ ax (/ aw 2)) (* height 0.04)) (* height 0.7)
-                       (* height 0.08) (* height 0.3) #(0 0 0 0) #:extra '((input . #t)))
-            (append-map (lambda (section index)
-                          (orb-nodes model section index ax ay aw ah))
-                        (orbs model) (iota (length (orbs model))))
-            (append-map (lambda (action index)
-                          (root-nodes model action index ax ay aw ah))
-                        actions (iota (length actions)))
-            (ember-nodes model ax ay aw ah)
-            (close-nodes width height (+ ax (/ aw 2)))
-            (leaving-nodes model width height)
-            (book-nodes model width height))))))))))
+        (list->vector
+         (capturing-escape
+          model
+          (append
+           (backdrop-nodes model width height ax ay aw ah)
+           (tree-nodes model ax ay aw ah)
+           (withdrawn model (hung-nodes model width height ax ay aw ah))))))))))
+
+;; What hangs in the tree and over it.
+(define (hung-nodes model width height ax ay aw ah)
+  (let ((actions (session-actions (config model))))
+    (append
+     (veil-nodes model width ay aw ah)
+     (rune-nodes model ax ay aw ah)
+     (mote-nodes model width height)
+     (rect-node "tree-trunk" (- (+ ax (/ aw 2)) (* height 0.04)) (* height 0.7)
+                (* height 0.08) (* height 0.3) #(0 0 0 0) #:extra '((input . #t)))
+     (append-map (lambda (section index)
+                   (orb-nodes model section index ax ay aw ah))
+                 (orbs model) (iota (length (orbs model))))
+     (append-map (lambda (action index)
+                   (root-nodes model action index ax ay aw ah))
+                 actions (iota (length actions)))
+     (ember-nodes model ax ay aw ah)
+     (dim (close-nodes width height (+ ax (/ aw 2))) (not (grown? model)) 220)
+     (leaving-nodes model width height)
+     (book-nodes model width height))))
+
+;; The opacity parameter of each shader that hangs in the tree.
+(define dimmed-by '(("medallion.wgsl" . 7) ("book.wgsl" . 6) ("tree-scene.wgsl" . 3)
+                    ("bine.wgsl" . 10)))
+
+;; NODES, put out before the tree goes back into the bar.
+(define (withdrawn model nodes)
+  (if (not (departing model))
+      nodes
+      (let ((left (- 1 (clamp (/ (departed model) 0.35) 0 1))))
+        (define (dimmed node shader slot)
+          (let ((params (vector-copy (assq-ref shader 'params))))
+            (vector-set! params slot (exact->inexact (* left (vector-ref params slot))))
+            (acons 'shader (acons 'params params (alist-delete 'params shader))
+                   (alist-delete 'shader node))))
+        (filter-map
+         (lambda (node)
+           (match (assq-ref node 'shader)
+             (#f node)
+             ;; A page's own shaders have no such parameter and go at once.
+             (shader (and=> (assoc-ref dimmed-by (assq-ref shader 'name))
+                            (lambda (slot) (dimmed node shader slot))))))
+         (dim nodes #t 140)))))
 
 ;;; Input
 
 (define (activate-own! model key)
   (cond
-    ((member key '("tree-ground" "tree-close")) (close! model) #t)
+    ((member key '("tree-ground" "tree-close")) (dashboard-depart! model))
     ((string-prefix? "orb-" key) (toggle-section! model (substring key 4)))
     ((string-prefix? "root-" key)
      (let ((id (substring key 5)))
@@ -1828,7 +1920,8 @@
 
 (define (dashboard-tick! model time)
   (let* ((was-still (still? model))
-         (growing? (or (not (born model)) (< (- (now model) (born model)) grow-ms)))
+         (growing? (or (not (born model))
+                       (< (- (now model) (born model)) (+ (kindle-start 1) kindle-ms))))
          (before (now model))
          (lit-before (rune-level model))
          (changed? #f))
@@ -1840,8 +1933,15 @@
       (set-ember! model #f)
       (set-pulses! model '()))
     (set-now! model time)
-    (unless (born model) (set-born! model time))
+    (unless (waited model) (set-waited! model time))
+    ;; The entrance waits for the output's real size, but not for ever.
+    (when (and (not (born model))
+               (or (sized? model) (still? model) (>= (- time (waited model)) 250)))
+      (set-born! model time))
     (mark! (and growing? (not (still? model))))
+    (when (departing model)
+      (mark! #t)
+      (when (>= (departed model) 1) (close! model)))
     (when (shown model)
       (unless (flight-start model)
         (set-flight-start! model time)
@@ -1896,7 +1996,9 @@
 (define hold-in-ms 1400)
 (define let-go-ms 640)
 (define (drift-tick! model elapsed)
-  (let* ((goal (if (dashboard-open-section model) 1 0))
+  (let* ((goal (cond ((departing model) (drift model))
+                     ((dashboard-open-section model) 1)
+                     (else 0)))
          (at (drift model))
          ;; An idle tree ticks rarely; a long gap must not jump the whole way.
          (step (if (still? model) 1 (/ (min elapsed 34) (if (= goal 1) hold-in-ms let-go-ms)))))
@@ -1912,7 +2014,7 @@
 ;; The camera pans to a tree that has already grown.
 (define (dashboard-arrive! model time)
   (set-now! model time)
-  (set-born! model (- time grow-ms))
+  (set-born! model (- time grow-ms kindle-ms))
   (set-sprout! model #f)
   (set-away! model #f))
 
@@ -1946,7 +2048,9 @@
 (define tree-room
   `((make . ,(lambda () (make-dashboard)))
     (data . ,(lambda (_model)
-               '((sensitive . #t) (service . "dashboard") (keyboard . "shared"))))
+               ;; It draws its own way in and out.
+               '((sensitive . #t) (service . "dashboard") (keyboard . "shared")
+                 (reveal . #f) (leave . #t))))
     (specs . ,dashboard-worker-specs)
     (capabilities . ,dashboard-capabilities!)
     (start . ,dashboard-start!)
@@ -1958,6 +2062,8 @@
                 (dashboard-input! model message channel epoch applied sequence)))
     (stale? . ,dashboard-input-stale?)
     (rect . ,tree-rect)
+    (entrance . ,entrance-spec)
+    (depart . ,dashboard-depart!)
     (idle? . ,(lambda (model) (not (dashboard-open-section model))))
     (tick . ,dashboard-tick!)
     (closed? . ,dashboard-closed?)

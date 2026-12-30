@@ -1162,6 +1162,7 @@
     (fly . ,launcher-fly!)
     (closing? . ,launcher-closing?)
     (closed? . ,launcher-closed?)
+    (depart . ,(lambda (m) (close! m) #t))
     (viewport . ,sky-viewport!)
     (capabilities . ,sky-capabilities!)))
 

@@ -16,7 +16,7 @@
   #:export (make-world world-go! world-room world-at world-moving? pan-ms close-pan-ms pan-curve
             panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
             panel-input! panel-start! panel-tick! panel-closed? panel-viewport!
-            panel-input-stale? panel-capabilities!))
+            panel-input-stale? panel-capabilities! panel-leave!))
 
 (define pan-ms 480)
 ;; As long as the launcher takes to leave.
@@ -460,8 +460,13 @@
 (define (world-shaders? w)
   (and (member "shader" (or (get w 'capabilities) '())) #t))
 
+;; The camera's flight, or the tree's way out of the bar, which counts up to 0.
 (define (camera-spec w)
-  (or (get w 'spec) '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear"))))
+  (let ((entrance (and (eq? (get w 'at) 'tree) (resting? w) (call w 'tree 'entrance))))
+    (define (below key) (- (assq-ref entrance key) 1.0))
+    (cond (entrance (with (with entrance 'from (below 'from)) 'to (below 'to)))
+          ((get w 'spec))
+          (else '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear"))))))
 
 ;; The night both rooms share, whose layers sink by their distance as the camera climbs.
 (define (backdrop w)
@@ -492,9 +497,12 @@
          (adopt (image-node "tree-tree" x y width height "woodland/tree/tree.png")
                 "room-tree")))))
 
-;; Until the output's size is known the pictures only load, out of the frame.
+;; Until the output's size is known the pictures only load, out of the frame; a tree that
+;; comes out of the bar also waits to hear whether it is drawn by shaders.
 (define (sized? w)
-  (or (get w 'viewport-at) (not (waiting? w))))
+  (if (eq? (get w 'home) 'tree)
+      (or (get w 'capabilities) (not (call w 'tree 'entrance)))
+      (or (get w 'viewport-at) (not (waiting? w)))))
 
 (define (offstage nodes)
   (map (lambda (node)
@@ -619,3 +627,6 @@
 
 (define (panel-closed? w)
   (or (call w 'sky 'closed?) (call w 'tree 'closed?)))
+
+(define (panel-leave! w)
+  (call w (get w 'at) 'depart))

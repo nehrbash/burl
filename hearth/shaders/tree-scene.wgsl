@@ -1,17 +1,22 @@
 // What lies behind the tree and the launcher's sky: night, stars, drifting clouds and ruins,
 // a warm bloom behind the trunk and the ground it stands on; or, as `veil`, the fog over
-// its roots. The camera climbs with `progress`, every layer sinking by its nearness.
+// its roots. The camera climbs with `progress`, every layer sinking by its nearness. While
+// `progress` goes from -1 to 0 the night opens from the bar's edge and the view turns to face
+// the tree.
 // Composites in sRGB and is converted to linear once at the end.
 // image0 cloud frames (8x4), image1 scenery (two 768px ruins, then a 512px cloud above a
 // 256px planet).
 // params[0] 1 to hold the clock still, 1 for the veil, 1 when `progress` is the camera:
 // 0 at the tree, 1 and more in the sky; then how far left the tree has moved, in pixels,
-// which every layer follows by its nearness.
+// which every layer follows by its nearness; for the veil, how thick it is.
 // params[1] the painting's place in logical pixels: x, y, width, height.
+// params[2].x the middle of the bar.
 
 const TAU: f32 = 6.28318530718;
 // As far as the rooms move, in heights; `pan-heights` in (burl launcher world).
 const CLIMB: f32 = 1.12;
+// Where the painted trunk stands across the painting, as in tree.wgsl.
+const AXIS: f32 = 0.511;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -40,6 +45,21 @@ fn hash(p: vec2<f32>) -> f32 {
 
 fn sway(t: f32, period: f32) -> f32 {
     return cos(TAU * t / period);
+}
+
+// How far the trunk has come from the bar; also in tree.wgsl.
+fn travel(q: f32) -> f32 {
+    let t = clamp((q - 0.05) / 0.60, 0.0, 1.0);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+// How much of the night covers the desktop at P, its edge a drift of cloud.
+fn cover(p: vec2<f32>, screen: vec2<f32>, t: f32, q: f32) -> f32 {
+    let mist = clouds(p / screen, t, 1.0).a - 0.5;
+    let swirl = 0.03 * sin(p.y / screen.y * 7.0 + q * 5.0) + 0.02 * sin(p.y / screen.y * 17.0 - q * 8.0);
+    let edge = mix(-0.12, 1.45, smoothstep(0.03, 0.72, q));
+    let x = p.x / screen.x + 0.16 * mist + swirl;
+    return 1.0 - smoothstep(edge - 0.26, edge, x);
 }
 
 // A square of the scenery sheet, `side` across at `corner`, turned by `degrees` and
@@ -121,7 +141,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let t = select(u.age, 0.0, u.params[0].x > 0.5);
     let screen = u.size / u.scale;
     if u.params[0].y > 0.5 {
-        let fog = clouds(input.uv, t, 0.55) * 0.38;
+        let fog = clouds(input.uv, t, 0.55) * 0.38 * u.params[0].w;
         return vec4(to_linear(fog.rgb / max(fog.a, 0.0001)) * fog.a, fog.a);
     }
     let pan = select(0.0, clamp(u.progress, 0.0, 1.0), u.params[0].z > 0.5);
@@ -129,7 +149,20 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let p = uv * screen;
     let w = screen.x;
     let climb = CLIMB * screen.y * pan;
-    let turn = u.params[0].w;
+    let opening = 1.0 + min(u.progress, 0.0);
+    let entering = u.params[0].z > 0.5 && opening < 1.0;
+    var art = art_place();
+    var turn = u.params[0].w;
+    var covered = 1.0;
+    if entering {
+        covered = cover(input.uv * screen, screen, t, opening);
+        if covered <= 0.0 {
+            return vec4(0.0);
+        }
+        let away = (1.0 - travel(opening)) * (art.x + AXIS * art.z - u.params[2].x);
+        art.x -= away;
+        turn += away;
+    }
 
     // The gradients differ by little, so blending them shows no edge on the way up.
     let edge = vec3(0.067, 0.071, 0.106);
@@ -162,10 +195,10 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         c = scenery(c, p, screen * vec2(0.68, 0.40) + vec2(-0.32 * turn, climb * 0.88)
                         + screen * 0.008 * vec2(sway(t, 108.0), sway(t, 86.0)),
                     right, 12.0, vec3(1536.0, 0.0, 512.0), true, 0.62, 0.92);
-        c = ground(c, p - vec2(0.0, climb), screen, art_place());
+        c = ground(c, p - vec2(0.0, climb), screen, art);
     }
 
-    let far = length(p - vec2(art_place().x + art_place().z * 0.5, screen.y * 0.574 + climb))
+    let far = length(p - vec2(art.x + art.z * 0.5, screen.y * 0.574 + climb))
         / (0.62 * max(screen.x, screen.y));
     let bark = vec3(0.420, 0.314, 0.251);
     c = mix(c, mix(vec3(0.847, 0.816, 0.682), bark, clamp(far / 0.42, 0.0, 1.0)),
@@ -177,7 +210,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
             0.58 * (1.0 - pan) * clamp((rim - 0.58) / 0.42, 0.0, 1.0));
     // A dither hides the banding of the dark gradients.
     c += (hash(floor(uv * u.size)) - 0.5) / 255.0;
-    return vec4(to_linear(max(c, vec3(0.0))), 1.0);
+    return vec4(to_linear(max(c, vec3(0.0))), 1.0) * covered;
 }
 
 fn art_place() -> vec4<f32> {

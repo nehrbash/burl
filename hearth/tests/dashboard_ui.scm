@@ -336,6 +336,16 @@ printf foo > \"${out#png32:}\"
 (check (= (ui-field (ui-field (shader ambient) "progress") "from") 1)
        "arriving replays the growth")
 
+;; Leaving puts the tree back into the bar before the panel closes.
+(dashboard-activate! ambient "orb-media")
+(run! ambient 70016 72000)
+(dashboard-depart! ambient)
+(check (valid-scene? ambient) "departing scene invalid")
+(check (= (ui-field (ui-field (shader ambient) "progress") "to") 0) "the tree does not go back")
+(check (not (dashboard-closed? ambient)) "closed before the tree went back")
+(run! ambient 72016 72600)
+(check (dashboard-closed? ambient) "a departed tree stays open")
+
 (define quiet (make-fixture #:config config))
 (start! quiet)
 ((assq-ref tree-room (quote capabilities)) quiet '("shader"))

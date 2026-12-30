@@ -9,7 +9,7 @@
             sections section-id section-icon section-label section-hue enabled-sections
             section-cover art-rect ease-out-cubic ease-in-out-cubic clamp
             make-routes load-routes orb-route root-route route-point
-            orb-reveal root-route-progress root-reveal
+            growth-at depart-ms kindle-ms kindle-start bar-centre
             orb-radius root-radius
             rune-ms rune-light rune-delay rune-path
             mote-base mote-state
@@ -22,7 +22,12 @@
             rect-node path-node
             shell-config config-ref))
 
-(define grow-ms 650)
+;; The bar's trunk steps out and becomes the tree, and goes back.
+(define grow-ms 1000)
+(define depart-ms 460)
+(define kindle-ms 460)
+;; The middle of the bar, in logical pixels.
+(define bar-centre 30)
 (define flight-ms 800)
 (define hold-ms 1200)
 
@@ -112,13 +117,18 @@
                  (mix (lambda (i) (+ (vector-ref a i) (* f (- (vector-ref b i) (vector-ref a i)))))))
             (cons (mix 0) (mix 1)))))))
 
-(define (orb-reveal growth arrival)
-  (clamp (/ (- (/ growth arrival) 0.85) 0.15) 0 1))
+;; How far the tree has grown at ENTRANCE, 0..1 of the way out of the bar; `grown' in
+;; tree.wgsl.
+(define grows-from 0.28)
+(define (growth-at entrance)
+  (- 1 (expt (- 1 (clamp (/ (- entrance grows-from) (- 1 grows-from)) 0 1)) 1.6)))
 
-(define (root-route-progress growth arrival)
-  (clamp (+ 0.65 (* 0.35 (/ (- (/ growth arrival) 0.85) 0.15))) 0 1))
-
-(define (root-reveal progress) (clamp (/ (- progress 0.65) 0.35) 0 1))
+;; When, in milliseconds, the medallion at a limb's end lights: as the growth ARRIVAL
+;; reaches it, and never before the trunk stands still.
+(define (kindle-start arrival)
+  (* grow-ms
+     (max (+ 0.64 (* 0.12 arrival))
+          (+ grows-from (* (- 1 grows-from) (- 1 (expt (- 1 (min 1 arrival)) (/ 1 1.6))))))))
 
 ;;; Ambient motion, all in milliseconds
 

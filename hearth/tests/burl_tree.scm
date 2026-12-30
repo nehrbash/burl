@@ -7,8 +7,10 @@
 (check (near? (cdr (route-point points 0.75)) 0.45) "route does not interpolate y")
 (check (near? (car (route-point points 7)) 0.2) "route does not clamp past its end")
 
-(check (= (orb-reveal 0.5 1.0) 0) "orb shown before its limb arrives")
-(check (near? (orb-reveal 0.8 0.8) 1) "orb not shown when growth reaches arrival")
+(for-each (lambda (arrival)
+            (check (>= (+ 0.001 (growth-at (/ (kindle-start arrival) grow-ms))) arrival)
+                   "a medallion lights before its limb arrives"))
+          '(0.12 0.45 0.62 0.84 1))
 (check (near? (rune-light 650) 0.5) "rune does not ease in")
 (check (near? (rune-light (+ 1750 1150)) 0.5) "rune does not ease out")
 (check (<= (vector-length (rune-path 10 #t)) 64) "rune exceeds the path command limit")

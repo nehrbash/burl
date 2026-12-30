@@ -3,6 +3,8 @@
 // that assets/woodland/tree/build.sh renders.
 // params[0] accent rgb, energy at rest; params[1] phase, 1 when it may breathe and
 // turn, how far it is lit, opacity; params[2].x flare.
+// As `progress` goes from 0 to 1 it kindles in place: a spark, then the disc opening behind
+// it and the rings drawn round.
 
 const TAU = 6.28318530718;
 const IVORY = vec3(0.814847, 0.768151, 0.672443);
@@ -62,20 +64,29 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let p = (input.uv - 0.5) * u.size;
     let r = length(p);
     let w = u.size.x / 2.6;
+    let kindled = u.progress;
+    let open = smoothstep(0.12, 0.70, kindled);
+    let drawn = smoothstep(0.25, 1.0, kindled);
+    let burst = smoothstep(0.0, 0.25, kindled) * (1.0 - smoothstep(0.35, 1.0, kindled));
 
     let glow = 0.9 + 0.1 * breath(phase) * moving;
-    var c = over(vec4(0.0), accent, glow * stops(r / (w * 1.3), energy));
+    var c = over(vec4(0.0), accent, glow * smoothstep(0.0, 0.5, kindled)
+        * stops(r / (w * 1.3), energy + burst * 0.8));
 
-    let disc = w * 0.38 * (1.0 + flare * 0.045);
-    c = over(c, DISC, clamp(disc - r + 0.5, 0.0, 1.0));
-    c = over(c, IVORY, min(1.0, 0.35 + energy * 0.3)
+    let disc = w * 0.38 * (1.0 + flare * 0.045) * open;
+    c = over(c, DISC, open * clamp(disc - r + 0.5, 0.0, 1.0));
+    c = over(c, IVORY, open * min(1.0, 0.35 + energy * 0.3)
         * clamp(w * 0.01 - abs(r - disc) + 0.5, 0.0, 1.0));
 
     let turn = fract(phase * 37.0 / 360.0 + moving * u.age / (22.0 + phase * 1.7));
-    c = over(c, IVORY, min(1.0, 0.52 + energy * 0.4)
-        * arc(p, w * 0.44, turn + 12.0 / 360.0, 252.0 / 360.0, w * mix(0.0125, 0.022, lit)));
-    c = over(c, accent, min(1.0, 0.45 + energy * 0.4)
-        * arc(p, w * 0.49, turn + 110.0 / 360.0, 128.0 / 360.0, w * 0.015));
+    let inked = smoothstep(0.0, 0.1, drawn);
+    c = over(c, IVORY, inked * min(1.0, 0.52 + energy * 0.4)
+        * arc(p, w * 0.44, turn + 12.0 / 360.0, drawn * 252.0 / 360.0,
+              w * mix(0.0125, 0.022, lit)));
+    c = over(c, accent, inked * min(1.0, 0.45 + energy * 0.4)
+        * arc(p, w * 0.49, turn + 110.0 / 360.0, drawn * 128.0 / 360.0, w * 0.015));
+    let spark = r / (w * 0.07);
+    c = over(c, mix(accent, vec3(1.0), 0.6), burst * exp(-spark * spark));
 
     let ripple = w * 0.5 * (1.0 + flare * 0.5);
     c = over(c, accent, flare * 0.5 * clamp(1.0 - abs(r - ripple), 0.0, 1.0));
