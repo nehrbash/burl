@@ -98,7 +98,7 @@
          (degree (lambda (value)
                    (string-append (temperature-text value unit) unit))))
     (layout-column "weather-view" '((gap . 12))
-      (layout-row "weather-header" '((align . "center") (gap . 20) (padding . #(0 16 0 16)))
+      (layout-row "weather-header" '((align . "center") (gap . 20))
         (layout-column "weather-place" '((gap . 4) (grow . 1) (basis . 0))
           (layout-text "weather-city" (if weather (field weather "city") "Loading...")
                        #:size (size 'extra-large))

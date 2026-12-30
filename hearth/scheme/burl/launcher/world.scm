@@ -465,7 +465,7 @@
 
 ;; The night both rooms share, whose layers sink by their distance as the camera climbs.
 (define (backdrop w)
-  (match (art-rect (get w 'width) (get w 'height))
+  (match (or (call w 'tree 'rect) (art-rect (get w 'width) (get w 'height)))
     ((x y width height)
      (map (lambda (node)
             (let ((node (with node 'order -10)) (shader (assq-ref node 'shader)))

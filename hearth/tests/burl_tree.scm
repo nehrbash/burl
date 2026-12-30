@@ -1,4 +1,4 @@
-(use-modules (burl tree) (srfi srfi-1))
+(use-modules (burl tree) (ice-9 match) (srfi srfi-1))
 (define (check value message) (unless value (error message)))
 (define (near? a b) (< (abs (- a b)) 0.001))
 
@@ -51,16 +51,15 @@
 (check (near? (+ (first start) (/ (third start) 2)) 100) "book does not start at its orb")
 (define end (book-flight-rect (book-ref geometry 'book) '(100 . 200) 1))
 (check (every near? end (book-ref geometry 'book)) "book does not land")
-(define berths
-  (append-map (lambda (left?) (map (lambda (i) (orb-berth geometry left? i 3)) (iota 3)))
-              '(#t #f)))
-(check (every (lambda (at)
-                (and (< 60 (car at) 1860) (< 0 (cdr at) 1080)
-                     (or (< (+ (car at) 60) (first (book-ref geometry 'book)))
-                         (> (- (car at) 60) (+ (first (book-ref geometry 'book))
-                                               (third (book-ref geometry 'book)))))))
-              berths)
-       "an orb hides behind the open book")
+(for-each
+ (match-lambda
+   ((width . height)
+    (match (turned-rect width height 1)
+      ((x _ w _)
+       (check (and (> (+ x (* 0.1648 w)) 60)
+                   (< (+ x (* 0.82 w)) (- (first (book-ref (book-geometry width height) 'book)) 60)))
+              "an orb hides behind the open book")))))
+ '((1920 . 1080) (2560 . 1440) (1440 . 2560)))
 
 (check (not (polyline-path '(1) 31 10 100 50 #f)) "one sample drew a line")
 (define line (polyline-path '(0 10) 31 10 300 50 #f))

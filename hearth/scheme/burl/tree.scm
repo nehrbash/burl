@@ -15,7 +15,7 @@
             mote-base mote-state
             pulse-ms pulse-level bump-ms bump-value
             spatial-next
-            book-geometry book-ref orb-berth
+            book-geometry book-ref turned-rect
             flight-travel flight-tilt flight-unfurl book-flight-rect
             arc-path polyline-path hash-mote
             rgba faded box-node text-node centered-text glyph-node image-node
@@ -212,27 +212,33 @@
 
 ;;; Grimoire
 
-;; Keys: book (x y w h), page (x y w h clear of its engraving) and stage (x y w h the
-;; open book claims, the orbs beside it included).  It stops short of the session roots.
+;; Keys: book (x y w h), page (x y w h clear of its frame) and stage (x y w h whose clicks
+;; the open book takes).  The tree turns aside for it, to the left.
 (define (book-geometry width height)
   (let* ((w (min (* width 0.586) (* height 1.042)))
          (h (/ w 1.5))
-         (x (/ (- width w) 2))
-         (y (max 8 (/ (- (* height 0.85) h) 2)))
-         (q (/ w 1500))
-         (aside (* w 0.16)))
+         (x (- width w (* width 0.035)))
+         (y (/ (- height h) 2))
+         (q (/ w 1500)))
     `((book . (,x ,y ,w ,h))
-      (page . (,(+ x (* 104 q)) ,(+ y (* 72 q)) ,(- w (* 208 q)) ,(- h (* 152 q))))
-      (stage . (,(- x aside) ,(- y 8) ,(+ w (* 2 aside)) ,(+ h 16))))))
+      (page . (,(+ x (* 104 q)) ,(+ y (* 100 q)) ,(- w (* 208 q)) ,(- h (* 200 q))))
+      (stage . (,(- x 8) ,(- y 8) ,(+ w 16) ,(+ h 16))))))
 
-;; (X . Y) where the INDEXth of COUNT orbs floats beside the open book.
-(define (orb-berth geometry left? index count)
-  (match (assq-ref geometry 'book)
+;; The leftmost and rightmost orbs, across the painting.
+(define orbs-from 0.1648)
+(define orbs-to 0.82)
+
+;; The painting TURN of the way, 0..1, to standing left of the open book, seen from aside.
+(define (turned-rect width height turn)
+  (match (art-rect width height)
     ((x y w h)
-     (let* ((step (- index (/ (- count 1) 2)))
-            (out (- (* w 0.092) (* w 0.012 step step))))
-       (cons (if left? (- x out) (+ x w out))
-             (+ y (* h 0.48) (* step h 0.25)))))))
+     (let* ((room (first (assq-ref (book-geometry width height) 'book)))
+            (margin (* 0.072 height))
+            (span (- orbs-to orbs-from))
+            (narrow (min (* 0.72 w) (/ (- room (* 2 margin)) span)))
+            (left (- (/ (- room (* span narrow)) 2) (* orbs-from narrow)))
+            (mix (lambda (from to) (+ from (* turn (- to from))))))
+       (list (mix x left) y (mix w narrow) h)))))
 
 (define (book-ref geometry key) (assq-ref geometry key))
 

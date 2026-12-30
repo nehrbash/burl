@@ -202,7 +202,7 @@
 (dashboard-tick! book 2010)
 (check (equal? (hit book 960 400) "book-stage") "a click mid-flight fell through")
 (settle! book 2020)
-(check (equal? (hit book 420 500) "book-stage") "a click on the cover fell through")
+(check (equal? (hit book 1000 160) "book-stage") "a click on the cover fell through")
 (for-each (lambda (n)
             (let* ((key (ui-field n "key")) (bounds (ui-field n "bounds"))
                    (middle (lambda (at size) (+ (vector-ref bounds at)
@@ -252,7 +252,8 @@
   (count (lambda (i) (dashboard-tick! model (+ from (* i 20))))
          (iota (quotient (- to from) 20))))
 (dashboard-tick! idle 5000)
-(check (< (dirty-ticks idle 5020 9980) 130) "an open book repaints every frame")
+(dirty-ticks idle 5020 7000) ; the tree is still taking hold of it
+(check (< (dirty-ticks idle 7000 11960) 130) "an open book repaints every frame")
 ;; The host accepts a late click on every page.
 (define real (make-dashboard #:config '()))
 (for-each (lambda (name)

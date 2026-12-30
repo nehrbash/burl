@@ -3,7 +3,7 @@
 (define-module (burl ornament)
   #:use-module (hearth theme)
   #:use-module (srfi srfi-1)
-  #:export (ornament-nodes brass brass-border rune-strokes))
+  #:export (ornament-nodes brass brass-border rune-strokes rune-places))
 
 (define (brass opacity)
   (let ((ink (theme-color 'primary)))
@@ -45,8 +45,16 @@
     (#\x ((2.5 0) (2.5 10)) ((0 0) (2.5 4) (5 0)))))
 
 (define (rune-strokes letter)
-  (let ((letter (case letter ((#\k #\q) #\c) ((#\v) #\u) ((#\y) #\j) ((#\z) #\x) (else letter))))
-    (assv-ref runes letter)))
+  (assv-ref runes (rune-letter letter)))
+
+(define (rune-letter letter)
+  (case letter ((#\k #\q) #\c) ((#\v) #\u) ((#\y) #\j) ((#\z) #\x) (else letter)))
+
+;; Where each letter of NAME is in `runes', as book.wgsl numbers them.
+(define (rune-places name)
+  (filter-map (lambda (letter)
+                (list-index (lambda (rune) (eqv? (car rune) (rune-letter letter))) runes))
+              (string->list (string-downcase name))))
 
 (define max-runes 13)
 

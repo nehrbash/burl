@@ -97,6 +97,10 @@
 
 ;; Set while drawing over dark art, which a light scheme's colours vanish into.
 (define kit-dark (make-parameter #f))
+;; The brown of a book's page.
+(define page-palette
+  '(("surfaceContainerLowest" . "1b1412") ("surfaceContainer" . "211916")
+    ("surfaceContainerHigh" . "2b211b") ("surfaceContainerHighest" . "3a2c22")))
 (define (light-surface?) (and light? (not (kit-dark))))
 
 (define (hex->srgb text)
@@ -107,6 +111,7 @@
 
 (define (srgb name)
   (or (hex->srgb (assoc-ref fixed-palette name))
+      (and (kit-dark) (hex->srgb (assoc-ref page-palette name)))
       (hex->srgb (assoc-ref (if (and light? (kit-dark)) '() palette) name))
       (hex->srgb (assoc-ref default-palette name))
       (error "Unknown settings colour" name)))

@@ -5,7 +5,8 @@
 // image0 cloud frames (8x4), image1 scenery (two 768px ruins, then a 512px cloud above a
 // 256px planet).
 // params[0] 1 to hold the clock still, 1 for the veil, 1 when `progress` is the camera:
-// 0 at the tree, 1 and more in the sky.
+// 0 at the tree, 1 and more in the sky; then how far left the tree has moved, in pixels,
+// which every layer follows by its nearness.
 // params[1] the painting's place in logical pixels: x, y, width, height.
 
 const TAU: f32 = 6.28318530718;
@@ -128,6 +129,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let p = uv * screen;
     let w = screen.x;
     let climb = CLIMB * screen.y * pan;
+    let turn = u.params[0].w;
 
     // The gradients differ by little, so blending them shows no edge on the way up.
     let edge = vec3(0.067, 0.071, 0.106);
@@ -136,9 +138,9 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
                    clamp((uv.y - 0.45) / 0.55, 0.0, 1.0));
     let sky = night(uv.y);
     var c = mix(mix(room, sky, 0.58), sky, pan);
-    c = stars(c, p - vec2(0.0, climb * 0.04), t);
+    c = stars(c, p - vec2(-0.03 * turn, climb * 0.04), t);
     c = scenery(c, p, screen * vec2(0.82, 0.06 + 0.98 * pan)
-                    + vec2(-1.2 * sway(t, 243.0), 3.0 * sway(t, 180.0)),
+                    + vec2(-1.2 * sway(t, 243.0) - 0.06 * turn, 3.0 * sway(t, 180.0)),
                 w * 0.11, 18.0 - 0.4 * sway(t, 209.0), vec3(1536.0, 512.0, 256.0), false,
                 0.35, 1.0);
 
@@ -147,17 +149,17 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         c = over(c, clouds(uv - vec2(0.0, pan * 0.5), t, 0.65), 0.2 * (1.0 - pan));
         let left = w * 0.68 * (1.0 - 0.035 * sway(t, 52.0));
         let right = w * 0.63 * (1.0 - 0.035 * sway(t, 54.0));
-        c = scenery(c, p, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0),
+        c = scenery(c, p, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0) - 0.20 * turn,
                                                             3.0 * sway(t, 184.0) + climb * 0.78),
                     w * 0.40, -8.0 - 0.4 * sway(t, 214.0), vec3(0.0, 0.0, 768.0), false, 0.6, 1.0);
-        c = scenery(c, p, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0),
+        c = scenery(c, p, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0) - 0.20 * turn,
                                                            3.0 * sway(t, 196.0) + climb * 0.80),
                     w * 0.30, 10.0 - 0.4 * sway(t, 228.0), vec3(768.0, 0.0, 768.0), false, 0.66,
                     1.0);
-        c = scenery(c, p, screen * vec2(-0.26, 0.42) + vec2(0.0, climb * 0.88)
+        c = scenery(c, p, screen * vec2(-0.26, 0.42) + vec2(-0.32 * turn, climb * 0.88)
                         + screen * 0.008 * vec2(-sway(t, 105.0), sway(t, 84.0)),
                     left, -9.0, vec3(1536.0, 0.0, 512.0), false, 0.62, 0.92);
-        c = scenery(c, p, screen * vec2(0.68, 0.40) + vec2(0.0, climb * 0.88)
+        c = scenery(c, p, screen * vec2(0.68, 0.40) + vec2(-0.32 * turn, climb * 0.88)
                         + screen * 0.008 * vec2(sway(t, 108.0), sway(t, 86.0)),
                     right, 12.0, vec3(1536.0, 0.0, 512.0), true, 0.62, 0.92);
         c = ground(c, p - vec2(0.0, climb), screen, art_place());

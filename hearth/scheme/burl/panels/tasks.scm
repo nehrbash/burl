@@ -107,9 +107,10 @@
 (define-record-type <tasks-ui>
   (%make-tasks-ui client tab expanded selected project-open? editors field areas
                   numbers row-numbers area-numbers targets actions rows nav scroll now closed?
-                  grown noted)
+                  grown noted page-width)
   tasks-ui?
   (client client)
+  (page-width page-width set-page-width!) ; what the tabs have, across
   (tab tab set-tab!)
   (expanded expanded set-expanded!)
   (selected selected set-selected!)
@@ -136,7 +137,7 @@
 
 (define* (make-tasks-ui #:optional (now-ms (panel-wall-ms)))
   (%make-tasks-ui (make-agenda-client) "tasks" '() 0 #f '() #f '() '() '(0) '(0) '() '() '() '()
-                  0 now-ms #f '() #f))
+                  0 now-ms #f '() #f (- panel-width 52)))
 
 (define (state model) (agenda-client-state (client model)))
 
@@ -732,7 +733,7 @@
                               (cons (act (string-append "tab-" (car entry)) `(tab ,(car entry)))
                                     (cdr entry)))
                             tabs)
-                       (string-append "tasks-tab-" (tab model)) (- panel-width 52))
+                       (string-append "tasks-tab-" (tab model)) (page-width model))
             (and problem (layout-text "tasks-problem" problem #:color (theme-color 'danger)
                                       #:overflow "wrap"))
             (if (positive? (scroll model))
@@ -754,7 +755,9 @@
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
         panel-start! panel-visible! panel-input! panel-input-stale? panel-tick! panel-closed?
-        panel-show-tab!)
+        panel-show-tab! panel-embed!)
+;; Drawn as the page of a book, whose margins replace the panel's.
+(define (panel-embed! model _x _y width _height) (set-page-width! model width))
 (define (panel-show-tab! model name send!)
   (show-tab! model name (panel-send-to send! "agenda")))
 (define (make-panel _name) (make-tasks-ui))

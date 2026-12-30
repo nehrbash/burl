@@ -134,7 +134,7 @@
          (degrees (and celsius
                        (inexact->exact
                         (ceiling (if (fahrenheit? model) (+ 32 (* 1.8 celsius)) celsius))))))
-    (card key 400 160
+    (card key 471 160
           (gauge (string-append key "-badge") 14 14 56 -90 360 usage color)
           (glyph-node (string-append key "-icon") 14 14 56 56 icon 22 color)
           (text-node (string-append key "-title") 84 20 170 22 title (font 'large) color)
@@ -149,15 +149,15 @@
           (rounded-rect (string-append key "-bar") 20 134 180 8 4 (faded color 0.18))
           (rounded-rect (string-append key "-level") 20 134
                         (* 180 (clamp (/ (or celsius 0) 100) 0 1)) 8 4 tone)
-          (text-node (string-append key "-usage-label") 300 20 80 16 "Usage"
+          (text-node (string-append key "-usage-label") 371 20 80 16 "Usage"
                      (font 'small) (theme-color 'text-muted))
-          (gauge (string-append key "-dial") 276 44 104 -90 360 usage color)
-          (centered-text (string-append key "-usage") 276 44 104 104 (percent usage)
+          (gauge (string-append key "-dial") 347 44 104 -90 360 usage color)
+          (centered-text (string-append key "-usage") 347 44 104 104 (percent usage)
                          (font 'extra-large) color))))
 
 (define (ring-card key title icon used total color extra)
   (let ((fraction (and used total (> total 0) (/ used total))))
-    (card key 270 210
+    (card key 270 220
           (glyph-node (string-append key "-icon") 14 12 26 26 icon 20 color #:filled? #t)
           (text-node (string-append key "-title") 48 15 190 22 title (font 'large)
                      (theme-color 'text))
@@ -303,7 +303,7 @@
 (define (performance-nodes model)
   (let ((shown (cards model)))
     (list->vector
-     (layout-column "perf-panel" '((width . 840) (gap . 12))
+     (layout-column "perf-panel" '((width . 954) (gap . 12))
        (cond
          ((failure model)
           (layout-text "perf-error" (failure model) #:color (art-color 'danger)))
