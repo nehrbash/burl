@@ -1,9 +1,10 @@
-;; Every workspace's limb at once, grown out of its card on the bar with each window set into
-;; it, and vines that twine round the chosen window's preview: the window switcher for a
-;; held Alt+Tab, or left open to browse.
+;; Every workspace's limb at once, grown out of its card on the bar with a picture of each
+;; window hung from it, and one that arches over and round the chosen window's: the window
+;; switcher for a held Alt+Tab, or left open to browse.
 (define-module (burl panels canopy)
   #:declarative? #f
   #:use-module (burl hypr-ipc)
+  #:use-module (burl ornament)
   #:use-module (burl panel-kit)
   #:use-module (burl panels switcher)
   #:use-module (burl panels workspace)
@@ -64,24 +65,25 @@
 (define edge-gap 56)
 (define grow-ms 620)
 (define settle-ms 400)
-(define vines-ms 1500)
+(define arch-ms 1700)
 
 ;; The top and height of the band each of COUNT limbs ends in on a screen HEIGHT tall, the
-;; whole crown above the middle, where the cards are.
+;; whole crown below the arch.
 (define (bands count height)
-  (let ((band (min 128 (/ (- height (* 2 edge-gap)) (max 1 count)))))
-    (values (max edge-gap (- (* 0.4 height) (/ (* band count) 2))) band)))
+  (let ((top (max edge-gap (* 0.15 height))))
+    (values top (min 134 (/ (- height top 20) (max 1 count))))))
 
 ;; How far out the bough in ROW of COUNT starts to bear windows: the middle ones furthest.
 (define (crown-reach row count room)
-  (* (min 150 (* 0.12 room)) (sin (* 3.1416 (/ (+ row 1/2) (max 1 count))))))
+  (* (min 230 (* 0.2 room)) (sin (* 3.1416 (/ (+ row 1/2) (max 1 count))))))
 
 ;; How far along the limb of workspace NAME each of its COUNT windows is, and how long the
-;; limb is, OUT further than it need be and with ROOM across for the last window.
-(define (limb-span name count out room)
+;; limb is, which ends DROP from its root, OUT further than it need be and with ROOM across for the last window.
+(define (limb-span name count out drop room)
   (let* ((seed (bough-seed name))
-         (start (+ 210 out (* 50 (random-at (+ seed 5)))))
-         (step (min 146 (/ (- room bar-width start) (max 1 (- count 1)))))
+         ;; Where it has settled, which takes a limb with far to fall longer.
+         (start (+ 235 out (max 0 (- (* 0.9 drop) 280)) (* 50 (random-at (+ seed 5)))))
+         (step (min 205 (/ (- room bar-width start) (max 1 (- count 1)))))
          (alongs (map (lambda (i)
                         (+ start (* i step) (* (min 16 (/ step 5)) (random-at (+ seed (* i 31))))))
                       (iota count))))
@@ -89,14 +91,15 @@
 
 ;; The height of a limb ALONG it, from ROOT at the bar to END; limb.wgsl has the same curve.
 (define (limb-y root end length along)
-  (let ((t (max 0 (min 1 (/ (+ along limb-inset) (+ length limb-inset) 0.8)))))
+  (let ((t (max 0 (min 1 (/ (+ along limb-inset) (min (max 280 (* 0.9 (abs (- end root))))
+                                                            (* 0.75 (+ length limb-inset))))))))
     (+ root (* (- end root) t t (- 3 (* 2 t))))))
 
 ;;; State
 
 (define-record-type <canopy>
   (%make-canopy boughs places windows recent selected viewport shaders? icons previews send started
-                arrived hold steps dispatch closed?)
+                arrived hold steps dispatch closed? thumbs)
   canopy?
   (boughs canopy-boughs)
   (places places)                       ; workspace names to the middles of their cards
@@ -113,7 +116,9 @@
   (hold hold set-hold!)                 ; the file a held Alt+Tab writes, or #f
   (steps steps set-steps!)              ; how many of its steps have been taken
   (dispatch dispatch)
-  (closed? canopy-closed? set-closed!))
+  (closed? canopy-closed? set-closed!)
+  ;; Apart from `previews': a small picture of every window, and a large one of one.
+  (thumbs thumbs))
 
 ;;; hyprland/actions.lua writes "HELD STEPS" to this file, as a second press or the
 ;;; release of Alt cannot reach the panel through its host.
@@ -146,7 +151,7 @@
                   (match recent (() #f) ((only) only) ((_ previous . _) previous))
                   #f #f
                   (if lookup (make-app-icons lookup) (make-app-icons))
-                  (make-previews) #f #f '() hold 1 dispatch #f)))
+                  (make-previews) #f #f '() hold 1 dispatch #f (make-previews "thumbs"))))
 
 (define (viewport model) (or (measured-viewport model) '(1280 . 720)))
 
@@ -183,15 +188,44 @@
 
 ;;; Layout
 
-(define (preview-size model)
-  (let* ((width (car (viewport model)))
-         (card (min 1000 (* 0.4 width))))
-    (and (>= width 1200)
-         (cons (inexact->exact (round card)) (inexact->exact (round (+ 46 (* card 0.58))))))))
+;; Whether there is room for the arch and the preview in it.
+(define (arched? model) (>= (car (viewport model)) 1200))
+
+;; The capture worker takes no fractions, nor 1024.0.
+(define (whole number) (inexact->exact (round number)))
+
+;; The size of WINDOW's picture within WIDTH by HEIGHT, from its last capture or its own size.
+(define (picture-size image window width height)
+  (match (cond (image (cons (assq-ref image 'width) (assq-ref image 'height)))
+               ((assq-ref window 'size)
+                => (match-lambda (#((? positive? w) (? positive? h)) (cons w h)) (_ #f)))
+               (else #f))
+    ((w . h) (let ((scale (min (/ width w) (/ height h))))
+               (cons (max 16 (whole (* scale w))) (max 16 (whole (* scale h))))))
+    (_ (picture-size '((width . 16) (height . 9)) #f width height))))
+
+;; The most the preview's picture may take up inside the arch.
+(define (preview-box model)
+  (match (viewport model)
+    ((width . height) (cons (min 1000 (whole (* 0.32 width))) (min 640 (whole (* 0.4 height)))))))
+
+(define mat 22)                         ; between a preview and its frame, for the filigree
+
+;; Its left, top, width and height with the frame, in the middle of arch.png's opening.
+(define (preview-place model)
+  (match (viewport model)
+    ((width . height)
+     (let* ((window (selected-window model)) (box (preview-box model))
+            (size (picture-size (previews-image (previews model) "window" (assq-ref window 'id))
+                                window (car box) (cdr box)))
+            (w (+ (car size) (* 2 mat))) (h (+ (cdr size) (* 2 mat))))
+       (list (round (- (+ bar-width (* 0.7 (- width bar-width))) (/ w 2)))
+             (round (- (* 0.52 height) (/ h 2)))
+             w h)))))
 
 (define (bough-room model)
-  (let ((card (preview-size model)))
-    (- (car (viewport model)) (if card (+ (car card) (* 3 edge-gap)) 0) 90)))
+  (let ((width (car (viewport model))))
+    (if (arched? model) (- (* 0.47 width) 80) (- width 90))))
 
 ;; Where the bar has the card of workspace NAME, or about there.
 (define (card-y model name)
@@ -199,6 +233,9 @@
        (or (assoc-ref (places model) name)
            (let ((number (string->number name)))
              (+ 154 (* 78 (- (min (or number 7) 8) 1)))))))
+
+;; Whether a BAND is tall enough to hang pictures in.
+(define (hung? band) (>= band 92))
 
 ;; Per card on the bar, windows or none: (NAME FIRST-INDEX END BAND TIPS ROOT LENGTH), the
 ;; tips as (X Y).
@@ -216,9 +253,12 @@
             (() '())
             ((name . more)
              (let ((count (length (or (assoc-ref boughs name) '())))
-                   (root (card-y model name)) (end (+ top (* band (+ row 1/2)))))
+                   (root (card-y model name))
+                   ;; Its pictures hang below it.
+                   (end (+ top (* band row) (if (hung? band) 20 (/ band 2)))))
                (call-with-values
-                   (lambda () (limb-span name count (crown-reach row rows room) room))
+                   (lambda () (limb-span name count (crown-reach row rows room)
+                                         (abs (- end root)) room))
                  (lambda (alongs length)
                    (cons (list name first end band
                                (map (lambda (along)
@@ -226,6 +266,19 @@
                                     alongs)
                                root length)
                          (loop more (+ first count) (+ row 1)))))))))))))
+
+;; The most a hung picture may take up, or #f when the limbs are too crowded for any.
+(define (thumb-box model)
+  (match (placed-boughs model)
+    (() #f)
+    ((and placed ((_ _ _ band . _) . _))
+     (let* ((gaps (append-map (lambda (limb)
+                                (let ((xs (map first (fifth limb))))
+                                  (map - (cdr xs) (drop-right xs 1))))
+                              placed))
+            (height (min (- band 46) (* 9/16 (- (fold min 178 gaps) 14)))))
+       (and (hung? band) (>= height 40)
+            (cons (whole (* 16/9 height)) (whole height)))))))
 
 ;; The limbs that bear windows, which `canopy-tips' numbers.
 (define (placed-boughs model)
@@ -314,74 +367,162 @@
              (limb-node (format #f "canopy-sap-~a" chosen) 1 limb row 2
                         (first (list-ref (fifth limb) (- chosen (second limb)))) #t #f)))
       limbs (iota (length limbs))))))
-;; The vines that leave the trunk above and below the cards and twine round the preview.
-(define (vine-nodes model)
-  (match (and (canopy-selected model) (preview-size model))
+;; The limb that arches over the crown from the trunk and round the preview.
+(define (arch-nodes model)
+  (match (viewport model)
     ((width . height)
-     (let* ((left (preview-left model width)) (top (preview-top model height))
-            (placed (limbs model))
-            (cards (map sixth placed))
-            (across (min (car (viewport model)) (+ left width 70)))
-            (low (+ (apply max cards) 46))
-            ;; Above the crown, and through the gap between boughs nearest the straight way.
-            (over (- (- (third (car placed)) (/ (fourth (car placed)) 2)) 12))
-            (under (let ((way (+ (* 0.7 low) (* 0.3 (+ top height)))))
-                     (fold (lambda (bough best)
-                             (let ((gap (+ (third bough) (/ (fourth bough) 2) -4)))
-                               (if (< (abs (- gap way)) (abs (- best way))) gap best)))
-                           over placed)))
-            (accent (theme-color 'primary)))
-       `(((key . "canopy-vines") (kind . "shader") (order . -1)
-          (shader . ((name . "wreath.wgsl") (images . #("woodland/ivy.png"))
-                     (params . ,(list->vector
-                                 (map exact->inexact
-                                      ;; Clear of the preview, and of the title along its foot.
-                                      (list (- left 14) (- top 14) (+ width 28) (+ height 40)
-                                            bar-width (- (apply min cards) 48)
-                                            bar-width low
-                                            11 (if (ambient?) 1 0) over under
-                                            (vector-ref accent 0) (vector-ref accent 1)
-                                            (vector-ref accent 2) 0))))
-                     (fps . ,(if (ambient?) 20 0))
-                     (progress . ((from . ,(if (pk-motion?) 0 1)) (to . 1) (ms . ,vines-ms)
-                                  (easing . "in_out_cubic")))))
-          (layout . ((position . "absolute") (left . 0) (top . 0)
-                     (width . ,across) (height . ,(cdr (viewport model)))))))))
-    (_ '())))
+     (if (not (and (arched? model) (selected-window model)))
+         '()
+         (let ((accent (theme-color 'primary)) (alive (if (ambient?) 1 0)))
+           `(((key . "canopy-arch") (kind . "shader") (order . -1)
+              (shader . ((name . "arch.wgsl")
+                         (images . #("woodland/arch.png" "woodland/arch-growth.png"))
+                         (params . ,(list->vector
+                                     (map exact->inexact
+                                          `(0 0 ,(- width bar-width) ,height
+                                            ,(- (first (preview-place model)) bar-width)
+                                            ,@(cdr (preview-place model))
+                                            11 ,alive 0 0
+                                            ,(vector-ref accent 0) ,(vector-ref accent 1)
+                                            ,(vector-ref accent 2) 0))))
+                         (fps . ,(* 20 alive))
+                         (progress . ((from . ,(if (pk-motion?) 0 1)) (to . 1) (ms . ,arch-ms)
+                                      (easing . "in_out_cubic")))))
+              (layout . ((position . "absolute") (left . ,bar-width) (top . 0)
+                         (width . ,(- width bar-width)) (height . ,height))))))))))
 
-;; Midway between the longest bough and the screen's far edge.
-(define (preview-left model width)
-  (let ((reach (+ bar-width -40 (fold max 0 (map seventh (limbs model)))))
-        (screen (car (viewport model))))
-    (min (- screen width (* 2 edge-gap))
-         (max reach (round (+ reach (/ (- screen reach width) 2)))))))
+(define (at left top width height)
+  `(layout . ((position . "absolute") (left . ,left) (top . ,top)
+              (width . ,width) (height . ,height))))
 
-(define (preview-top model height)
-  (round (/ (- (cdr (viewport model)) height) 2)))
+;; The picture of a window, IMAGE or its ICON until there is one, in a box at LEFT TOP.
+(define (picture-nodes key image icon left top width height order opacity)
+  (cons `((key . ,(string-append key "-ground")) (kind . "rect") (order . ,order)
+          (color . ,(theme-color 'background)) ,(at left top width height))
+        (cond
+         (image `(((key . ,(string-append key "-picture")) (kind . "image") (order . ,(+ order 1))
+                   (image . ,(preview-source image)) (color . ,(vector 1.0 1.0 1.0 opacity))
+                   ,(at left top width height))))
+         ((pair? icon)
+          (let ((side (round (* 0.4 (min width height)))))
+            `(((key . ,(string-append key "-stand-in")) (kind . "image") (order . ,(+ order 1))
+               (image . ,icon) (color . #(1.0 1.0 1.0 0.7))
+               ,(at (+ left (round (/ (- width side) 2))) (+ top (round (/ (- height side) 2)))
+                    side side)))))
+         (else '()))))
+
+;; What runes spell a CLASS such as app.zen_browser.zen: its last part.
+(define (rune-name class) (last (string-split class #\.)))
 
 (define (preview-nodes model)
-  (let ((size (preview-size model)) (window (selected-window model)))
-    (if (not (and size window))
+  (let ((window (selected-window model)) (key "canopy-preview"))
+    (if (not (and window (arched? model)))
         '()
-        (match size
-          ((width . height)
-           (let ((class (assq-ref window 'class)))
-             (match (preview-card "canopy-preview" width height #:selected? #t
-                                  #:image (previews-image (previews model) "window"
-                                                          (assq-ref window 'id))
-                                  #:icon (app-icon (icons model) class)
-                                  #:title (assq-ref window 'title)
-                                  #:detail (let ((number (string->number (assq-ref window 'workspace))))
-                                             (if (and number (exact-integer? number) (positive? number))
-                                                 (format #f "~@r" number)
-                                                 (assq-ref window 'workspace))))
-               ((card . parts)
-                (cons `((key . "canopy-preview") (kind . "group") (order . -2)
-                        (layout . ((position . "absolute")
-                                   (left . ,(preview-left model width))
-                                   (top . ,(preview-top model height))
-                                   (width . ,width) (height . ,height))))
-                      parts)))))))))
+        (match (preview-place model)
+          ((left top width height)
+           (let* ((class (assq-ref window 'class))
+                  (icon (app-icon (icons model) class))
+                  (number (string->number (assq-ref window 'workspace)))
+                  (place (if (and number (exact-integer? number) (positive? number))
+                             (format #f "~@r" number)
+                             (assq-ref window 'workspace)))
+                  (plate (lambda (suffix style . children)
+                           (apply layout-row (string-append key suffix)
+                                  `((shrink . 1) (align . "center") (justify . "center") ,@style)
+                                  (list `((key . ,(string-append key suffix "-bg")) (kind . "rect")
+                                          (order . -1) (color . ,(theme-color 'surface)) (radius . 6)
+                                          ,(brass-border 0.6)
+                                          (layout . ((position . "absolute") (left . 0) (top . 0)
+                                                     (right . 0) (bottom . 0)))))
+                                  children))))
+             (append
+              (list `((key . ,key) (kind . "group") (order . -2) ,(at left top width height)))
+              (map
+               (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
+               (append
+                (list `((key . ,(string-append key "-frame")) (kind . "rect") (order . -1)
+                        (color . ,(theme-color 'surface)) (radius . 12) ,(brass-border 0.7)
+                        ,(at 0 0 width height)))
+                (picture-nodes key (previews-image (previews model) "window" (assq-ref window 'id))
+                               icon mat mat (- width (* 2 mat)) (- height (* 2 mat)) 0 1.0)
+                (ornament-nodes key "canopy-preview-ornament" (rune-name class) #:crest? #f)
+                ;; Set into the frame's edges: the numeral as on its card, and the title.
+                (map (lambda (node)
+                       (if (equal? (assq-ref node 'key) (string-append key "-head"))
+                           (acons 'order 3 node) node))
+                     (layout-column (string-append key "-head")
+                                    `((position . "absolute") (left . 0) (top . -13) (width . ,width)
+                                      (align . "center"))
+                       (plate "-place" '((min_width . 44) (padding . #(3 12 3 12)))
+                              (layout-text (string-append key "-numeral") place
+                                           #:size (theme-font-size 'normal)
+                                           #:color (theme-color 'primary)))))
+                (map (lambda (node)
+                       (if (equal? (assq-ref node 'key) (string-append key "-foot"))
+                           (acons 'order 3 node) node))
+                     (layout-column (string-append key "-foot")
+                                    `((position . "absolute") (left . 0) (top . ,(+ height 10))
+                                      (width . ,width) (align . "center"))
+                       (plate "-name" `((max_width . ,(- width 40)) (gap . 10) (padding . #(7 16 7 16)))
+                              (if (pair? icon)
+                                  (layout-image (string-append key "-icon") icon
+                                                #:style '((width . 22) (height . 22) (shrink . 0)))
+                                  '())
+                              (layout-text (string-append key "-title") (assq-ref window 'title)
+                                           #:size (theme-font-size 'normal)))))))))))))) 
+
+(define (above-medal nodes) (cons (acons 'order 4 (car nodes)) (cdr nodes)))
+(define medal 34)                       ; of the icon a picture hangs from
+
+;; Window INDEX as a button: its picture hung from its limb at X Y by its icon, with its title.
+(define (hung-slot model index window x y box)
+  (let* ((key (format #f "canopy-window-~a" index)) (lit? (eqv? index (canopy-selected model)))
+         (part (lambda (suffix) (string-append key suffix)))
+         (class (assq-ref window 'class)) (icon (app-icon (icons model) class))
+         (image (previews-image (thumbs model) "window" (assq-ref window 'id)))
+         (width (car box)) (height (cdr box)) (drop (+ (/ medal 2) 5))
+         (size (picture-size image window width height))
+         (left (round (/ (- width (car size)) 2)))
+         (inset (/ (- medal 22) 2)))
+    (cons
+     `((key . ,key) (kind . "group") (input . #t) (input_role . "button") (order . 2)
+       (states . ((pressed . ((offset . #(0 1))))))
+       ,(at (round (- x (/ width 2))) (round (- y (/ medal 2))) width (+ drop height 22)))
+     (map
+      (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
+      (pk-arriving
+       (layout-column (part "-body") `((width . ,width) (height . ,(+ drop height 22)))
+         (picture-nodes key image #f left drop (car size) (cdr size) 0 (if lit? 1.0 0.82))
+         (list `((key . ,(part "-rim")) (kind . "rect") (order . 2) (color . #(0 0 0 0)) (radius . 3)
+                 (border . ((width . ,(if lit? 2 1)) (color . ,(brass (if lit? 1.0 0.5)))))
+                 ,(at (- left 2) (- drop 2) (+ (car size) 4) (+ (cdr size) 4)))
+               `((key . ,(part "-medal")) (kind . "rect") (order . 3) (radius . ,(/ medal 2))
+                 (color . ,(theme-color (if lit? 'primary-soft 'surface)))
+                 (border . ((width . ,(if lit? 2 1)) (color . ,(brass (if lit? 1.0 0.7)))))
+                 ,(at (/ (- width medal) 2) 0 medal medal)))
+         (if (pair? icon)
+             (list `((key . ,(part "-icon")) (kind . "image") (order . 4) (image . ,icon)
+                     (color . #(1.0 1.0 1.0 1.0))
+                     ,(at (+ (/ (- width medal) 2) inset) inset 22 22)))
+             (above-medal (layout-column (part "-initial")
+                            `((position . "absolute") (left . ,(/ (- width medal) 2)) (top . 0)
+                              (width . ,medal) (height . ,medal) (align . "center")
+                              (justify . "center"))
+               (layout-text (part "-letter")
+                            (string-upcase (string-take (if (string-null? class) "?" class) 1))))))
+         (layout-column (part "-foot")
+                        `((position . "absolute") (left . 0) (top . ,(+ drop (cdr size) 3))
+                          (width . ,width) (align . "center"))
+           (layout-column (part "-plate") `((max_width . ,width) (padding . #(1 8 1 8)))
+             (layout-fill (part "-plate-bg") (tint 'surface (if lit? 1.0 0.85)) #:radius 6)
+             (layout-text (part "-title") (window-label window) #:size (theme-font-size 'small)))))
+       (not (memv index (arrived model))))))))
+
+(define (window-label window)
+  (let ((class (assq-ref window 'class)) (title (assq-ref window 'title)))
+    (cond ((not (string-null? title)) title)
+          ((not (string-null? class)) class)
+          (else "Window"))))
 
 ;; Light behind the wood round the chosen window, and over the card its bough grows from.
 (define (disc key x y size order . fields)
@@ -393,6 +534,7 @@
 ;; the card that its limb grows from.
 (define (setting-nodes model)
   (define tips (canopy-tips model))
+  (define box (thumb-box model))
   (define (rim width opacity)
     `(border . ((width . ,width) (color . ,(with-alpha (theme-color 'primary) opacity)))))
   (append-map
@@ -404,7 +546,8 @@
               (stop (lambda (at alpha) (vector at (with-alpha (theme-color 'primary) alpha)))))
           (append
            (if lit?
-               (list (disc (key "halo") x y 190 1 '(color . #(1.0 1.0 1.0 1.0))
+               (list (disc (key "halo") x (if box (+ y 22 (/ (cdr box) 2)) y)
+                           (if box (* 1.9 (car box)) 190) 1 '(color . #(1.0 1.0 1.0 1.0))
                            `(gradient . ((kind . "radial")
                                          (stops . ,(vector (stop 0 0.5) (stop 0.35 0.34)
                                                            (stop 0.65 0.09) (stop 1 0))))))
@@ -414,9 +557,11 @@
                        (layout . ((position . "absolute") (left . 7) (width . 42) (height . 70)
                                   (top . ,(- (sixth (list-ref (placed-boughs model) row)) 44))))))
                '())
-           (list (disc (key "setting") x y 66 1 '(color . #(0.012 0.008 0.005 1.0))
-                       (rim 2 (if lit? 1 0.6)))
-                 (disc (key "rim") x y 58 3 '(color . #(0 0 0 0)) (rim 1 (if lit? 0.9 0.3)))))))))
+           (if box
+               '()
+               (list (disc (key "setting") x y 66 1 '(color . #(0.012 0.008 0.005 1.0))
+                           (rim 2 (if lit? 1 0.6)))
+                     (disc (key "rim") x y 58 3 '(color . #(0 0 0 0)) (rim 1 (if lit? 0.9 0.3))))))))))
    (arrived model)))
 (define backdrop-key "canopy-backdrop")
 
@@ -424,7 +569,7 @@
   (match (viewport model)
     ((width . height)
      (let* ((placed (placed-boughs model))
-            (chosen (canopy-selected model))
+            (chosen (canopy-selected model)) (box (thumb-box model))
             (plates? (or (null? placed) (>= (fourth (car placed)) 110))))
        (list->vector
         (cons
@@ -441,21 +586,20 @@
                 (append
                  (if (shaders? model)
                      (map list (cons (trunk-node model)
-                                     (append (limb-nodes model) (vine-nodes model))))
+                                     (append (limb-nodes model) (arch-nodes model))))
                      '())
                  (map list (setting-nodes model))
                  (map (lambda (index window tip)
-                        (let ((class (assq-ref window 'class)) (title (assq-ref window 'title))
-                              (lit? (eqv? index chosen)))
-                          (bough-slot (format #f "canopy-window-~a" index)
-                                      (cond ((not (string-null? title)) title)
-                                            ((not (string-null? class)) class)
-                                            (else "Window"))
+                        (let ((class (assq-ref window 'class)) (lit? (eqv? index chosen)))
+                          (if box
+                              (hung-slot model index window (first tip) (second tip) box)
+                              (bough-slot (format #f "canopy-window-~a" index)
+                                      (window-label window)
                                       class (app-icon (icons model) class)
                                       (first tip) (second tip)
                                       #:lit? lit? #:away? (not (memv index (arrived model)))
                                       #:above? (< (second tip) (sixth (list-ref placed (third tip))))
-                                      #:plate? (or plates? lit?))))
+                                      #:plate? (or plates? lit?)))))
                       (iota (length (canopy-windows model))) (canopy-windows model)
                       (canopy-tips model))
                  (list (preview-nodes model)))))))))))
@@ -520,12 +664,23 @@
         (- 1 (/ (expt (* 2 (- 1 grown)) 1/3) 2)))))
 
 (define (stream! model now)
-  (let ((size (preview-size model)) (window (selected-window model)))
-    (when (and size window (send-proc model) (not (canopy-closed? model)))
-      (let ((box (card-preview-box (car size) (cdr size))))
-        (previews-stream! (previews model) (send-proc model) now
-                          #:selected (assq-ref window 'id)
-                          #:width (car box) #:height (cdr box))))))
+  (let ((window (selected-window model)) (send (send-proc model)) (box (thumb-box model))
+        (ids (delete "" (map (lambda (window) (assq-ref window 'id)) (canopy-windows model)))))
+    (when (and window send (not (canopy-closed? model)))
+      (when (arched? model)
+        (match (preview-box model)
+          ;; More than it is drawn at, for a scaled screen.
+          ((width . height)
+           (previews-stream! (previews model) send now #:selected (assq-ref window 'id)
+                             #:width (min 1024 (* 2 width)) #:height (min 1024 (* 2 height))))))
+      (when box
+        ;; Every window at once, then each in its turn.
+        (let ((blank (remove (lambda (id) (previews-settled? (thumbs model) `(("window" . ,id)))) ids))
+              (width (* 2 (car box))) (height (* 2 (cdr box))))
+          (if (pair? blank)
+              (previews-request! (thumbs model) send #:windows blank #:width width #:height height)
+              (previews-stream! (thumbs model) send now #:others ids
+                                #:width width #:height height)))))))
 
 (define (canopy-tick! model now)
   (unless (or (started model) (not (measured-viewport model))) (set-started! model now))
@@ -562,10 +717,10 @@
          "name"))
 (define (panel-nodes model) (canopy-nodes model))
 (define (panel-data _model) '((sensitive . #t) (surface . "canopy")))
-(define (panel-worker-specs _model) (list (previews-worker-spec)))
+(define (panel-worker-specs _model) (list (previews-worker-spec) (previews-worker-spec "thumbs")))
 (define (panel-start! model send!) (set-send! model send!))
-(define (panel-message! model _worker message _send!)
-  (previews-message! (previews model) message))
+(define (panel-message! model worker message _send!)
+  (previews-message! (if (equal? worker "thumbs") (thumbs model) (previews model)) message))
 (define (panel-activate! model key _send!) (canopy-activate! model key))
 (define (panel-input! model message _channel _epoch _applied _sequence _send!)
   (canopy-input! model message))

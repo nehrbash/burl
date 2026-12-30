@@ -58,6 +58,7 @@
                      (workspace . ,(if (string-prefix? "special:" workspace)
                                        (substring workspace 8)
                                        workspace))
+                     (size . ,(field client "size"))
                      (history . ,(if (and (integer? history) (>= history 0))
                                      history
                                      (expt 2 31)))))))
@@ -78,9 +79,10 @@
 ;;; Previews
 
 (define-record-type <previews>
-  (%make-previews images settled pending serial failed selected selected-at other-at
+  (%make-previews worker images settled pending serial failed selected selected-at other-at
                   cursor retried-at)
   previews?
+  (worker worker)                       ; the name of the one asked
   (images images set-images!)
   (settled settled set-settled!)
   (pending previews-pending set-pending!)
@@ -93,11 +95,12 @@
   (cursor cursor set-cursor!)
   (retried-at retried-at set-retried-at!))
 
-(define (make-previews) (%make-previews '() '() #f 0 '() #f #f #f 0 #f))
+(define* (make-previews #:optional (worker "previews"))
+  (%make-previews worker '() '() #f 0 '() #f #f #f 0 #f))
 (define (previews-pending? previews) (and (previews-pending previews) #t))
 
-(define (previews-worker-spec)
-  (panel-worker "previews" "hearth-capture" #("--previews")))
+(define* (previews-worker-spec #:optional (name "previews"))
+  (panel-worker name "hearth-capture" #("--previews")))
 
 ;; The PNG bytes each of COUNT previews may take so the scene stays within the
 ;; renderer's message limit, should the worker have to answer inline.
@@ -118,7 +121,7 @@
            (set-pending! previews id)
            (catch #t
              (lambda ()
-               (send! "previews"
+               (send! (worker previews)
                       `((type . "capture") (request_id . ,id)
                         (windows . ,(list->vector windows))
                         (outputs . ,(list->vector outputs))

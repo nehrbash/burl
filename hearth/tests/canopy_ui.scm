@@ -55,6 +55,16 @@
   (check (and (canopy-closed? model) (sent-to? "0xa")) "letting go of Alt does not switch")
   (check (not (file-exists? hold)) "the next plain opening would switch at once"))
 
+;; The capture worker dies of a size that is not an integer.
+(let ((model (canopy)) (asked '()))
+  (panel-start! model (lambda (worker request) (set! asked (acons worker request asked))))
+  (canopy-tick! model 100)
+  (check (and (assoc "previews" asked) (assoc "thumbs" asked)) "no pictures are asked for")
+  (check (every (lambda (request) (and (exact-integer? (assq-ref (cdr request) 'width))
+                                       (exact-integer? (assq-ref (cdr request) 'height))))
+                asked)
+         "a picture's size is no integer"))
+
 ;; Nothing overlaps or leaves the screen however full the workspaces are.
 (let ((model (make-canopy (list->vector
                            (map (lambda (i) (client (string-append "0x" (number->string (+ i 256) 16))

@@ -1,10 +1,10 @@
-"""Cut the painted limbs and ivy off their magenta ground for the window switcher.
+"""Cut the painted limbs and arch off their magenta ground for the window switcher.
 
-Writes limb-N.png, limb-N-growth.png and ivy.png beside this file, and prints each limb's
-twig ends for TWIGS in ../../shaders/limb.wgsl.
+Writes limb-N.png and arch.png, each with its -growth.png, beside this file, and prints each
+limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
 
 Usage: guix shell python python-pillow python-numpy python-scipy python-scikit-image -- \
-           python3 -I limbs.py LIMB... IVY
+           python3 -I limbs.py LIMB... ARCH
 """
 import math
 import pathlib
@@ -23,7 +23,8 @@ SPINE = 0.55
 # How much of a limb's own bends to take out: the windows sit along its middle.
 STRAIGHTEN = 0.8
 TWIGS = 44
-IVY = 448
+ARCH = (3200, 1800)
+ARCH_MAP = (800, 450)
 
 
 def cut_out(path):
@@ -76,14 +77,34 @@ def straighten(image):
                       for i in range(4)])
 
 
-def growth(alpha):
+def growth(alpha, size=MAP):
     """How far along the wood each part is from the trunk, carried out past its edges."""
-    small = np.asarray(Image.fromarray(alpha.astype(np.float32)).resize(MAP, Image.BOX))
+    small = np.asarray(Image.fromarray(alpha.astype(np.float32)).resize(size, Image.BOX))
     wood = largest(small > 0.25)
     far = MCP_Geometric(np.where(wood, 1.0, 1e4)).find_costs([(y, 0) for y in np.where(wood[:, 0])[0]])[0]
     far = np.where(wood, far, 0) / far[wood].max()
     nearest = ndimage.distance_transform_edt(~wood, return_distances=False, return_indices=True)
     return far[tuple(nearest)]
+
+
+def ease(low, high, x):
+    t = np.clip((x - low) / (high - low), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def raise_lead(image):
+    """The arch with its run from the trunk lifted clear of the windows under it."""
+    height, width = image.shape[:2]
+    rows, columns = np.mgrid[:height, :width]
+    x = np.arange(width) / width
+    solid = ndimage.uniform_filter(image[: height // 2, :, 3], 41)
+    middle = (solid * np.arange(height // 2)[:, None]).sum(0) / np.maximum(solid.sum(0), 1e-6)
+    middle = ndimage.gaussian_filter1d(middle, width / 14, mode="nearest") / height
+    wanted = 0.085 + 0.065 * np.exp(-x / 0.09)
+    shift = (middle - wanted) * (1 - ease(0.42, 0.68, x))
+    shift = shift[None, :] * (1 - ease(0.40, 0.55, rows / height))
+    return np.dstack([ndimage.map_coordinates(image[..., i], [rows + shift * height, columns], order=1)
+                      for i in range(4)])
 
 
 def twig_ends(alpha):
@@ -122,18 +143,7 @@ for number, path in enumerate(sys.argv[1:-1], 2):
     for i in range(0, TWIGS, 3):
         print("    " + " ".join("vec3(%.3f, %.3f, %.2f)," % end for end in ends[i:i + 3]))
 
-ivy = cut_out(sys.argv[-1])
-height, width = ivy.shape[:2]
-# The painting repeats halfway along; find just where.
-strip = ivy[..., 3]
-period = min(range(width // 2 - 60, width // 2 + 60),
-             key=lambda p: np.abs(strip[:, :width - p] - strip[:, p:]).mean())
-rows = np.where(strip.max(1) > 0.5)[0]
-middle = round(np.average(np.arange(height), weights=(strip.mean(1) > 0.6) + 1e-6))
-half = max(middle - rows[0], rows[-1] - middle) + 12
-print("ivy: period", period, "of", width, "middle", middle, "half", half,
-      "mismatch", round(float(np.abs(strip[:, :width - period] - strip[:, period:]).mean()), 4))
-ivy = ivy[middle - half:middle + half, 200:200 + period]
-# Three lengths, as the outer two's ends are not resampled across the repeat.
-save(resize(np.concatenate([ivy] * 3, 1), (3 * IVY, round(IVY * 2 * half / period)))[:, IVY:2 * IVY],
-     HERE / "ivy.png")
+arch = raise_lead(resize(cut_out(sys.argv[-1]), ARCH))
+save(arch, HERE / "arch.png")
+Image.fromarray((growth(arch[..., 3], ARCH_MAP) * 255).round().astype(np.uint8)).convert("RGB").save(
+    HERE / "arch-growth.png", optimize=True)

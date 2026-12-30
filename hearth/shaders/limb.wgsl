@@ -85,7 +85,7 @@ fn hash(n: f32) -> f32 {
 
 fn middle(x: f32) -> f32 {
     let limb = u.params[0];
-    return limb.y + (limb.w - limb.y) * smoothstep(0.0, 0.8, (x - limb.x) / limb.z);
+    return limb.y + (limb.w - limb.y) * smoothstep(0.0, min(0.75 * limb.z, max(280.0, 0.9 * abs(limb.w - limb.y))), x - limb.x);
 }
 
 fn slope(x: f32) -> f32 {
