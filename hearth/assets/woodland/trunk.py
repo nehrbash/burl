@@ -19,6 +19,9 @@ TRUNK_X = WIDTH / 2 - TRUNK_WIDTH * 0.265
 BRIGHTNESS, SATURATION = -0.16, -0.35
 SHADE = np.array([0.035, 0.027, 0.021])
 ROOTS_SCALE = 2
+# The screen border covers the roots outside the bar from its rounded corner down, so
+# both pictures reach full shadow by there.
+SINK = (1310, 1402)
 ROOTS_X = math.floor(TRUNK_X)
 ROOTS_WIDTH = math.ceil(TRUNK_WIDTH)
 
@@ -42,7 +45,10 @@ def trunk_art(scale):
     crisp = trunk.convert("RGB").filter(ImageFilter.UnsharpMask(1.2 * scale, 80, 0))
     rgb = np.asarray(crisp, float) / 255 + BRIGHTNESS
     gray = (rgb * [0.2126, 0.7152, 0.0722]).sum(-1, keepdims=True)
-    return np.clip(gray + (rgb - gray) * (1 + SATURATION), 0, 1), alpha
+    rgb = np.clip(gray + (rgb - gray) * (1 + SATURATION), 0, 1)
+    sunk = np.clip(((np.arange(height) + 0.5) / scale - SINK[0]) / (SINK[1] - SINK[0]), 0, 1)
+    sunk = (sunk * sunk * (3 - 2 * sunk))[:, None, None]
+    return rgb * (1 - sunk) + SHADE * sunk, alpha
 
 
 def shade_at(x):

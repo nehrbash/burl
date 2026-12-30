@@ -51,7 +51,7 @@
             (oh (- height oy (if (equal? bar "bottom") size 0)))
             (iw (max 0 (- width left right))) (ih (max 0 (- height top bottom))))
        `((key . "frame") (kind . "blob") (bounds . ,(box ox oy ow oh))
-         (color . ,(theme-color 'surface)) (smoothing . ,smoothing) (shadow . ,shadow)
+         (color . ,(theme-color 'background)) (smoothing . ,smoothing) (shadow . ,shadow)
          ,@(if border?
                `((frame . ((inner . ,(box left top iw ih))
                            (outer . ,(box (- frame-reach) (- frame-reach)
