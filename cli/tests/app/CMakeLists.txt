@@ -32,3 +32,11 @@ target_compile_definitions(burl-hypr-test PRIVATE
     BURL_TEST_DATA_DIR="${BURL_TEST_DATA_DIR}"
 )
 add_test(NAME burl-app-hypr COMMAND burl-hypr-test)
+
+add_executable(burl-cursor-test cursor_test.cpp)
+target_link_libraries(burl-cursor-test PRIVATE burl-app)
+target_compile_definitions(burl-cursor-test PRIVATE
+    BURL_BINARY="$<TARGET_FILE:burl>"
+    BURL_TEST_DATA_DIR="${BURL_TEST_DATA_DIR}"
+)
+add_test(NAME burl-app-cursor COMMAND burl-cursor-test)

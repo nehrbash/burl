@@ -121,6 +121,11 @@ Hyprland instance, preserving disabled outputs. Offline changes take effect at t
 reload failures are logged and the saved palette remains available for retry.
 Disable this integration with `theme.enableHypr: false` in `burl/cli.json`.
 
+`theme.cursor` in the same file, `{"source": "/path/to/icons/Theme", "colour": "ff8300"}`,
+makes `~/.icons/Burl` from an Xcursor theme with its fill colour turned into the
+scheme's primary colour, and switches Hyprland to it. `burl scheme apply` writes
+the current scheme to every target again.
+
 The same directory provides `lib.lua` (bindings, submaps and rules),
 `actions.lua` (panels, media and session actions), and configurable workspace
 autostart and scratchpad helpers. Import the helpers you use with `dofile`;

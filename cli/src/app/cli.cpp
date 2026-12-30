@@ -207,12 +207,13 @@ subcommands:
     shell        drive the running desktop
 )"_s;
 
-const QString schemeHelp = uR"(usage: burl scheme [-h] {list,get,set} ...
+const QString schemeHelp = uR"(usage: burl scheme [-h] {list,get,set,apply} ...
 
 subcommands:
   list           list available schemes
   get            get scheme properties
   set            set the current scheme
+  apply          write the current scheme to every target again
 )"_s;
 
 const QString listHelp = uR"(usage: burl scheme list [-h] [-n] [-f] [-m] [-v]
@@ -377,6 +378,15 @@ int schemeSet(const Paths& paths, const QStringList& arguments) {
     return 0;
 }
 
+int schemeApply(const Paths& paths, const QStringList& arguments) {
+    parseOptions(arguments, {});
+    const auto config = loadUserConfig(paths);
+    const ThemeLock lock(paths.themeLock);
+    const auto scheme = Scheme::load(paths);
+    applyColours(lock, paths, config, scheme.colours(), scheme.mode());
+    return 0;
+}
+
 int wallpaperCommand(const Paths& paths, const QStringList& arguments) {
     const auto current = currentWallpaper(paths);
     const auto parsed = parseOptions(
@@ -516,7 +526,15 @@ int dispatch(const QStringList& arguments) {
         }
         return schemeSet(Paths::fromEnvironment(), subArguments);
     }
-    throw UsageError(("argument {list,get,set}: invalid choice: '" + sub + "' (choose from 'list', 'get', 'set')").toStdString());
+    if (sub == u"apply") {
+        if (wantsHelp) {
+            printHelp(u"usage: burl scheme apply [-h]\n"_s);
+            return 0;
+        }
+        return schemeApply(Paths::fromEnvironment(), subArguments);
+    }
+    throw UsageError(("argument {list,get,set,apply}: invalid choice: '" + sub
+                      + "' (choose from 'list', 'get', 'set', 'apply')").toStdString());
 }
 
 } // namespace

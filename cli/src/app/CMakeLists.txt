@@ -1,6 +1,7 @@
 add_library(burl-app STATIC
     cli.cpp
     config.cpp
+    cursor.cpp
     hypr.cpp
     json.cpp
     material.cpp

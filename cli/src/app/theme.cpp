@@ -1,5 +1,6 @@
 #include "theme.hpp"
 
+#include "cursor.hpp"
 #include "hypr.hpp"
 #include "util.hpp"
 
@@ -319,10 +320,40 @@ void applySpicetify(const Paths& paths, const Colours& colours, const QString& m
     if (!options.commands) {
         return;
     }
-    try {
-        runBounded(u"spicetify"_s, {u"refresh"_s});
-    } catch (const Error&) {
+    const auto spicetify = QStandardPaths::findExecutable(u"spicetify"_s);
+    if (spicetify.isEmpty()) {
+        return;
     }
+    const auto result = runBounded(spicetify, {u"refresh"_s});
+    if (result.exitCode != 0) {
+        throw Error(u"spicetify refresh failed: "_s + QString::fromUtf8(result.out + result.err).simplified());
+    }
+}
+
+// `settings` is cli.json's theme.cursor: the theme directory to recolour and the
+// colour of its fill.
+void applyCursor(const JsonValue& settings, const Colours& colours, const ThemeOptions& options) {
+    const auto text = [&](const char* key) {
+        const auto* value = settings.isObject() ? settings.find(key) : nullptr;
+        if (!value || !value->isString()) {
+            throw Error(u"theme.cursor needs a \"%1\" string"_s.arg(QString::fromLatin1(key)));
+        }
+        return QString::fromStdString(value->asString());
+    };
+    const auto source = text("source");
+    const QColor fill(u"#"_s + text("colour"));
+    const auto name = u"Burl"_s;
+    if (!writeCursorTheme(source, QDir::homePath() + u"/.icons/" + name, fill,
+                          QColor(u"#"_s + lookup(colours, "primary")))) {
+        return;
+    }
+    if (!options.commands || qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE").isEmpty()) {
+        return;
+    }
+    const auto size = qEnvironmentVariable("XCURSOR_SIZE", u"24"_s);
+    // Hyprland keeps the loaded images when the name does not change.
+    hyprctl({u"setcursor"_s, QFileInfo(source).fileName(), size}, u"cursor change"_s);
+    hyprctl({u"setcursor"_s, name, size}, u"cursor change"_s);
 }
 
 void applySatty(const Paths& paths, const Colours& colours) {
@@ -473,6 +504,9 @@ void applyColours(const ThemeLock&, const Paths& paths, const UserConfig& userCo
         logged("apply_cava", [&] { applyCava(paths, colours, options); });
     }
     logged("apply_user_templates", [&] { applyUserTemplates(paths, colours, mode); });
+    if (const auto* cursor = config.find("cursor")) {
+        logged("apply_cursor", [&] { applyCursor(*cursor, colours, options); });
+    }
 }
 
 } // namespace burl
