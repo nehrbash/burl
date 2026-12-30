@@ -4,7 +4,7 @@
   #:use-module (burl ornament)
   #:use-module (burl panel-kit)
   #:use-module ((burl popout-kit)
-                #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving))
+                #:select (make-arrivals pk-arrive! pk-arrivals-settle! pk-arriving pk-motion?))
   #:use-module ((burl panels capture)
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
@@ -53,7 +53,7 @@
 
 (define-record-type <utilities>
   (%make-utilities clock state capture shots recordings recorder received mode menu?
-                   expanded? action confirm failed? hovered error serial arrivals)
+                   expanded? action confirm failed? hovered error serial arrivals used?)
   utilities?
   (clock clock)
   (state state set-state!)
@@ -72,11 +72,13 @@
   (error action-error set-action-error!)
   (serial serial set-serial!)
   ;; (LIST . TRACKER) of the rows coming in, only for a host that ticks.
-  (arrivals arrivals set-arrivals!))
+  (arrivals arrivals set-arrivals!)
+  ;; Set by the first click: until then the cards fill in as the panel opens.
+  (used? used? set-used!))
 
 (define* (make-utilities-ui #:key (clock panel-monotonic-ms))
   (%make-utilities clock #f (make-capture-ui #:clock clock) '() '() '("idle" . 0) 0
-                   0 #f #f #f #f #f #f #f 0 '()))
+                   0 #f #f #f #f #f #f #f 0 '() #f))
 
 (define (recorder-state model) (car (recorder model)))
 (define (running? model) (not (equal? (recorder-state model) "idle")))
@@ -195,6 +197,7 @@
     #t)))
 
 (define (utilities-activate! model key send-session send-capture)
+  (set-used! model #t)
   (cond
    ((or (equal? key "awake-switch") (string-prefix? "toggle-" key))
     (let ((id (if (equal? key "awake-switch") "keepAwake" (substring key 7))))
@@ -225,6 +228,34 @@
 (define inner (- width (* 2 pad)))
 (define gap 12)
 (define root "utilities-panel")
+
+(define glide-ms 220)
+(define (glide-time model) (if (and (used? model) (pk-motion?)) glide-ms 0))
+
+;; NODES with the panel, its cards and their filigree moving to a new place and size
+;; together.  Text keeps its box, which would cut it off while it grows.
+(define (gliding nodes)
+  (map (lambda (node)
+         (let ((parent (or (assq-ref node 'parent) "")))
+           (if (or (equal? (assq-ref node 'key) root)
+                   (equal? parent root)
+                   (string-suffix? "-frame" parent))
+               (acons 'transitions
+                      `((place . ,glide-ms)
+                        ,@(if (equal? (assq-ref node 'kind) "text") '() `((size . ,glide-ms)))
+                        (easing . "out_cubic")
+                        ,@(alist-delete 'easing (or (assq-ref node 'transitions) '())))
+                      (alist-delete 'transitions node))
+               node)))
+       nodes))
+
+;; NODES drawn for the panel, held by the group KEY instead.
+(define (moved-under key nodes)
+  (map (lambda (node)
+         (if (equal? (assq-ref node 'parent) root)
+             (acons 'parent key (alist-delete 'parent node))
+             node))
+       nodes))
 
 (define (shape key x y w h radius color . extra)
   `((key . ,key) (parent . ,root) (kind . "rect") (bounds . ,(vector x y w h))
@@ -328,17 +359,12 @@
 ;; close up and fade out by the item's id.  DRAW takes an item, an x and a y.
 (define* (row-list model name items x y w step draw #:key (parent root) (columns 1))
   (define (row-key item) (string-append name "-row-" (field item "id")))
-  (define (moved-under key nodes)
-    (map (lambda (node)
-           (if (equal? (assq-ref node 'parent) root)
-               (acons 'parent key (alist-delete 'parent node))
-               node))
-         nodes))
   (let ((away (pk-arrive! (assoc-ref (arrivals model) name) (map row-key items))))
     (cons
      ;; Placed by its offset, so that rows keep their place in a list moved whole.
      `((key . ,name) (parent . ,parent) (kind . "group") (offset . ,(vector x y))
-       (transitions . ((offset . 0))))
+       (transitions . ((offset . ,(if (equal? parent root) (glide-time model) 0))
+                       (easing . "out_cubic"))))
      (append-map
       (lambda (item index)
         (let ((key (row-key item))
@@ -582,35 +608,31 @@
         (list (hit key x y shot-width shot-height))
         (shot-strip model id saved? x y)))))))
 
-;; (HEIGHT . NODES) of the thumbnails, newest first; more than three rows scroll.
-(define (shot-grid model x y w)
+;; The card's three contents are each (HEIGHT TALL . NODES) from (0, 0): what is TALL
+;; scrolls within HEIGHT.  This one is the thumbnails, newest first.
+(define (shot-grid model)
   (let* ((all (shots model))
          (open? (capture-ui-shots-open? (capture model)))
          (shown (take all (min (length all) (if open? shots-expanded 2))))
          (tall (- (* shot-step (quotient (+ 1 (length shown)) 2)) shot-gap))
          (height (min tall (- (* 3 shot-step) shot-gap))))
-    (cons
-     height
-     (cons*
-      `((key . "shots-view") (parent . ,root) (kind . "group")
-        (layout . ((position . "absolute") (left . ,x) (top . ,y) (width . ,w)
-                   (height . ,height) (direction . "column") (overflow . "scroll"))))
-      `((key . "shots-content") (parent . "shots-view") (kind . "group")
-        (layout . ((width . ,w) (height . ,tall) (shrink . 0))))
-      (row-list model "shots-list" shown 0 0 (+ shot-width shot-gap) shot-step
-                (lambda (shot x y) (shot-cell model shot x y))
-                #:parent "shots-content" #:columns 2)))))
+    (cons*
+     height tall
+     (row-list model "shots-list" shown 0 0 (+ shot-width shot-gap) shot-step
+               (lambda (shot x y) (shot-cell model shot x y))
+               #:parent "shots-body" #:columns 2))))
 
-;; (HEIGHT . NODES) of the opened screenshot and everything that can be done with it.
-(define (shot-preview model x y w)
+;; The opened screenshot and everything that can be done with it.
+(define (shot-preview model w)
   (let* ((view (capture-ui-view (capture model)))
          (id (car view)) (shown (cdr view))
          (shot (listed? (shots model) id))
          (tall (quotient (* w 9) 16))
          (box (and shown (fit-size (field shown "width") (field shown "height") w tall)))
-         (below (+ y tall 10)))
-    (cons
-     (+ tall 44)
+         (x 0) (y 0)
+         (below (+ tall 10)))
+    (cons*
+     (+ tall 44) (+ tall 44)
      (append
       (if box
           (framed-picture "view" (field shown "asset")
@@ -645,12 +667,31 @@
                             (+ left (* index 42)) below 34 #:color (cadddr button)))
              buttons (iota n))))))))
 
-(define (shots-empty x y w)
-  (cons 64
-        (append
-         (symbol-label "shots-empty-icon" "no_photography" "" (+ x (quotient w 2)) (+ y 18) 24
-                       'text-muted)
-         (centred "shots-empty" "No screenshots yet" x (+ y 38) w 20 13 'text-muted))))
+(define (shots-empty w)
+  (cons* 64 64
+         (append
+          (symbol-label "shots-empty-icon" "no_photography" "" (quotient w 2) 18 24 'text-muted)
+          (centred "shots-empty" "No screenshots yet" 0 38 w 20 13 'text-muted))))
+
+;; What `shot-grid', `shot-preview' or `shots-empty' returned, cut to the card while it
+;; changes size.  NAME tells the contents apart: one fades out as the next comes in.
+(define (shots-body model name body x y w)
+  (let* ((key (string-append "shots-" name))
+         (away (pk-arrive! (assoc-ref (arrivals model) "shots-body") (list key))))
+    (cons*
+     `((key . "shots-view") (parent . ,root) (kind . "group")
+       (layout . ((position . "absolute") (left . ,x) (top . ,y) (width . ,w)
+                  (height . ,(car body)) (direction . "column") (overflow . "scroll"))))
+     `((key . "shots-content") (parent . "shots-view") (kind . "group")
+       (layout . ((width . ,w) (height . ,(cadr body)) (shrink . 0))))
+     (map (lambda (node)
+            (if (equal? (assq-ref node 'parent) "shots-body")
+                (acons 'parent key (alist-delete 'parent node))
+                node))
+          (pk-arriving
+           (cons `((key . ,key) (parent . "shots-content") (kind . "group") (leave . 120))
+                 (moved-under key (cddr body)))
+           (pair? away))))))
 
 (define (header-tip model)
   (let ((key (hovered model)))
@@ -689,9 +730,10 @@
          (polish (capture-ui-polish (capture model)))
          (open? (capture-ui-shots-open? (capture model)))
          (ink (if (busy? model) 'text-muted 'text))
-         (body (cond ((capture-ui-view (capture model)) (shot-preview model x top w))
-                     ((null? (shots model)) (shots-empty x top w))
-                     (else (shot-grid model x top w))))
+         (view (capture-ui-view (capture model)))
+         (body (cond (view (shot-preview model w))
+                     ((null? (shots model)) (shots-empty w))
+                     (else (shot-grid model))))
          (height (+ 72 (car body) 22)))
     (cons
      height
@@ -715,7 +757,9 @@
          ("polish" "rounded_corner" "P" ,(if (eq? #t polish) 'primary-soft 'surface))
          ("shots-expand" ,(if open? "unfold_less" "unfold_more") ,(if open? "−" "+") surface))
        (iota 4))
-      (cdr body)))))
+      (shots-body model
+                  (cond (view "preview") ((null? (shots model)) "none") (else "grid"))
+                  body x top w)))))
 
 ;;; Quick toggles
 
@@ -820,13 +864,14 @@
 (define (utilities-nodes model)
   (let ((drawn (layout model)))
     (list->vector
-     (cons*
+     ((if (positive? (glide-time model)) gliding identity)
+      (cons*
       `((key . ,root) (kind . "group") (bounds . ,(vector 0 0 width (car drawn)))
         (layout . ((width . ,width) (height . ,(car drawn)))))
       ;; Opening the preview drops the thumbnail that had focus; a new key takes it back.
       `((key . ,(if (capture-ui-view (capture model)) "view-focus" "utilities-focus")) (parent . ,root) (kind . "rect") (bounds . #(0 0 1 1))
         (color . #(0.0 0.0 0.0 0.0)) (input . #t) (autofocus . #t))
-      (cdr drawn)))))
+      (cdr drawn))))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -835,8 +880,9 @@
 
 (define (make-panel _name)
   (let ((model (make-utilities-ui)))
-    (set-arrivals! model (map (lambda (name) (cons name (make-arrivals)))
-                              '("recordings-list" "shots-list")))
+    (set-arrivals! model `(("recordings-list" . ,(make-arrivals))
+                           ("shots-list" . ,(make-arrivals))
+                           ("shots-body" . ,(make-arrivals #:shown? #t))))
     model))
 (define (panel-nodes model) (utilities-nodes model))
 (define (panel-data _model)
