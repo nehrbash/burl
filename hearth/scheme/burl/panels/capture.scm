@@ -12,7 +12,8 @@
   #:export (make-capture-ui capture-ui-update! capture-ui-disconnected!
             capture-ui-nodes capture-ui-data capture-ui-activate! capture-ui-input!
             capture-ui-status capture-ui-pending? capture-ui-tick! elapsed-text
-            recording-title))
+            capture-ui-view capture-ui-polish capture-ui-shots-open?
+            recording-title shot-title))
 
 (define (field object key) (and (list? object) (ui-field object key)))
 (define (items object key)
@@ -61,6 +62,10 @@
 
 (define (shots model) (items (snapshot model) "items"))
 (define (recordings model) (items (snapshot model) "recordings"))
+;; (ID . VIEW) while a screenshot is open; VIEW is #f until its picture is ready.
+(define (capture-ui-view model) (view model))
+(define (capture-ui-shots-open? model) (shots-open? model))
+(define (capture-ui-polish model) (field (snapshot model) "polish"))
 
 (define (find-by-id list id)
   (find (lambda (item) (equal? (field item "id") id)) list))
@@ -91,13 +96,20 @@
         (format #f "~a:~2,'0d:~2,'0d" hours minutes rest)
         (format #f "~a:~2,'0d" minutes rest))))
 
+(define* (stamp-date stamp shown #:optional (format "%Y%m%d%H%M%S"))
+  (and (string? stamp)
+       (false-if-exception
+        (let ((parsed (car (strptime format stamp))))
+          (set-tm:isdst parsed -1)
+          (strftime shown (cdr (mktime parsed)))))))
+
+;; The date a screenshot is named for, else its name.
+(define (shot-title item)
+  (let ((name (or (field item "name") "")) (shown "%a %d %b, %H:%M"))
+    (or (stamp-date name shown) (stamp-date name shown "%Y-%m-%d_%H.%M.%S") name)))
+
 (define (recording-title item)
-  (let* ((stamp (field item "stamp"))
-         (date (and (string? stamp)
-                    (false-if-exception
-                     (let ((parsed (car (strptime "%Y%m%d%H%M%S" stamp))))
-                       (set-tm:isdst parsed -1)
-                       (strftime "%a %d %b %Y, %H:%M:%S" (cdr (mktime parsed))))))))
+  (let ((date (stamp-date (field item "stamp") "%a %d %b %Y, %H:%M:%S")))
     (if date
         (string-append "Recording at " date)
         (or (field item "name") "Recording"))))

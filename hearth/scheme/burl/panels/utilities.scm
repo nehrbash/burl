@@ -8,7 +8,9 @@
   #:use-module ((burl panels capture)
                 #:select (make-capture-ui capture-ui-update! capture-ui-activate!
                           capture-ui-pending? capture-ui-status capture-ui-tick!
-                          elapsed-text recording-title))
+                          capture-ui-view capture-ui-polish capture-ui-shots-open?
+                          elapsed-text recording-title shot-title))
+  #:use-module ((burl panels switcher) #:select (fit-size))
   #:use-module ((burl region) #:select (capture-worker-spec))
   #:use-module ((burl toasts) #:select (hit-rect))
   #:use-module (hearth theme)
@@ -169,7 +171,14 @@
     (when (and (confirm model) (not (member key '("confirm-delete" "cancel-delete"))))
       (set-confirm! model #f)
       (forward "cancel-delete"))
+    ;; An open preview takes only its own keys.
+    (when (and (capture-ui-view (capture model))
+               (not (string-prefix? "view-" key))
+               (not (member key '("confirm-delete" "cancel-delete"))))
+      (forward "view-close"))
     (cond
+     ((equal? key "view-delete")
+      (set-confirm! model (cons 'shot (car (capture-ui-view (capture model))))))
      ((suffix key "delete-") => (lambda (id) (set-confirm! model (cons 'shot id))))
      ((suffix key "remove-") => (lambda (id) (set-confirm! model (cons 'recording id))))
      ((member key '("confirm-delete" "cancel-delete")) (set-confirm! model #f))
@@ -315,9 +324,9 @@
                        (+ x 32) (+ y 76) 164 18 12 'on-primary))
           '())))))
 
-;; ITEMS as rows W wide and STEP apart from (X, Y), which come in, close up and fade
-;; out by the item's id.  DRAW takes an item, an x and a y.
-(define (row-list model name items x y w step draw)
+;; ITEMS as rows W wide and STEP apart from (X, Y), COLUMNS to a row, which come in,
+;; close up and fade out by the item's id.  DRAW takes an item, an x and a y.
+(define* (row-list model name items x y w step draw #:key (parent root) (columns 1))
   (define (row-key item) (string-append name "-row-" (field item "id")))
   (define (moved-under key nodes)
     (map (lambda (node)
@@ -328,15 +337,17 @@
   (let ((away (pk-arrive! (assoc-ref (arrivals model) name) (map row-key items))))
     (cons
      ;; Placed by its offset, so that rows keep their place in a list moved whole.
-     `((key . ,name) (parent . ,root) (kind . "group") (offset . ,(vector x y))
+     `((key . ,name) (parent . ,parent) (kind . "group") (offset . ,(vector x y))
        (transitions . ((offset . 0))))
      (append-map
       (lambda (item index)
-        (let ((key (row-key item)) (top (* step index)))
+        (let ((key (row-key item))
+              (left (* w (remainder index columns)))
+              (top (* step (quotient index columns))))
           (pk-arriving
            (cons `((key . ,key) (parent . ,name) (kind . "group")
-                   (bounds . ,(vector 0 top w step)))
-                 (moved-under key (draw item 0 top)))
+                   (bounds . ,(vector left top w step)))
+                 (moved-under key (draw item left top)))
            (member key away) #:row? #t)))
       items (iota (length items))))))
 
@@ -459,79 +470,252 @@
 
 ;;; Screenshots
 
-(define shot-height 52)
+(define shot-gap 10)
+(define shot-width (quotient (- inner 40 shot-gap) 2))
+(define shot-height (quotient (* shot-width 9) 16))
+(define shot-radius 8)
+(define shot-step (+ shot-height shot-gap))
+;; The capture service makes no thumbnails past this many.
+(define shots-expanded 60)
+(define shot-prefixes '("shot-" "copy-" "edit-" "save-" "delete-"))
 
-(define (shot-row model shot x y)
+(define (hovering-shot? model id)
+  (and (hovered model)
+       (any (lambda (prefix) (equal? (hovered model) (string-append prefix id))) shot-prefixes)))
+
+(define (frame-ring key x y w h inset color thickness)
+  `((key . ,key) (parent . ,root) (kind . "rect")
+    (bounds . ,(vector (+ x inset) (+ y inset) (- w (* 2 inset)) (- h (* 2 inset))))
+    (radius . ,(- shot-radius inset)) (color . #(0 0 0 0))
+    (border . ((width . ,thickness) (color . ,color)))))
+
+;; A picture set into the card's wood, lit while LIT?.
+(define (framed-picture prefix asset x y w h lit?)
+  (define (key suffix) (string-append prefix suffix))
+  (list
+   `((key . ,(key "-picture")) (parent . ,root) (kind . "image") (image . ((asset . ,asset)))
+     (color . #(1.0 1.0 1.0 1.0)) (bounds . ,(vector x y w h)))
+   ;; Image nodes have no corner radius, so a ring of the card's colour covers
+   ;; their corners.
+   `((key . ,(key "-mask")) (parent . ,root) (kind . "rect")
+     (bounds . ,(vector (- x 4) (- y 4) (+ w 8) (+ h 8))) (radius . ,(+ shot-radius 4))
+     (color . #(0 0 0 0)) (border . ((width . 4) (color . ,(theme-color 'surface-raised)))))
+   (frame-ring (key "-rim") x y w h 0 (theme-color 'bark) 2)
+   (frame-ring (key "-brass") x y w h 1 (brass (if lit? 0.95 0.5)) (if lit? 2 1))))
+
+(define (shot-actions id saved?)
+  `(("copy-" "content_copy" "C" text)
+    ("edit-" "draw" "E" text)
+    ,@(if saved? '() '(("save-" "bookmark_add" "S" text)))
+    ("delete-" "delete_forever" "×" danger)))
+
+;; The targets stay while the strip is hidden, so moving onto one never drops it.
+(define (shot-strip model id saved? x y)
+  (let* ((side 28) (height 32) (inset 3)
+         (actions (shot-actions id saved?))
+         (n (length actions))
+         (left (+ x (quotient (- shot-width (* n side) (* 6 (- n 1))) 2)))
+         (top (+ y (- shot-height height inset)))
+         (strip (string-append "shot-strip-" id))
+         (at (lambda (index) (+ left (* index (+ side 6))))))
+    (append
+     (map (lambda (action index)
+            (hit (string-append (car action) id) (at index) (+ top 2) side side))
+          actions (iota n))
+     (if (hovering-shot? model id)
+         (cons
+          `((key . ,strip) (parent . ,root) (kind . "group") (leave . 120)
+            (bounds . ,(vector x top shot-width height)))
+          (map
+           (lambda (node)
+             (if (equal? (assq-ref node 'parent) root)
+                 (acons 'parent strip (alist-delete 'parent node))
+                 node))
+           (cons
+            (shape (string-append strip "-face") (+ x inset) top (- shot-width (* 2 inset)) height
+                   5 'surface-raised)
+            (append-map
+             (lambda (action index)
+               (let* ((key (string-append (car action) id))
+                      (over? (equal? key (hovered model))))
+                 (append
+                  (if over?
+                      (list (shape (string-append key "-face") (at index) (+ top 2) side side 14
+                                   'primary-soft))
+                      '())
+                  (symbol-label (string-append key "-icon") (cadr action) (caddr action)
+                                (+ (at index) 14) (+ top 16) 18 (cadddr action)))))
+             actions (iota n)))))
+         '()))))
+
+(define (shot-cell model shot x y)
   (let* ((id (field shot "id"))
-         (text-x (+ x 80))
+         (key (string-append "shot-" id))
+         (saved? (eq? #t (field shot "saved")))
          (thumb (field shot "thumb"))
-         (key (lambda (prefix) (string-append prefix id)))
          (confirm? (equal? (confirm model) (cons 'shot id))))
     (append
+     (list (shape (string-append key "-face") x y shot-width shot-height shot-radius 'surface))
      (if (string? thumb)
-         `(((key . ,(key "shot-thumb-")) (parent . ,root) (kind . "image")
-            (image . ((asset . ,thumb))) (color . #(1.0 1.0 1.0 1.0))
-            (bounds . ,(vector x y 72 44)))
-           ;; Image nodes have no corner radius, so a ring of the card's colour
-           ;; covers their corners.
-           ((key . ,(key "shot-ring-")) (parent . ,root) (kind . "rect")
-            (bounds . ,(vector (- x 4) (- y 4) 80 52)) (radius . 12) (color . #(0 0 0 0))
-            (border . ((width . 4) (color . ,(theme-color 'surface-raised))))))
-         (list (shape (key "shot-thumb-") x y 72 44 8 'surface)))
-     (list (label (key "shot-name-")
-                  (let ((name (or (field shot "name") "")))
-                    (if confirm? (string-append "Delete " name "?") name))
-                  text-x y (- inner 40 80) 18 13 'text))
-     (if confirm?
+         (framed-picture key thumb x y shot-width shot-height (hovering-shot? model id))
+         (list (label (string-append key "-name") (or (field shot "name") "") (+ x 10)
+                      (+ y (quotient shot-height 2) -9) (- shot-width 20) 18 12 'text-muted)))
+     (cond
+      (confirm?
+       (let ((left (+ x (quotient (- shot-width 150) 2))))
          (append
-          (text-button model "confirm-delete" "Delete" text-x (+ y 20) 70 26 'danger 'on-danger)
-          (text-button model "cancel-delete" "Cancel" (+ text-x 76) (+ y 20) 72 26
-                       'surface 'text))
-         (append
-          (text-button model (key "copy-") "Copy" text-x (+ y 20) 60 26 'surface 'text)
-          (text-button model (key "edit-") "Edit" (+ text-x 66) (+ y 20) 56 26 'surface 'text)
-          (if (eq? #t (field shot "saved"))
-              '()
-              (text-button model (key "save-") "Save" (+ text-x 128) (+ y 20) 60 26
-                           'surface 'text))
-          (text-button model (key "delete-") "Delete" (+ text-x 194) (+ y 20) 70 26
-                       'surface 'text))))))
+          (list (shape (string-append key "-ask") (+ x 3) (+ y 3) (- shot-width 6)
+                       (- shot-height 6) 5 'surface-raised))
+          (centred (string-append key "-question") "Delete screenshot?" x (+ y 18) shot-width 20
+                   13 'text)
+          (text-button model "confirm-delete" "Delete" left (+ y 50) 72 28 'danger 'on-danger)
+          (text-button model "cancel-delete" "Cancel" (+ left 78) (+ y 50) 72 28
+                       'surface 'text))))
+      (else
+       (append
+        (if saved?
+            (let ((bx (+ x (- shot-width 30))) (by (+ y 6)))
+              (cons (shape (string-append key "-badge") bx by 24 24 12 'surface-raised)
+                    (centred (string-append key "-saved") (icon-text "bookmark") bx by 24 24 15
+                             'primary (icon-family #t))))
+            '())
+        (list (hit key x y shot-width shot-height))
+        (shot-strip model id saved? x y)))))))
 
-;; The capture service's last word, or #f while there is nothing to report.
-(define (capture-notice model)
-  (let ((status (capture-ui-status (capture model))))
-    (and (not (equal? status "Screenshot history"))
-         (cons status
-               (if (or (failed? model)
-                       (member status '("Capture service unavailable"
-                                        "Screenshot history changed; choose again"
-                                        "Recording list changed; choose again")))
-                   'danger
-                   'text-muted)))))
+;; (HEIGHT . NODES) of the thumbnails, newest first; more than three rows scroll.
+(define (shot-grid model x y w)
+  (let* ((all (shots model))
+         (open? (capture-ui-shots-open? (capture model)))
+         (shown (take all (min (length all) (if open? shots-expanded 2))))
+         (tall (- (* shot-step (quotient (+ 1 (length shown)) 2)) shot-gap))
+         (height (min tall (- (* 3 shot-step) shot-gap))))
+    (cons
+     height
+     (cons*
+      `((key . "shots-view") (parent . ,root) (kind . "group")
+        (layout . ((position . "absolute") (left . ,x) (top . ,y) (width . ,w)
+                   (height . ,height) (direction . "column") (overflow . "scroll"))))
+      `((key . "shots-content") (parent . "shots-view") (kind . "group")
+        (layout . ((width . ,w) (height . ,tall) (shrink . 0))))
+      (row-list model "shots-list" shown 0 0 (+ shot-width shot-gap) shot-step
+                (lambda (shot x y) (shot-cell model shot x y))
+                #:parent "shots-content" #:columns 2)))))
+
+;; (HEIGHT . NODES) of the opened screenshot and everything that can be done with it.
+(define (shot-preview model x y w)
+  (let* ((view (capture-ui-view (capture model)))
+         (id (car view)) (shown (cdr view))
+         (shot (listed? (shots model) id))
+         (tall (quotient (* w 9) 16))
+         (box (and shown (fit-size (field shown "width") (field shown "height") w tall)))
+         (below (+ y tall 10)))
+    (cons
+     (+ tall 44)
+     (append
+      (if box
+          (framed-picture "view" (field shown "asset")
+                          (+ x (quotient (- w (car box)) 2)) (+ y (quotient (- tall (cdr box)) 2))
+                          (car box) (cdr box) #f)
+          (cons (shape "view-face" x y w tall shot-radius 'surface)
+                (centred "view-loading" "Loading…" x y w tall 13 'text-muted)))
+      (if (equal? (confirm model) (cons 'shot id))
+          (append
+           (list (label "view-question" "Delete screenshot?" x (+ below 8) (- w 160) 20 13 'text))
+           (text-button model "confirm-delete" "Delete" (+ x (- w 150)) (+ below 3) 72 28
+                        'danger 'on-danger)
+           (text-button model "cancel-delete" "Cancel" (+ x (- w 72)) (+ below 3) 72 28
+                        'surface 'text))
+          (let* ((buttons
+                  `(("view-prev" "chevron_left" "<" text)
+                    ("view-next" "chevron_right" ">" text)
+                    ("view-copy" "content_copy" "C" text)
+                    ("view-edit" "draw" "E" text)
+                    ,@(if (eq? #t (field shot "saved"))
+                          '()
+                          '(("view-save" "bookmark_add" "S" text)))
+                    ("view-path" "link" "P" text)
+                    ("view-reveal" "folder_open" "D" text)
+                    ("view-delete" "delete_forever" "×" danger)
+                    ("view-close" "close" "x" text)))
+                 (n (length buttons))
+                 (left (+ x (quotient (- w (- (* n 42) 8)) 2))))
+            (append-map
+             (lambda (button index)
+               (icon-button model (car button) (cadr button) (caddr button)
+                            (+ left (* index 42)) below 34 #:color (cadddr button)))
+             buttons (iota n))))))))
+
+(define (shots-empty x y w)
+  (cons 64
+        (append
+         (symbol-label "shots-empty-icon" "no_photography" "" (+ x (quotient w 2)) (+ y 18) 24
+                       'text-muted)
+         (centred "shots-empty" "No screenshots yet" x (+ y 38) w 20 13 'text-muted))))
+
+(define (header-tip model)
+  (let ((key (hovered model)))
+    (cond ((equal? key "capture-full") "Capture the full screen")
+          ((equal? key "capture-region") "Capture a region")
+          ((equal? key "polish")
+           (if (eq? #t (capture-ui-polish (capture model)))
+               "Annotated copies: polished"
+               "Annotated copies: plain"))
+          ((equal? key "shots-expand")
+           (if (capture-ui-shots-open? (capture model)) "Show fewer" "Show more"))
+          (else #f))))
+
+;; (TEXT . COLOUR) under the title: a failure, what a button does, the capture
+;; service's last word, then what is shown.
+(define (shots-status model)
+  (let* ((status (capture-ui-status (capture model)))
+         (view (capture-ui-view (capture model)))
+         (count (length (shots model))))
+    (cond ((or (failed? model)
+               (member status '("Capture service unavailable"
+                                "Screenshot history changed; choose again"
+                                "Recording list changed; choose again")))
+           (cons status 'danger))
+          ((header-tip model) => (lambda (tip) (cons tip 'text-muted)))
+          ((not (equal? status "Screenshot history")) (cons status 'text-muted))
+          (view (cons (shot-title (listed? (shots model) (car view))) 'text-muted))
+          ((= count 0) (cons "Ready" 'text-muted))
+          (else (cons (if (= count 1) "1 capture" (format #f "~a captures" count))
+                      'text-muted)))))
 
 (define (shots-card model y)
-  (let* ((shown (take (shots model) (min 3 (length (shots model)))))
-         (notice (capture-notice model))
-         (top (+ y 46 (if notice 22 0)))
-         (height (+ (- top y) 18 (if (null? shown) 30 (* shot-height (length shown)))))
-         (x (+ pad 20)))
+  (let* ((x (+ pad 20)) (w (- inner 40))
+         (top (+ y 72))
+         (status (shots-status model))
+         (polish (capture-ui-polish (capture model)))
+         (open? (capture-ui-shots-open? (capture model)))
+         (ink (if (busy? model) 'text-muted 'text))
+         (body (cond ((capture-ui-view (capture model)) (shot-preview model x top w))
+                     ((null? (shots model)) (shots-empty x top w))
+                     (else (shot-grid model x top w))))
+         (height (+ 72 (car body) 22)))
     (cons
      height
      (append
       (card "shots" y height)
-      (list (label "shots-title" "Screenshots" x (+ y 17) 160 22 15 'text))
-      (text-button model "capture-full" "Full" (+ x 232) (+ y 14) 62 28 'surface
-                   (if (busy? model) 'text-muted 'text))
-      (text-button model "capture-region" "Region" (+ x 300) (+ y 14) 70 28 'surface
-                   (if (busy? model) 'text-muted 'text))
-      (if notice
-          (list (label "shots-status" (car notice) x (+ y 44) (- inner 40) 18 12 (cdr notice)))
-          '())
-      (if (null? shown)
-          (list (label "shots-empty" "No screenshots captured" x (+ top 4) 240 20 13
-                       'text-muted))
-          (row-list model "shots-list" shown x top (- inner 40) shot-height
-                    (lambda (shot x y) (shot-row model shot x y))))))))
+      (list (shape "shots-disc" x (+ y 14) 36 36 18 'surface))
+      (symbol-label "shots-icon" "screenshot_monitor" "S" (+ x 18) (+ y 32) 20 'text)
+      (list (label "shots-title" "Screenshots" (+ x 46) (+ y 12) (- w 196) 22 15 'text)
+            (label "shots-status" (car status) (+ x 46) (+ y 34) (- w 196) 20 13 (cdr status))
+            ;; A carved groove with a lit lip.
+            (shape "shots-groove" x (+ y 60) w 1 0 'bark)
+            `((key . "shots-groove-lip") (parent . ,root) (kind . "rect")
+              (bounds . ,(vector x (+ y 61) w 1)) (color . ,(brass 0.18))))
+      (append-map
+       (lambda (button index)
+         (icon-button model (car button) (cadr button) (caddr button)
+                      (+ x (- w 142) (* index 37)) (+ y 17) 31
+                      #:background (cadddr button) #:color ink))
+       `(("capture-full" "fullscreen" "F" surface)
+         ("capture-region" "screenshot_region" "R" surface)
+         ("polish" "rounded_corner" "P" ,(if (eq? #t polish) 'primary-soft 'surface))
+         ("shots-expand" ,(if open? "unfold_less" "unfold_more") ,(if open? "−" "+") surface))
+       (iota 4))
+      (cdr body)))))
 
 ;;; Quick toggles
 
@@ -639,7 +823,8 @@
      (cons*
       `((key . ,root) (kind . "group") (bounds . ,(vector 0 0 width (car drawn)))
         (layout . ((width . ,width) (height . ,(car drawn)))))
-      `((key . "utilities-focus") (parent . ,root) (kind . "rect") (bounds . #(0 0 1 1))
+      ;; Opening the preview drops the thumbnail that had focus; a new key takes it back.
+      `((key . ,(if (capture-ui-view (capture model)) "view-focus" "utilities-focus")) (parent . ,root) (kind . "rect") (bounds . #(0 0 1 1))
         (color . #(0.0 0.0 0.0 0.0)) (input . #t) (autofocus . #t))
       (cdr drawn)))))
 
@@ -677,7 +862,14 @@
   (utilities-activate! model key
                        (panel-send-to send! "session") (panel-send-to send! "capture")))
 
-(define (panel-input! model message _channel _epoch _applied _seq _send!)
-  (utilities-hover! model message))
+(define (panel-input! model message _channel _epoch _applied _seq send!)
+  (let ((step (and (equal? (field message "event") "keypress")
+                   (capture-ui-view (capture model))
+                   (not (confirm model))
+                   (assoc-ref '(("Left" . "view-prev") ("Right" . "view-next"))
+                              (field message "name")))))
+    (if step
+        (panel-activate! model step send!)
+        (utilities-hover! model message))))
 
 (define (panel-tick! model _now) (utilities-tick! model))
