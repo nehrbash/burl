@@ -61,7 +61,6 @@
 (define-ink backdrop (art-color 'background))
 (define-ink brass (art-color 'primary))
 (define-ink break-ink (art-color 'accent))
-(define-ink ivory (art-color 'text))
 (define-ink alert (art-color 'danger))
 (define-ink hover-wash (with-alpha (art-color 'primary) 0.16))
 (define clear (vector 0.0 0.0 0.0 0.0))
@@ -114,6 +113,9 @@
    (icon-nodes (string-append key ":shade") name cx (- cy 1) size (wood 0 0 0 0.85) #:filled? filled?)
    (icon-nodes (string-append key ":lip") name cx (+ cy 1) size (wood 190 145 98 0.4) #:filled? filled?)
    (icon-nodes key name cx cy size color #:filled? filled?)))
+
+;; Etching is gold in its dim lines too, where bark and mounts turn to shadow.
+(define (etched-tone) (art-tone #:shade 'primary))
 
 (define (divider-node key cx cy)
   (asset-node key "divider.png" (- cx 22) (- cy 4) 44 8 #:tone (art-tone)))
@@ -465,7 +467,8 @@
                   (asset-node (key "deck") (if (or active? other) "cards.png" "cards-etched.png")
                               bx by w h
                               #:source (vector (* (remainder index deck-columns) cw)
-                                               (* (quotient index deck-columns) ch) cw ch))
+                                               (* (quotient index deck-columns) ch) cw ch)
+                              #:tone (and (not active?) (not other) (etched-tone)))
                   (if active?
                       (asset-node (key "frame") "card-frame.png" (- bx (* 6 s)) (- top (* 6 s))
                                   (+ w (* 12 s)) (+ h heading (* 12 s)) #:tone (art-tone))
@@ -499,7 +502,8 @@
                 ;; At 16 a 48px icon halves exactly on a 1.5x output.
                 (list `((key . ,(key "app")) (kind . "image")
                         (bounds . ,(box (+ sx (* 3 s)) (+ sy (* 3 s)) (* 16 s) (* 16 s)))
-                        (image . ,(if active? icon (etched-icon icon)))))
+                        (image . ,(if active? icon (etched-icon icon)))
+                        ,@(let ((tone (and (not active?) (etched-tone)))) (if tone `((tone . ,tone)) '()))))
                 (centred-text (key "count") (number->string (field workspace "windows"))
                               (+ sx (* 11 s)) (+ sy (* 11 s)) (* 10 s) parchment))))
          '())
@@ -660,7 +664,7 @@
      (list `((key . ,key) (kind . "image") (bounds . ,(box (- cx 10) (- y 10) 20 20))
              (image . ,(image-value icon)))))
     ((_ icon asset . dot)
-     (cons (asset-node key asset (- cx 10) (- y 10) 20 20)
+     (cons (asset-node key asset (- cx 10) (- y 10) 20 20 #:tone (etched-tone))
            (if (eq? dot 'none)
                '()
                (list (rect-node (string-append key ":rim") (+ cx 2.5) (- y 11.5) 10 10 card-backing
@@ -698,9 +702,9 @@
      (list (asset-node "focus:ring" "timer-rings.png" (- cx 18) (+ top 18) 36 36
                        #:source (vector (* 72 frame) (if break? 72 0) 72 72)
                        #:tone (art-tone #:light (if break? 'accent 'primary))))
-     (icon-nodes "focus:icon" "schedule" cx (+ top 36) 20 ivory)
+     (icon-nodes "focus:icon" "schedule" cx (+ top 36) 20 clock-ink)
      (centred-text "focus:time" (cond ((not state) "–") (enabled? (duration-text remaining)) (else "OFF"))
-                   cx (+ top 62) 10 ivory #:family "DejaVu Sans"))))
+                   cx (+ top 62) 10 clock-ink #:family "DejaVu Sans"))))
 
 ;;; Scene
 

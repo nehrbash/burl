@@ -22,14 +22,14 @@
 
 (define tone-strength 0.8)
 
-;; The `tone' that recolours painted art for the scheme: its darks towards the surface,
+;; The `tone' that recolours painted art for the scheme: its darks towards the token SHADE,
 ;; its gilding towards the token LIGHT.  #f under the colours the art was painted in.
-(define* (art-tone #:key (light 'primary) (strength tone-strength))
+(define* (art-tone #:key (shade 'surface) (light 'primary) (strength tone-strength))
   (define (rgb name)
     (let ((color (theme-color name)))
       (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2))))
   (and (not (equal? (theme-color 'primary) (assq-ref woodland 'primary)))
-       `((shade . ,(rgb 'surface)) (light . ,(rgb light)) (strength . ,strength))))
+       `((shade . ,(rgb shade)) (light . ,(rgb light)) (strength . ,strength))))
 
 (define (luminance color)
   (+ (* 0.2126 (vector-ref color 0)) (* 0.7152 (vector-ref color 1))

@@ -1,7 +1,7 @@
 ;; Prints the bar's nodes for parity/workspaces.json and sample services as JSON.
 ;; Usage: guile parity/bar-dump.scm [WIDTH HEIGHT] > nodes.json
 ;;        hearth stage snapshot nodes.json bar.png --size WIDTHxHEIGHT --config .
-(use-modules (burl bar) (json) (ice-9 match))
+(use-modules (burl bar) (json) (ice-9 match) (srfi srfi-1))
 (define root (dirname (dirname (canonicalize-path (car (command-line))))))
 (define now 1800000000000)
 (define (service name state)
@@ -9,8 +9,20 @@
                ("observed_at_ms" . ,now) ("state" . ,state) ("error" . null))))
 (define (audio-node kind)
   `(("kind" . ,kind) ("ready" . #t) ("name" . ,kind) ("mute" . #f) ("channel_volumes_linear" . #(0.5))))
+(define (picture size pixel)
+  `((width . ,size) (height . ,size)
+    (rgba . ,(list->vector (append-map (lambda (i) (pixel (quotient i size) (remainder i size)))
+                                       (iota (* size size)))))))
+(define app-icon
+  (picture 48 (lambda (y x) (if (< 8 (abs (- x y)) 20) '(240 240 240 255) '(60 60 90 255)))))
+(define (tray-item id)
+  `(("id" . ,id)
+    ("icon" . ,(map (lambda (entry) (cons (symbol->string (car entry)) (cdr entry)))
+                    (picture 2 (lambda _ '(255 255 255 255)))))))
 (define services
   (list (service "hyprland" (call-with-input-file (string-append root "/parity/workspaces.json") json->scm))
+        (service "tray" `(("items" . ,(vector (tray-item "Slack_status_icon")
+                                              (tray-item "discord_status_icon")))))
         (service "audio" `(("defaults" . (("sink" . "sink") ("source" . "source")))
                            ("nodes" . ,(vector (audio-node "sink") (audio-node "source")))))
         (service "network" '(("wifi_enabled" . #t)
@@ -26,5 +38,7 @@
     (_ (values 60 1440))))
 (display (scm->json-string
           (bar-nodes #:monitor "DP-1" #:width width #:height height #:services services
+                     #:classes '(("2" . "app") ("writing" . "app") ("4" . "app"))
+                     #:icons `(("app" . ,app-icon))
                      #:clock '("Thu" "3" "12" "34" "pm") #:now-ms now)))
 (newline)
