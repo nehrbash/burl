@@ -1,10 +1,10 @@
-"""Cut the painted limbs, arch and sound tree off their magenta ground.
+"""Cut the painted limbs, arch and sound trees off their magenta ground.
 
-Writes limb-N.png and arch.png, each with its -growth.png, and sound-tree.png with its -map.png
-beside this file, and prints each limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
+Writes limb-N.png and arch.png, each with its -growth.png, and sound-tree-SIDE.png with its
+-map.png beside this file, and prints each limb's twig ends for TWIGS in ../../shaders/limb.wgsl.
 
 Usage: guix shell python python-pillow python-numpy python-scipy python-scikit-image -- \
-           python3 -I limbs.py LIMB... ARCH TREE
+           python3 -I limbs.py LIMB... ARCH LEFT RIGHT
 """
 import math
 import pathlib
@@ -15,6 +15,7 @@ from PIL import Image
 from scipy import ndimage
 from skimage.graph import MCP_Geometric
 from skimage.morphology import skeletonize
+from skimage.segmentation import watershed
 
 HERE = pathlib.Path(__file__).parent
 SIZE = (1942, 809)
@@ -25,11 +26,24 @@ STRAIGHTEN = 0.8
 TWIGS = 44
 ARCH = (3200, 1800)
 ARCH_MAP = (800, 450)
-TREE = (480, 1920)
-# The left side of the tree's trunk, (y, x) as fractions; what is left of it is branches.
-TRUNK = ((0.0, 0.94), (0.115, 0.905), (0.27, 0.89), (0.39, 0.862), (0.52, 0.848), (0.66, 0.832),
-         (0.78, 0.81), (0.87, 0.78), (0.93, 0.76), (0.94, 0.0), (1.0, 0.0))
-BRANCHES = 13
+TREE = (595, 2048)
+# The sky above the sound trees' crowns, as a fraction of the painting.
+SKY = 0.1395
+# The left side of each sound tree's trunk, (y, x) as fractions of what is under the sky; the
+# wood left of it is limbs, as is the whole crown.
+TRUNKS = {
+    "left": ((0.0, 2), (0.146, 2), (0.147, 0.72), (0.205, 0.84), (0.26, 0.83), (0.309, 0.785),
+             (0.376, 0.80), (0.425, 0.85), (0.48, 0.77), (0.523, 0.72), (0.572, 0.71), (0.633, 0.79),
+             (0.694, 0.83), (0.743, 0.87), (0.792, 0.85), (0.841, 0.82), (0.853, 0.0), (1.0, 0.0)),
+    "right": ((0.0, 2), (0.119, 2), (0.12, 0.97), (0.144, 0.90), (0.18, 0.90), (0.211, 0.86),
+              (0.254, 0.915), (0.303, 0.88), (0.346, 0.84), (0.388, 0.76), (0.419, 0.72), (0.45, 0.80),
+              (0.48, 0.88), (0.511, 0.93), (0.541, 0.905), (0.596, 0.905), (0.633, 0.875), (0.682, 0.85),
+              (0.743, 0.82), (0.792, 0.77), (0.840, 0.73), (0.841, 0.0), (1.0, 0.0)),
+}
+# The least of the painting that a fork's arm covers to be a bough of its own.
+BOUGH = 0.004
+# How many levels sound-tree.wgsl takes.
+LEVELS = 13
 
 
 def cut_out(path):
@@ -117,33 +131,54 @@ def raise_lead(image):
                       for i in range(4)])
 
 
-def branch_map(alpha):
-    """Red is how far along its branch each part of the tree is, green which branch, from the
-    lowest, and blue how near the wood is. Red and green carry on past the wood's edges."""
+def fork_arms(far, step):
+    """A mask in each arm of the limbs, parting them at every fork whose arms are large enough."""
+    arms, waiting = [], [(far > 0, 0)]
+    while waiting:
+        arm, reach = waiting.pop()
+        parts, count = ndimage.label(arm & (far > reach + step), np.ones((3, 3)))
+        sizes = ndimage.sum(parts > 0, parts, range(1, count + 1))
+        large = 1 + np.where(sizes > BOUGH * far.size)[0]
+        if len(large):
+            waiting += [(parts == label, reach + step) for label in large]
+        else:
+            arms.append(arm)
+    return arms
+
+
+def bough_map(alpha, trunk):
+    """Red is how far along its bough each part of the tree is, green which bough, from the
+    lowest, and blue how near the wood is. Red and green carry on past the wood's edges, and
+    run smoothly from one bough into the next where they fork."""
     height, width = alpha.shape
     wood = largest(alpha > 0.4)
     rows, columns = np.mgrid[:height, :width]
-    trunk = np.interp(np.arange(height) / height, *zip(*TRUNK))[:, None] * width
-    # The crown above the highest fork is the last branch.
-    limbs = wood & ((columns < trunk) | (rows < 0.115 * height))
-    labels, count = ndimage.label(limbs, np.ones((3, 3)))
-    sizes = ndimage.sum(limbs, labels, range(1, count + 1))
-    chosen = sorted(np.argsort(sizes)[-BRANCHES:] + 1,
-                    key=lambda label: -np.where(labels == label)[0].max())
-    print("    // sound-tree.png's branches, from the lowest:", [int(sizes[i - 1]) for i in chosen])
-    along, which = np.zeros(alpha.shape), np.zeros(alpha.shape)
-    stem = wood & ~limbs
+    limbs = wood & (columns < np.interp(np.arange(height) / height, *zip(*trunk))[:, None] * width)
+    near_trunk = np.argwhere(limbs & ndimage.binary_dilation(wood & ~limbs, iterations=2))
+    far = MCP_Geometric(np.where(limbs, 1.0, 1e4)).find_costs([tuple(at) for at in near_trunk])[0]
+    far = np.where(limbs, far, 0)
+    markers = np.zeros(alpha.shape, int)
+    for number, arm in enumerate(fork_arms(far, 0.02 * width), 1):
+        markers[arm] = number
+    short = MCP_Geometric(np.where(limbs, 1.0, 1e4)).find_costs(np.argwhere(markers > 0))[0]
+    labels = watershed(short, markers, mask=limbs)
+    chosen = sorted(range(1, markers.max() + 1), key=lambda label: -np.where(labels == label)[0].mean())
+    longest, which = np.ones(alpha.shape), np.zeros(alpha.shape)
     for number, label in enumerate(chosen):
         branch = labels == label
-        roots = np.argwhere(branch & ndimage.binary_dilation(stem, iterations=2))
-        far = MCP_Geometric(np.where(branch, 1.0, 1e4)).find_costs([tuple(at) for at in roots])[0]
-        along[branch] = far[branch] / far[branch].max()
+        longest[branch] = far[branch].max()
         which[branch] = number
-    branches = np.isin(labels, chosen)
+    branches = labels > 0
+    # Small steps, so that it spreads through the wood and not over the gaps between twigs.
+    share = np.maximum(ndimage.uniform_filter(branches.astype(float), 5), 0.04)
+    for _ in range(120):
+        which, longest = (np.where(branches, ndimage.uniform_filter(part, 5) / share, 0)
+                          for part in (which, longest))
+    along = np.where(branches, np.clip(far / np.maximum(longest, 1), 0, 1), 0)
     band = which[tuple(ndimage.distance_transform_edt(~branches, return_distances=False,
                                                       return_indices=True))]
     away, nearest = ndimage.distance_transform_edt(~wood, return_indices=True)
-    return np.dstack([along[tuple(nearest)], band / BRANCHES, np.exp(-away / (0.035 * width))])
+    return np.dstack([along[tuple(nearest)], band / LEVELS, np.exp(-away / (0.035 * width))]), len(chosen)
 
 
 def twig_ends(alpha):
@@ -170,7 +205,7 @@ def twig_ends(alpha):
     return [found[i * len(found) // TWIGS] for i in range(TWIGS)] if len(found) > TWIGS else found
 
 
-for number, path in enumerate(sys.argv[1:-2], 2):
+for number, path in enumerate(sys.argv[1:-3], 2):
     limb = straighten(resize(cut_out(path), SIZE))
     save(limb, HERE / f"limb-{number}.png")
     grown = growth(limb[..., 3])
@@ -182,12 +217,16 @@ for number, path in enumerate(sys.argv[1:-2], 2):
     for i in range(0, TWIGS, 3):
         print("    " + " ".join("vec3(%.3f, %.3f, %.2f)," % end for end in ends[i:i + 3]))
 
-arch = raise_lead(resize(cut_out(sys.argv[-2]), ARCH))
+arch = raise_lead(resize(cut_out(sys.argv[-3]), ARCH))
 save(arch, HERE / "arch.png")
 Image.fromarray((growth(arch[..., 3], ARCH_MAP) * 255).round().astype(np.uint8)).convert("RGB").save(
     HERE / "arch-growth.png", optimize=True)
 
-tree = resize(cut_out(sys.argv[-1]), TREE)
-save(tree, HERE / "sound-tree.png")
-Image.fromarray((branch_map(tree[..., 3]) * 255).round().astype(np.uint8)).save(
-    HERE / "sound-tree-map.png", optimize=True)
+for (side, trunk), path in zip(TRUNKS.items(), sys.argv[-2:]):
+    painting = cut_out(path)
+    tree = resize(painting[int(SKY * len(painting)):], TREE)
+    save(tree, HERE / f"sound-tree-{side}.png")
+    where, count = bough_map(tree[..., 3], trunk)
+    print(f"    // sound-tree-{side}.png has {count} boughs")
+    Image.fromarray((where * 255).round().astype(np.uint8)).save(
+        HERE / f"sound-tree-{side}-map.png", optimize=True)

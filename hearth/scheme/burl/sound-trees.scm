@@ -12,13 +12,16 @@
   #:use-module (stage-control)
   #:export (sound-trees-beside window-beside sound-tree-nodes run-sound-trees))
 
-;; A painted tree on each side of the music player, its branches lit by the left and the
+;; A painted tree on each side of the music player, its boughs lit by the left and the
 ;; right channel. The overlay is unmapped, and nothing listens, while no player shows.
 
 ;; As in shaders/sound-tree.wgsl.
-(define branches 13)
+(define bands 13)
 (define pad 40)
-(define aspect 1/4)
+;; TREE in assets/woodland/limbs.py, which prints how many boughs each tree has.
+(define aspect 595/2048)
+(define left-boughs 11)
+(define right-boughs 8)
 (define bar-width 60)
 (define narrowest 120)
 (define fps 60)
@@ -55,12 +58,22 @@
        (vector (- x (field monitor "x")) (- y (field monitor "y")) width height))
       (_ #f))))
 
+;; LEVELS shared out among BOUGHS, each as loud as the loudest of its share, and silence for
+;; the rest of the shader's levels.
+(define (bough-levels levels boughs)
+  (append (map (lambda (bough)
+                 (let ((from (floor (* bands (/ bough boughs))))
+                       (to (ceiling (* bands (/ (1+ bough) boughs)))))
+                   (apply max (take (drop levels from) (- to from)))))
+               (iota boughs))
+          (make-list (- bands boughs) 0.0)))
+
 ;; The trees standing on WINDOW's bottom edge, as tall as it where there is room. LEVELS are
 ;; the left channel's from the bass up, then the right's.
 (define (sound-tree-nodes levels window output-width shown?)
   (match window
     (#(x y width height)
-     (define (tree name room edge levels mirrored?)
+     (define (tree name room edge levels boughs mirrored?)
        (let* ((wide (min room (* aspect height)))
               (tall (/ wide aspect))
               (left (if mirrored? edge (- edge wide))))
@@ -72,9 +85,10 @@
                                    (exact->inexact (+ wide (* 2 pad)))
                                    (exact->inexact (+ tall (* 2 pad)))))
                 (shader . ((name . "sound-tree.wgsl")
-                           (images . #("woodland/sound-tree.png" "woodland/sound-tree-map.png"))
+                           (images . ,(vector (string-append "woodland/sound-tree-" name ".png")
+                                              (string-append "woodland/sound-tree-" name "-map.png")))
                            (params . ,(list->vector
-                                       (append levels
+                                       (append (bough-levels levels boughs)
                                                (list (let ((accent (pack-color (art-color 'primary))))
                                                        (if mirrored? (- -1 accent) accent)))
                                                (bark-hues))))
@@ -83,17 +97,18 @@
                                         (ms . ,(if shown? grow-ms fade-ms))
                                         (easing . ,(if shown? "out_cubic" "linear")))))))))))
      (list->vector
-      (append (tree "left" (- x bar-width) x (take levels branches) #f)
-              (tree "right" (- output-width x width) (+ x width) (drop levels branches) #t))))
+      (append (tree "left" (- x bar-width) x (take levels bands) left-boughs #f)
+              (tree "right" (- output-width x width) (+ x width) (drop levels bands)
+                    right-boughs #t))))
     (_ #())))
 
-(define silence (make-list (* 2 branches) 0.0))
+(define silence (make-list (* 2 bands) 0.0))
 
 (define (run-sound-trees socket control output)
   (let ((client (make-ui-client socket "sound-trees" #()
                                 '((input_region . "nodes") (keyboard . "none"))))
         (watch (make-scheme-watch))
-        (feed (make-spectrum-feed branches #:channels 2 #:fps fps))
+        (feed (make-spectrum-feed bands #:channels 2 #:fps fps))
         (classes '())
         (levels silence)
         (window #f) (shown? #f) (mapped? #f) (unmap-at #f)

@@ -47,7 +47,7 @@ These controllers are not panels and run as services: `(burl osd)`,
 `(burl desktop-clock)`, `(burl visualiser)`, `(burl sound-trees)` and `(burl task-nudge)`.
 
 `(burl sound-trees)` grows a painted tree on each side of the windows whose class
-`background.soundTrees.beside` lists, such as `["spotify"]`. The left and right channels light their branches, bass at the roots.
+`background.soundTrees.beside` lists, such as `["spotify"]`. The left and right channels light their boughs, bass at the roots.
 
 ## Tests
 

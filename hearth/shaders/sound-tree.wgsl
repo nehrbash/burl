@@ -1,14 +1,15 @@
-// A painted tree whose branches are a spectrum: light runs out along each as far as its band is
+// A painted tree whose boughs are a spectrum: light runs out along each as far as its band is
 // loud, bass at the roots and treble at the crown.
 // Composites in sRGB, as the art was painted, and is converted to linear once at the end.
-// image0 is the tree; image1's red is how far along its branch each part is, green which
-// branch, and blue how near the wood is.
-// params[0..12] the branches' levels from the lowest, 0..1.
+// image0 is the tree; image1's red is how far along its bough each part is, green which
+// bough, between two where they fork, and blue how near the wood is.
+// params[0..12] the boughs' levels from the lowest, 0..1.
 // params[13] accent as `pack-color` in tokens.scm packs it, or -1 less it to mirror the tree,
 // so that it grows rightwards.
 // params[14] and params[15] the hues of the bark's shadows and lights, from `bark-hues` there.
 
-const BRANCHES: f32 = 13.0;
+// LEVELS in ../assets/woodland/limbs.py.
+const BOUGHS: f32 = 13.0;
 // Clear pixels round the painting, as in sound-trees.scm.
 const PAD: f32 = 40.0;
 // `bark-tone`'s strength in tokens.scm.
@@ -51,8 +52,9 @@ fn toned(colour: vec3<f32>) -> vec3<f32> {
     return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
 }
 
-fn level(branch: i32) -> f32 {
-    return u.params[branch / 4][branch % 4];
+fn level(bough: i32) -> f32 {
+    let at = clamp(bough, 0, 12);
+    return u.params[at / 4][at % 4];
 }
 
 struct Part {
@@ -63,11 +65,12 @@ struct Part {
 
 fn part(uv: vec2<f32>) -> Part {
     let map = textureSampleLevel(image1, samp, clamp(uv, vec2(0.002), vec2(0.998)), 0.0).rgb;
-    let branch = clamp(i32(round(map.g * BRANCHES)), 0, 12);
-    return Part(map.r, level(branch), map.b);
+    let bough = map.g * BOUGHS;
+    let first = i32(floor(bough));
+    return Part(map.r, mix(level(first), level(first + 1), fract(bough)), map.b);
 }
 
-// How much light reaches ALONG a branch that is LEVEL loud.
+// How much light reaches ALONG a bough that is LEVEL loud.
 fn lit(along: f32, level: f32) -> f32 {
     return (1.0 - smoothstep(level * 1.08 - 0.10, level * 1.08 + 0.04, along)) * smoothstep(0.0, 0.10, level);
 }
@@ -81,7 +84,7 @@ fn painting(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     var texel = vec4(0.0);
     for (var i = 0; i < 4; i += 1) {
         let offset = reach * vec2(f32(i % 2) * 2.0 - 1.0, f32(i / 2) * 2.0 - 1.0);
-        texel += 0.25 * textureSampleLevel(image0, samp, uv + offset, 0.0);
+        texel += 0.25 * textureSampleLevel(image0, samp, clamp(uv + offset, vec2(0.001), vec2(0.999)), 0.0);
     }
     return texel;
 }
@@ -95,22 +98,21 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let accent = to_srgb(unpack(select(u.params[3].y, -1.0 - u.params[3].y, mirrored)));
 
     let here = part(px / size);
-    // A branch lifts with its sound, and stirs a little without.
+    // A bough lifts with its sound, and stirs a little without.
     let lift = here.along * here.along
         * vec2(1.5 * sin(u.age * 0.8 + px.y * 0.01), 7.0 * here.level + 1.5 * sin(u.age * 0.6 + px.y * 0.013));
     let uv = (px + lift) / size;
     let at = part(uv);
 
-    // The trunk climbs from its roots, and each branch then follows.
+    // The trunk climbs from its roots, and each bough then follows.
     let grown = smoothstep(0.0, 0.06, u.progress * 1.7 - (1.0 - uv.y) * 0.9 - at.along * 0.7);
     let light = lit(at.along, at.level);
-    // The trunk is every branch's start, so it only glimmers.
+    // The trunk is every bough's start, so it only glimmers.
     let limb = smoothstep(0.0, 0.12, at.along);
     let edge = smoothstep(-12.0, 0.0, px.x) * (1.0 - smoothstep(size.x, size.x + 4.0, px.x));
 
-    // A soft dusk in the tree's outline, so that it stands clear of a busy window behind it.
-    let reach = mix(0.80, 0.02, smoothstep(0.02, 0.88, px.y / size.y));
-    let dusk = smoothstep(reach - 0.22, reach + 0.22, px.x / size.x)
+    // A soft dusk, so that the tree stands clear of a busy window behind it.
+    let dusk = smoothstep(-0.06, 0.34, px.x / size.x)
         * smoothstep(-0.03, 0.10, px.y / size.y) * (1.0 - smoothstep(0.96, 1.03, px.y / size.y))
         * smoothstep(-PAD, 0.0, px.x) * (1.0 - smoothstep(size.x - 1.0, size.x, px.x));
     var out = vec4(0.0, 0.0, 0.0, 0.78 * smoothstep(0.0, 0.8, u.progress) * dusk);
@@ -119,29 +121,29 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
 
     let texel = painting(uv, size) * grown;
     if texel.a > 0.0 {
-        let plain = to_srgb(texel.rgb / texel.a);
         let paint = to_srgb(toned(texel.rgb / texel.a));
         let grey = dot(paint, vec3(0.2126, 0.7152, 0.0722));
-        let leaf = smoothstep(0.72, 0.86, plain.g / max(plain.r, 0.01)) * smoothstep(0.15, 0.3, grey);
-        let wood = max(mix(vec3(grey), paint, 0.66) - 0.06, vec3(0.0)) * 0.76;
+        let twig = smoothstep(0.35, 0.85, at.along);
+        let wood = max(mix(vec3(grey), paint, 0.66) - 0.06, vec3(0.0)) * mix(0.76, 1.25, twig);
         // Brightest where the light has got to.
         let head = light * exp(-pow((at.along - at.level * 1.02) / 0.09, 2.0));
         let glow = mix(accent, vec3(1.0), 0.08 * at.level) * (0.38 + 1.25 * grey);
-        var colour = mix(wood, glow, light * mix(0.22, mix(0.62, 0.9, leaf), limb));
+        var colour = mix(wood, glow, light * mix(0.22, mix(0.62, 0.9, twig), limb));
         colour += accent * head * limb * (0.25 + 0.35 * grey);
         out = over(out, min(colour, vec3(1.0)), texel.a);
     }
 
-    // Motes that rise off the tips of the loud branches.
-    for (var i = 0; i < 13; i += 1) {
+    // Motes that rise off the twigs of the loud boughs.
+    for (var i = 0; i < 16; i += 1) {
         let n = f32(i);
         let clock = u.age / (2.4 + 1.6 * hash(n)) + hash(n + 5.0);
         let turn_ = floor(clock);
         let t = clock - turn_;
-        let loud = smoothstep(0.55, 0.9, level(i));
-        let tip = size * vec2(mix(0.10, 0.86, n / 12.0), mix(0.86, 0.05, n / 12.0));
-        let start = tip + vec2(size.x * 0.30 * hash(n + turn_ * 3.0), 0.0);
-        let mote = start + vec2(8.0 * sin(t * 7.0 + n), -70.0 * t);
+        let start = vec2(0.05 + 0.85 * hash(n + turn_ * 3.0), (n + hash(n + turn_ * 5.0)) / 16.0 * 0.86);
+        let twig = part(start);
+        let loud = smoothstep(0.4, 0.8, twig.level) * lit(twig.along, twig.level)
+            * smoothstep(0.35, 0.5, twig.along) * smoothstep(0.4, 0.6, twig.near);
+        let mote = start * size + vec2(8.0 * sin(t * 7.0 + n), -70.0 * t);
         let r = length(px - mote);
         let shine = loud * sin(3.14159 * t) * (exp(-r * r / 2.0) + 0.25 * exp(-r * r / 28.0));
         out = over(out, mix(accent, vec3(1.0), 0.35), shine * grown);
