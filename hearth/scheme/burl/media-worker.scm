@@ -661,7 +661,7 @@
             (finish (lambda () (when cleanup? (discard! input)))))
         (if (not type)
             (begin (finish) (art! source "error" #f))
-            (let attempt ((choices '((200 . #f) (200 . #t) (140 . #t))))
+            (let attempt ((choices '((400 . #f) (400 . #t) (300 . #t) (200 . #t) (140 . #t))))
               (match choices
                 (() (finish) (art! source "error" #f))
                 (((size . palette?) . rest)

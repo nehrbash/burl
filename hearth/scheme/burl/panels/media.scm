@@ -23,24 +23,23 @@
 (define (vector-items value) (if (vector? value) (vector->list value) '()))
 (define (clamp value low high) (max low (min high value)))
 
-;;; Geometry, from the dashboard's media tab
+;;; Geometry
 
 (define panel-width 1000)
 (define panel-height 360)
 (define column-width 300)
-(define visual-size 312)
-(define center (/ visual-size 2))
-(define cover-size 200)
 (define bar-gap 12)
-(define bar-reach 38)
-(define slider-width 204)
 (define seek-steps 40)
 (define lyric-context 3)
+
+;; The page of a book, which has the whole panel to itself.
+(define spread-width 1000)
+(define spread-height 650)
 
 (define-record-type <media-ui>
   (%make-media-ui clock envelope received seeked settings manual view identity track
                   lyrics art bars audio pending serial status buttons menu info?
-                  browse wheel drag shown watched closed?)
+                  browse wheel drag shown watched closed? spread?)
   media-ui?
   (clock model-clock)
   (envelope envelope set-envelope!)
@@ -66,11 +65,17 @@
   (drag drag set-drag!)
   (shown shown set-shown!)
   (watched watched set-watched!)
-  (closed? media-closed? set-closed!))
+  (closed? media-closed? set-closed!)
+  (spread? spread? set-spread!))
+
+(define (visual-size model) (if (spread? model) 420 312))
+(define (cover-size model) (if (spread? model) 290 200))
+(define (bar-reach model) (if (spread? model) 44 38))
+(define (slider-width model) (if (spread? model) 860 204))
 
 (define* (make-media-ui #:key (clock panel-monotonic-ms))
   (%make-media-ui clock #f 0 #f (media-settings #f "") #f 0 #f #f #f #f #() #f #f 0 #f '()
-                  #f #f 0 0 #f #f 'unset #f))
+                  #f #f 0 0 #f #f 'unset #f #f))
 
 ;;; State
 
@@ -311,14 +316,16 @@
         (cdr nodes)))
 
 ;; A path holds 64 commands, so the radial bars are split over several.
-(define (visualiser-nodes values count)
+(define (visualiser-nodes model values count)
   (let* ((angle-step (/ (* 2 (acos -1)) (max 1 count)))
+         (size (visual-size model))
+         (center (/ size 2))
          (width (clamp (- (/ 360.0 (max 1 count)) 2) 0.5 16))
-         (inner (+ (/ cover-size 2) bar-gap (/ width 2)))
+         (inner (+ (/ (cover-size model) 2) bar-gap (/ width 2)))
          (commands
           (map (lambda (i)
                  (let* ((raw (if (< i (vector-length values)) (vector-ref values i) 0))
-                        (outer (+ inner (* bar-reach (clamp raw 0.01 1))))
+                        (outer (+ inner (* (bar-reach model) (clamp raw 0.01 1))))
                         (dx (cos (* i angle-step)))
                         (dy (sin (* i angle-step))))
                    (list (vector "M" (tenth (+ center (* inner dx))) (tenth (+ center (* inner dy))))
@@ -328,13 +335,16 @@
       (if (null? rest)
           '()
           (let ((here (min 32 (length rest))))
-            (cons (path-node (format #f "media-bars-~a" index) visual-size visual-size
+            (cons (path-node (format #f "media-bars-~a" index) size size
                              (apply vector (concatenate (take rest here)))
                              (theme-color 'primary) #:stroke width)
                   (loop (drop rest here) (+ index 1))))))))
 
 (define (cover-nodes model)
   (let* ((image (and (art model) (field (art model) "image")))
+         (visual-size (visual-size model))
+         (center (/ visual-size 2))
+         (cover-size (cover-size model))
          (inset (- center (/ cover-size 2)))
          (dial (+ (/ cover-size 2) 6))
          (failed? (equal? (field (art model) "status") "error"))
@@ -343,7 +353,8 @@
            `((width . ,visual-size) (height . ,visual-size) (shrink . 0) (self . "center")
              (align . "center") (justify . "center"))
            (append
-            (map list (visualiser-nodes (bars model) count))
+            (map list (visualiser-nodes model (bars model) count))
+            (if (spread? model) (list (astrolabe-nodes visual-size)) '())
             (list
              (list (path-node "media-dial" visual-size visual-size (circle center center dial)
                               (mix (theme-color 'surface) #(0 0 0 1) 0.35) #:order 1))
@@ -375,7 +386,9 @@
                                   (align . "center") (justify . "center"))
                   (list `((key . ,(string-append key "-bg")) (kind . "rect")
                           (bounds . ,(vector 0 0 width height)) (radius . ,radius)
-                          (color . ,(if enabled? fill (with-alpha fill 0.4)))))
+                          (color . ,(if enabled?
+                                        fill
+                                        (with-alpha fill (* 0.4 (vector-ref fill 3)))))))
                   (glyph (string-append key "-icon") icon 20
                          (if enabled? ink (with-alpha ink 0.45))))))
     (when enabled? (register! model key action))
@@ -387,37 +400,67 @@
          (playing? (equal? (field player "playback_status") "playing"))
          (shuffle (field player "shuffle"))
          (repeat (field player "loop_status"))
-         (tonal (theme-color 'surface-raised))
-         (ink (theme-color 'text))
-         (on (theme-color 'primary))
-         (on-ink (theme-color 'on-primary))
-         (side (lambda (name action icon checked? enabled?)
-                 (button model name action icon 36 44 (if checked? on tonal)
-                         (if checked? on-ink ink) (if checked? 12 22) enabled?))))
-    (layout-row "media-transport" '((gap . 4) (align . "center"))
-      (side "shuffle" '(shuffle) "shuffle" (eq? shuffle #t) (boolean? shuffle))
-      (button model "previous" '(transport "previous") "skip_previous" 48 48 tonal ink 24
-              (eq? #t (field caps "previous")))
-      (button model "play-pause" '(transport "play_pause") (if playing? "pause" "play_arrow")
-              116 48 (if playing? on tonal) (if playing? on-ink ink) (if playing? 14 24)
-              (eq? #t (field caps (if playing? "pause" "play"))))
-      (button model "next" '(transport "next") "skip_next" 48 48 tonal ink 24
-              (eq? #t (field caps "next")))
-      (side "loop" '(loop) (if (equal? repeat "track") "repeat_one" "repeat")
-            (and (member repeat '("track" "playlist")) #t) (string? repeat)))))
+         (clear (with-alpha (theme-color 'primary) 0))
+         (play-size (if (spread? model) 64 52))
+         (flat (lambda (name action icon enabled? on?)
+                 (button model name action icon 44 44 clear
+                         (theme-color (if on? 'primary 'text)) 22 enabled?))))
+    (layout-row "media-transport" `((gap . ,(if (spread? model) 14 6)) (align . "center")
+                                    (shrink . 0))
+      (flat "shuffle" '(shuffle) "shuffle" (boolean? shuffle) (eq? shuffle #t))
+      (flat "previous" '(transport "previous") "skip_previous" (eq? #t (field caps "previous")) #f)
+      (let ((nodes (button model "play-pause" '(transport "play_pause")
+                           (if playing? "pause" "play_arrow") play-size play-size
+                           (with-alpha (theme-color 'primary) 0.03) (theme-color 'primary)
+                           (/ play-size 2)
+                           (eq? #t (field caps (if playing? "pause" "play"))))))
+        (append nodes
+                (list (cons `(parent . ,(field (car nodes) "key"))
+                            (path-node "media-play-ring" play-size play-size
+                                       (circle (/ play-size 2) (/ play-size 2) (- (/ play-size 2) 1))
+                                       (with-alpha (theme-color 'primary) 0.8)
+                                       #:order 1 #:stroke 1.5)))))
+      (flat "next" '(transport "next") "skip_next" (eq? #t (field caps "next")) #f)
+      (flat "loop" '(loop) (if (equal? repeat "track") "repeat_one" "repeat")
+            (string? repeat) (and (member repeat '("track" "playlist")) #t)))))
 
-(define (slider-nodes fraction seekable?)
-  (let* ((filled (* slider-width (clamp fraction 0 1)))
+(define diamond (vector (vector "M" 7 0) (vector "L" 14 7) (vector "L" 7 14) (vector "L" 0 7) #("Z")))
+
+;; Three fine circles and the four points of the compass round the cover.
+(define (astrolabe-nodes size)
+  (let* ((center (/ size 2))
+         (ink (theme-color 'primary))
+         (ring (lambda (key radius alpha)
+                 (path-node key size size (circle center center radius) (with-alpha ink alpha)
+                            #:stroke 1)))
+         (points (append-map
+                  (match-lambda
+                    ((dx . dy)
+                     (let ((x (+ center (* dx (- center 8)))) (y (+ center (* dy (- center 8)))))
+                       (list (vector "M" x (- y 6)) (vector "L" (+ x 6) y)
+                             (vector "L" x (+ y 6)) (vector "L" (- x 6) y) #("Z")))))
+                  '((0 . -1) (1 . 0) (0 . 1) (-1 . 0)))))
+    (list (ring "media-ring-outer" (- center 8) 0.4)
+          (ring "media-ring-inner" (- center 13) 0.18)
+          (path-node "media-ring-points" size size (list->vector points) (with-alpha ink 0.8)
+                     #:order 1))))
+
+(define (slider-nodes model fraction seekable?)
+  (let* ((slider-width (slider-width model))
+         (filled (* slider-width (clamp fraction 0 1)))
          (rect (lambda (key x y w h color order)
                  (list `((key . ,key) (kind . "rect") (order . ,order) (color . ,color)
                          (bounds . ,(vector x y w h))))))
          (step (/ slider-width seek-steps)))
     (apply layout-row "media-slider"
            `((width . ,slider-width) (height . 24) (shrink . 0))
-           (rect "media-slider-track" 0 9 slider-width 6 (theme-color 'surface-raised) 0)
-           (rect "media-slider-fill" 0 9 (max 0.1 filled) 6 (theme-color 'primary) 1)
-           (rect "media-slider-handle" (clamp (- filled 2) 0 (- slider-width 4)) 2 4 20
-                 (theme-color 'primary) 2)
+           (rect "media-slider-track" 0 11 slider-width 2
+                 (with-alpha (theme-color 'primary) 0.28) 0)
+           (rect "media-slider-fill" 0 11 (max 0.1 filled) 2 (theme-color 'primary) 1)
+           (list `((key . "media-slider-handle") (kind . "path") (order . 2)
+                   (color . ,(theme-color 'primary))
+                   (bounds . ,(vector (clamp (- filled 7) 0 (- slider-width 14)) 5 14 14))
+                   (path . ((commands . ,diamond) (fill . #t)))))
            (if seekable?
                (map (lambda (i)
                       (list `((key . ,(format #f "media-seek-~a" i)) (kind . "rect") (order . 3)
@@ -434,33 +477,43 @@
   (layout-row key `((height . ,height) (shrink . 0))))
 
 (define (details-column model player)
-  (let* ((muted (theme-color 'text-muted))
-         (length (length-seconds player))
+  (layout-column "media-details" `((width . ,column-width) (shrink . 0) (justify . "center")
+                                   (gap . 4))
+    (track-nodes model player (theme-font-size 'large) (theme-font-size 'larger))
+    (spacer "media-gap-time" 28)
+    (time-row model player)
+    (spacer "media-gap-buttons" 16)
+    (transport-row model player)
+    (status-line model)))
+
+(define (track-nodes model player title-size artist-size)
+  (let ((album (text-or (metadata player "album") #f)))
+    (layout-column "media-track" '((gap . 6) (shrink . 0))
+      (set-head (layout-text "media-title" (text-or (metadata player "title") "Unknown title")
+                             #:size title-size #:color (theme-color 'text) #:overflow "wrap")
+                '(font_weight . 500))
+      (label "media-artist" (text-or (artist-text player) "Unknown artist")
+             artist-size (theme-color 'primary))
+      (and album (label "media-album" album (theme-font-size 'normal) (theme-color 'text-muted))))))
+
+(define (status-line model)
+  (and (status model)
+       (label "media-status" (status model) (theme-font-size 'small) (theme-color 'danger))))
+
+(define (time-row model player)
+  (let* ((length (length-seconds player))
          (position (if (drag model)
                        (* (cdr (drag model)) length)
                        (position-seconds model player)))
          (time (lambda (key value)
                  (layout-row (string-append key "-box")
                              '((width . 40) (shrink . 0) (justify . "center"))
-                   (label key value (theme-font-size 'smaller) muted)))))
-    (layout-column "media-details" `((width . ,column-width) (shrink . 0) (justify . "center")
-                                     (gap . 4))
-      (label "media-title" (text-or (metadata player "title") "Unknown title")
-             (theme-font-size 'large) (theme-color 'text) #:weight 600)
-      (label "media-artist" (text-or (artist-text player) "Unknown artist")
-             (theme-font-size 'larger) muted)
-      (label "media-album" (text-or (metadata player "album") "Unknown album")
-             (theme-font-size 'larger) (theme-color 'accent))
-      (spacer "media-gap-time" 28)
-      (layout-row "media-time" '((gap . 8) (align . "center"))
-        (time "media-position" (media-length-text position))
-        (slider-nodes (if (> length 0) (/ position length) 0)
-                      (and (> length 0) (eq? #t (field (field player "capabilities") "seek"))))
-        (time "media-length" (media-length-text length)))
-      (spacer "media-gap-buttons" 16)
-      (transport-row model player)
-      (and (status model)
-           (label "media-status" (status model) (theme-font-size 'small) (theme-color 'danger))))))
+                   (label key value (theme-font-size 'smaller) (theme-color 'text-muted))))))
+    (layout-row "media-time" '((gap . 8) (align . "center") (justify . "center") (shrink . 0))
+      (time "media-position" (media-length-text position))
+      (slider-nodes model (if (> length 0) (/ position length) 0)
+                    (and (> length 0) (eq? #t (field (field player "capabilities") "seek"))))
+      (time "media-length" (media-length-text length)))))
 
 (define (lyric-row model lines index current middle)
   (let ((key (format #f "media-lyric-slot-~a" index)))
@@ -477,7 +530,9 @@
           (register! model key (list 'lyric (vector-ref line 0)))
           (set-head (layout-text key words #:color color #:overflow "wrap"
                                  #:size (theme-font-size
-                                         (if (= index current) 'larger 'normal)))
+                                         (cond ((spread? model) (if (= index current) 'large 'larger))
+                                               ((= index current) 'larger)
+                                               (else 'normal))))
                     '(input . #t) '(input_role . "button")
                     `(font_weight . ,(if (= index current) 600 400))
                     `(states . ((hover . ((offset . #(2 0))))))))
@@ -487,7 +542,8 @@
   (let* ((lines (lyrics-ready model))
          (state (field (lyrics model) "status"))
          (muted (theme-color 'text-muted))
-         (style '((height . 200) (shrink . 0) (justify . "center") (gap . 8)))
+         (style `((height . ,(if (spread? model) 250 200)) (shrink . 0) (justify . "center")
+                  (gap . ,(if (spread? model) 10 8))))
          (notice (lambda (icon text)
                    (layout-column "media-lyrics-list" (append style '((align . "center")))
                      (glyph "media-lyrics-notice-icon" icon 40 muted)
@@ -555,26 +611,19 @@
 
 (define (split-button model name icon text enabled? items)
   (let* ((open? (eq? (menu model) name))
-         (key (format #f "media-menu-~a" name))
-         (part (lambda (key width left right . children)
-                 (when enabled? (register! model key (list 'menu name)))
-                 (set-head (apply layout-row key
-                                  `((width . ,width) (height . 34) (shrink . 0) (gap . 8)
-                                    (align . "center") (justify . "center"))
-                                  (list (path-node (string-append key "-bg") width 34
-                                                   (rounded width 34 left right)
-                                                   (theme-color 'primary-soft)))
-                                  children)
-                           `(input . ,enabled?) '(input_role . "button")
-                           '(states . ((pressed . ((offset . #(0 1))))))))))
+         (key (format #f "media-menu-~a" name)))
+    (when enabled? (register! model key (list 'menu name)))
     (set-head
-     (layout-row (string-append key "-split") '((gap . 2) (shrink . 0))
-       (part key (- column-width 38) 17 4
-             (glyph (string-append key "-icon") icon 16 (theme-color 'text))
-             (label (string-append key "-label") text (theme-font-size 'normal)
-                    (theme-color 'text) #:style '((shrink . 1) (max_width . 210))))
-       (part (string-append key "-expand") 36 4 17
-             (glyph (string-append key "-arrow") "expand_less" 16 (theme-color 'text)))
+     (layout-row key `((width . ,(if (spread? model) 270 column-width)) (height . 34) (shrink . 0)
+                       (gap . 8) (align . "center") (padding . #(0 10 0 10)))
+       (layout-fill (string-append key "-bg") (with-alpha (theme-color 'primary) 0)
+                    #:radius 6
+                    #:states `((hover . ((color . ,(with-alpha (theme-color 'primary) 0.1))))))
+       (glyph (string-append key "-icon") icon 16 (theme-color 'primary))
+       (label (string-append key "-label") text (theme-font-size 'normal)
+              (theme-color (if enabled? 'text 'text-muted)) #:style '((grow . 1) (shrink . 1)))
+       (and enabled? (glyph (string-append key "-arrow") "expand_less" 16
+                            (theme-color 'text-muted)))
        (and open?
             (set-head
              (apply layout-column (string-append key "-list")
@@ -583,6 +632,7 @@
                     (card-background (string-append key "-list-bg"))
                     items)
              '(order . 30))))
+     `(input . ,enabled?) '(input_role . "button")
      `(order . ,(if open? 10 1)))))
 
 (define (player-menu model player)
@@ -650,19 +700,42 @@
 
 (define (media-nodes model)
   (set-buttons! model '())
-  (let* ((player (active model))
-         (nodes
-          (cons
-           `((key . "media-focus") (parent . "media-panel") (kind . "rect")
-             (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
-           (apply layout-row "media-panel"
-                  `((width . ,panel-width) (height . ,panel-height) (padding . 26) (gap . 28))
-                  (layout-fill "media-plate" (theme-color 'surface) #:order -2)
-                  (cover-nodes model)
-                  (if player
-                      (list (details-column model player) (lyrics-column model player))
-                      (list (empty-column model)))))))
-    (list->vector nodes)))
+  (let ((player (active model)))
+    (list->vector
+     (cons
+      `((key . "media-focus") (parent . "media-panel") (kind . "rect")
+        (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
+      (if (spread? model) (spread-nodes model player) (card-nodes model player))))))
+
+(define (card-nodes model player)
+  (apply layout-row "media-panel"
+         `((width . ,panel-width) (height . ,panel-height) (padding . 26) (gap . 28))
+         (layout-fill "media-plate" (theme-color 'surface) #:order -2)
+         (cover-nodes model)
+         (if player
+             (list (details-column model player) (lyrics-column model player))
+             (list (empty-column model)))))
+
+;; The cover and what is playing above, the controls across the foot.
+(define (spread-nodes model player)
+  (layout-column "media-panel" `((width . ,spread-width) (height . ,spread-height)
+                                 (justify . "between") (gap . 12))
+    (layout-row "media-stage" '((grow . 1) (gap . 48) (align . "center") (padding . #(0 20 0 20)))
+      (cover-nodes model)
+      (if player
+          (layout-column "media-details" '((grow . 1) (shrink . 1) (basis . 0) (gap . 26)
+                                           (justify . "center"))
+            (track-nodes model player 30 18)
+            (and (pair? (or (lyrics-ready model) '())) (lyric-list model))
+            (status-line model))
+          (empty-column model)))
+    (and player (time-row model player))
+    (and player
+         (layout-row "media-foot" '((align . "center") (justify . "between") (shrink . 0)
+                                    (padding . #(0 14 6 14)))
+           (player-menu model player)
+           (transport-row model player)
+           (output-menu model)))))
 
 ;;; Actions
 
@@ -765,12 +838,12 @@
         (match event
           ("press"
            (let ((fraction (/ (+ index 0.5) seek-steps)))
-             (set-drag! model (cons (- x (* fraction slider-width)) fraction))
+             (set-drag! model (cons (- x (* fraction (slider-width model))) fraction))
              #t))
           ((or "drag" "release")
            (and (drag model)
                 (let* ((origin (car (drag model)))
-                       (fraction (clamp (/ (- x origin) slider-width) 0 1)))
+                       (fraction (clamp (/ (- x origin) (slider-width model)) 0 1)))
                   (cond ((equal? event "drag") (set-drag! model (cons origin fraction)))
                         (else
                          (set-drag! model #f)
@@ -800,7 +873,7 @@
 
 (export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
         panel-input! panel-input-stale? panel-tick! panel-closed? panel-start! panel-visible!
-        panel-active-player)
+        panel-active-player panel-embed!)
 (define (make-panel _name) (make-media-ui))
 ;; The dashboard hides its pages before starting them; on its own the panel is in view.
 (define (panel-start! model send!)
@@ -809,6 +882,8 @@
 (define (panel-visible! model visible? send!)
   (watch! model visible? send!))
 (define (panel-active-player model) (active model))
+;; Drawn as the page of a book, enlarged there from SPREAD-WIDTH by SPREAD-HEIGHT.
+(define (panel-embed! model _x _y _w _h) (set-spread! model #t))
 (define (panel-nodes model) (media-nodes model))
 (define (panel-data model) (media-data model))
 (define (panel-worker-specs _model)

@@ -2,11 +2,12 @@
   #:use-module (burl icons)
   #:use-module (hearth theme)
   #:use-module (json)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (grow-ms flight-ms hold-ms
             sections section-id section-icon section-label section-hue enabled-sections
-            section-art art-rect ease-out-cubic ease-in-out-cubic clamp
+            section-cover art-rect ease-out-cubic ease-in-out-cubic clamp
             make-routes load-routes orb-route root-route route-point
             orb-reveal root-route-progress root-reveal
             orb-radius root-radius
@@ -14,15 +15,15 @@
             mote-base mote-state
             pulse-ms pulse-level bump-ms bump-value
             spatial-next
-            book-geometry book-ref
-            flight-travel flight-tilt flight-unfurl book-flight-rect sheet-frame sheet-source
+            book-geometry book-ref orb-berth
+            flight-travel flight-tilt flight-unfurl book-flight-rect
             arc-path polyline-path hash-mote
             rgba faded box-node text-node centered-text glyph-node image-node
             rect-node path-node
             shell-config config-ref))
 
 (define grow-ms 650)
-(define flight-ms 650)
+(define flight-ms 800)
 (define hold-ms 1200)
 
 (define (clamp value low high) (max low (min high value)))
@@ -211,36 +212,38 @@
 
 ;;; Grimoire
 
-;; Keys: stage (x y w h the open book claims), page (x y w h of the
-;; parchment), book (x y w h of the image).
+;; Keys: book (x y w h), page (x y w h clear of its engraving) and stage (x y w h the
+;; open book claims, the orbs beside it included).  It stops short of the session roots.
 (define (book-geometry width height)
-  (let* ((stage-w (min 1600 (* width 0.90)))
-         (stage-h (* height 0.80))
-         (stage-x (/ (- width stage-w) 2))
-         (stage-y (/ (- height stage-h) 2))
-         (spine (* stage-w 0.18))
-         (space (- stage-w spine))
-         (aspect (/ (* 720 0.644657969) (* 500 0.623445168)))
-         (page-h (min stage-h (/ space aspect)))
-         (page-w (* page-h aspect))
-         (page-x (+ stage-x spine (/ (- space page-w) 2)))
-         (page-y (+ stage-y (/ (- stage-h page-h) 2)))
-         (book-w (/ page-w 0.644657969))
-         (book-h (/ (* book-w 500) 720)))
-    `((stage . (,stage-x ,stage-y ,stage-w ,stage-h))
-      (page . (,page-x ,page-y ,page-w ,page-h))
-      (book . (,(- page-x (* book-w 0.262282372)) ,(- page-y (* book-h 0.187282503))
-               ,book-w ,book-h)))))
+  (let* ((w (min (* width 0.586) (* height 1.042)))
+         (h (/ w 1.5))
+         (x (/ (- width w) 2))
+         (y (max 8 (/ (- (* height 0.85) h) 2)))
+         (q (/ w 1500))
+         (aside (* w 0.16)))
+    `((book . (,x ,y ,w ,h))
+      (page . (,(+ x (* 104 q)) ,(+ y (* 72 q)) ,(- w (* 208 q)) ,(- h (* 152 q))))
+      (stage . (,(- x aside) ,(- y 8) ,(+ w (* 2 aside)) ,(+ h 16))))))
+
+;; (X . Y) where the INDEXth of COUNT orbs floats beside the open book.
+(define (orb-berth geometry left? index count)
+  (match (assq-ref geometry 'book)
+    ((x y w h)
+     (let* ((step (- index (/ (- count 1) 2)))
+            (out (- (* w 0.092) (* w 0.012 step step))))
+       (cons (if left? (- x out) (+ x w out))
+             (+ y (* h 0.48) (* step h 0.25)))))))
 
 (define (book-ref geometry key) (assq-ref geometry key))
 
-(define (flight-travel flight) (ease-in-out-cubic (/ flight 0.35)))
+(define (flight-travel flight) (ease-in-out-cubic (/ flight 0.5)))
 
 ;; Radians the book is turned clockwise in flight.
 (define (flight-tilt flight) (* -8 (- 1 (flight-travel flight)) (/ (acos -1) 180)))
 
+;; How far the cover has opened.
 (define (flight-unfurl flight)
-  (/ (- 1 (cos (* (acos -1) (clamp (/ (- flight 0.38) 0.62) 0 1)))) 2))
+  (/ (- 1 (cos (* (acos -1) (clamp (/ (- flight 0.3) 0.7) 0 1)))) 2))
 
 ;; The book image while it flies from ORIGIN (X . Y) to its resting RECT.
 (define (book-flight-rect rect origin flight)
@@ -252,22 +255,10 @@
                (list (- cx (/ (* w scale) 2)) (- cy (/ (* h scale) 2)) (* w scale) (* h scale))))
            rect)))
 
-;; The section whose book and page-turn sheet SECTION borrows.
-(define (section-art section)
-  (if (equal? section "settings") "dashboard" section))
-
-(define (sheet-layout section)
-  (if (equal? (section-art section) "tasks") '(49 7 360 250) '(25 5 475 330)))
-
-(define (sheet-frame section flight)
-  (let ((frames (car (sheet-layout section))))
-    (inexact->exact (round (* (flight-unfurl flight) (- frames 1))))))
-
-;; Image-pixel crop of FRAME in SECTION's page-turn sheet.
-(define (sheet-source section frame)
-  (apply (lambda (_ columns w h)
-           (vector (* w (remainder frame columns)) (* h (quotient frame columns)) w h))
-         (sheet-layout section)))
+;; The cover of SECTION's book.  Settings has none of its own.
+(define (section-cover section)
+  (format #f "woodland/tree/cover-~a.png"
+          (if (equal? section "settings") "dashboard" section)))
 
 ;;; Paths
 

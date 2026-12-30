@@ -5,7 +5,7 @@ set -eu
 out=$(cd "$(dirname "$0")" && pwd)
 burl=${1:-$(cd "$out/../../../.." && pwd)}
 rendered=$burl/assets/images/tree/rendered
-book=$burl/assets/images/book
+covers=$burl/assets/book-source/foil
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -128,15 +128,10 @@ cat >"$tmp/ember.svg" <<'EOF'
 EOF
 rsvg-convert "$tmp/ember.svg" -o "$out/ember.png"
 
-# Grimoire pages and page-turn sheets, sheets reduced to fit the renderer's
-# 4096px asset limit and, two at a time while sections change, 96 MiB channel budget.
+# Grimoire covers; two were painted on a paler ground than the rest.
 for name in dashboard media performance weather tasks; do
-  dir=$book/$name
-  [ "$name" = dashboard ] && dir=$book
-  cp -f "$dir/book-25.png" "$out/book-$name.png"
-  size=2375x1650
-  [ "$name" = tasks ] && size=2520x1750
-  convert "$dir/opening-sheet.png" -resize "$size!" -strip "PNG32:$out/sheet-$name.png"
+  case $name in weather | tasks) level='14%,92%' ;; *) level='0%,100%' ;; esac
+  convert "$covers/$name.png" -level "$level" -strip "PNG24:$out/cover-$name.png"
 done
 chmod u+w "$out"/*.png
 

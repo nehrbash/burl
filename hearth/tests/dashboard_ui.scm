@@ -2,7 +2,7 @@
 (setenv "XDG_CONFIG_HOME" "/nonexistent")
 (setenv "HEARTH_BIN" "/nonexistent")
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels dashboard) ((burl tree) #:select (sheet-source))
+(use-modules (burl panels dashboard)
              (dashboard-fixtures) (hearth ui) (json)
              (srfi srfi-1) (srfi srfi-13))
 (use-modules (ice-9 binary-ports) (ice-9 textual-ports) (rnrs bytevectors))
@@ -83,7 +83,7 @@
 
 ;; Performance samples only while its page is open.
 (set! sent '())
-(dashboard-activate! model "tab-performance")
+(dashboard-activate! model "orb-performance")
 (check (equal? (car sent) '("performance:performance" (type . "watch") (active . #t)))
        "performance not told to sample")
 (dashboard-message! model "performance:performance" (wire performance-sample))
@@ -202,7 +202,19 @@
 (dashboard-tick! book 2010)
 (check (equal? (hit book 960 400) "book-stage") "a click mid-flight fell through")
 (settle! book 2020)
-(check (equal? (hit book 300 500) "book-stage") "a click on the cover fell through")
+(check (equal? (hit book 420 500) "book-stage") "a click on the cover fell through")
+(for-each (lambda (n)
+            (let* ((key (ui-field n "key")) (bounds (ui-field n "bounds"))
+                   (middle (lambda (at size) (+ (vector-ref bounds at)
+                                                (/ (vector-ref bounds size) 2)))))
+              (when (and (string-prefix? "orb-" key) (eq? #t (ui-field n "input")))
+                (check (equal? key (hit book (middle 0 2) (middle 1 3)))
+                       (string-append key " is out of reach beside an open book")))))
+          (begin (dashboard-tick! book 3040)
+                 (let loop ((time 3060))
+                   (dashboard-tick! book time)
+                   (when (< time 5000) (loop (+ time 20))))
+                 (vector->list (dashboard-nodes book))))
 
 ;; Settings is a book: its workers wait for the first open and typing reaches it.
 (define settings (grown-fixture))
@@ -219,20 +231,16 @@
 (check (contains? settings "audio│") "typed text did not reach settings")
 (check (valid-scene? settings) "settings scene invalid")
 
-;; Changing section: the old page flies home without its sheet beside the new book.
+;; Changing section: the old book flies home under the new one.
 (define switching (grown-fixture))
 (dashboard-activate! switching "orb-dashboard")
 (settle! switching 3000)
-(dashboard-activate! switching "tab-media")
+(dashboard-activate! switching "orb-media")
 (dashboard-tick! switching 4020)
 (check (valid-scene? switching) "section switch scene invalid")
-(check (= 1 (count (lambda (n)
-                     (string-prefix? "woodland/tree/sheet-"
-                                     (or (ui-field (or (ui-field n "image") '()) "asset") "")))
-                   (vector->list (dashboard-nodes switching))))
-       "two page-turn sheets at once")
+(check (node switching "grimoire-dashboard") "the old book vanished")
 (dashboard-tick! switching 5000)
-(check (not (node switching "book-leaving")) "the old page stayed")
+(check (not (node switching "grimoire-dashboard")) "the old book stayed")
 
 ;; A settled open book repaints only for the clock, a mote turning or a rune.
 (define idle (grown-fixture))
@@ -308,16 +316,18 @@ printf foo > \"${out#png32:}\"
 
 (dashboard-tick! ambient 60000)
 
-;; Changing section turns the old book's pages back beside the new one's.
+;; One node draws a book from its orb to rest, and the old one's cover closes meanwhile.
 (dashboard-activate! ambient "orb-dashboard")
 (run! ambient 60016 62000)
-(dashboard-activate! ambient "tab-media")
+(dashboard-activate! ambient "orb-media")
 (run! ambient 62016 62120)
 (define (book-params key) (vector->list (ui-field (ui-field (node ambient key) "shader") "params")))
 (check (valid-scene? ambient) "shader section switch scene invalid")
-(check (and (negative? (seventh (book-params "book-sheet")))
-            (< (first (book-params "book-leaving")) (vector-ref (sheet-source "dashboard" 24) 0)))
-       "books neither tilt nor turn their pages")
+(check (and (negative? (fifth (book-params "grimoire-media")))
+            (< (sixth (book-params "grimoire-dashboard")) 1))
+       "books neither tilt nor close")
+(run! ambient 62136 64000)
+(check (= 1 (sixth (book-params "grimoire-media"))) "the book at rest is not the one that flew")
 
 (dashboard-leave! ambient)
 (check (= (ui-field (shader ambient) "fps") 0) "an unseen tree keeps drawing")

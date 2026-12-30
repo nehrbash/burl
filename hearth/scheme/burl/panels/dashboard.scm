@@ -6,7 +6,6 @@
   #:use-module ((burl panels weather) #:select (weather-icon-name))
   #:use-module (burl launcher world)
   #:use-module (burl motion)
-  #:use-module (burl tabs)
   #:use-module (burl tokens)
   #:use-module (burl tree)
   #:use-module (hearth controls)
@@ -101,7 +100,7 @@
 
 ;; The width and height each page needs at its own size.
 (define page-designs
-  '(("dashboard" 900 . 650) ("media" 1020 . 370) ("performance" 960 . 400)
+  '(("dashboard" 940 . 620) ("media" 1000 . 650) ("performance" 960 . 400)
     ("weather" 900 . 540) ("tasks" 1040 . 640)))
 
 (define layout-lengths
@@ -145,6 +144,7 @@
            (let ((root? (and (assq 'layout node) (not (assq 'parent node)))))
              (filter-map
               (match-lambda
+                (('color . (? card-color?)) (cons 'color (rgba '(33 27 24))))
                 (('key . key) (cons 'key (scoped key)))
                 (('parent . key) (cons 'parent (scoped key)))
                 (('children . keys)
@@ -158,8 +158,15 @@
                                          style))
                            style)))
                 (entry entry))
-              node)))
+              (if (and (equal? (assq-ref node 'kind) "rect") (not (assq 'border node))
+                       (card-color? (assq-ref node 'color)))
+                  (acons 'border `((width . 1) (color . ,(faded (color 'primary) 0.16))) node)
+                  node))))
          (vector->list nodes))))
+
+;; The popouts' cool grey cards, which a book draws in the brown of its page.
+(define (card-color? value)
+  (or (equal? value (color 'surface)) (equal? value (color 'surface-raised))))
 
 ;;; The dashboard
 
@@ -167,7 +174,7 @@
   (%make-dashboard config routes pages size now born open shown flight-start closing?
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
-                   shaders? still? sprout? away? bumps pulses rune loader own)
+                   shaders? still? sprout? away? bumps pulses rune loader own drift)
   dashboard?
   (config config)
   (routes routes)
@@ -212,7 +219,9 @@
   (rune rune set-rune!)
   (loader page-loader)
   ;; (SEND . WORKERS) of the deferred page, whose workers the host does not run.
-  (own own set-own!))
+  (own own set-own!)
+  ;; 0 while the orbs hang in the tree, 1 beside the open book.
+  (drift drift set-drift!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -357,8 +366,7 @@
     (still . ,motion-paused?)
     (random . ,(lambda () (random:uniform)))
     (uptime . ,read-uptime)
-    (home . ,(or (getenv "HOME") "/"))
-    (desktop . ,(or (getenv "XDG_CURRENT_DESKTOP") "Hyprland"))))
+    (home . ,(or (getenv "HOME") "/"))))
 
 (define (default-routes)
   (load-routes (string-append (burl-root) "/assets/woodland/tree/routes.json")))
@@ -374,7 +382,7 @@
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
      #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f
-     loader #f)))
+     loader #f 0)))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -464,11 +472,7 @@
     changed?))
 
 (define (content-box width height)
-  (match (book-ref (book-geometry width height) 'page)
-    ((x y w h) (list (+ x page-gutter) (+ y 66) (- w page-gutter 40) (- h 94)))))
-
-;; The painted page starts this far inside its rectangle, clear of the spine and runes.
-(define page-gutter 50)
+  (book-ref (book-geometry width height) 'page))
 
 (define (page-scale model section)
   (let ((design (assoc-ref page-designs section)))
@@ -508,6 +512,8 @@
   (set-size! model (cons width height))
   (for-each (lambda (page)
               (unless (deferred? (page-name page))
+                (when (equal? (page-name page) "media")
+                  (apply page-call page 'panel-embed! #f (content-box width height)))
                 (page-call page 'panel-viewport! #f width height)))
             (pages model))
   (place-own-page! model))
@@ -789,24 +795,47 @@
 (define (parchment alpha) (rgba '(243 231 201) alpha))
 
 (define (targets model)
-  (let ((size (size model)))
-    (match (art-rect (car size) (cdr size))
-      ((ax ay aw ah)
-       (define (place route progress)
-         (let ((point (route-point (cdr route) progress)))
-           (cons (+ ax (* (car point) aw)) (+ ay (* (cdr point) ah)))))
-       (append
-        (map (lambda (section index)
-               (let* ((route (orb-route (routes model) index))
-                      (point (place route (/ (growth model) (car route)))))
-                 (list (section-id section) (car point) (cdr point))))
-             (orbs model) (iota (length (orbs model))))
-        (map (lambda (action index)
-               (let* ((route (root-route (routes model) index))
-                      (point (place route (/ (growth model) (car route)))))
-                 (list (string-append "root:" (car action)) (car point) (cdr point))))
-             (session-actions (config model))
-             (iota (length (session-actions (config model))))))))))
+  (match (art-rect (car (size model)) (cdr (size model)))
+    ((ax ay aw ah)
+     (append
+      (map (lambda (section index)
+             (match (orb-place model index)
+               ((x . y) (list (section-id section) x y))))
+           (orbs model) (iota (length (orbs model))))
+      (map (lambda (action index)
+             (let* ((route (root-route (routes model) index))
+                    (point (route-point (cdr route) (/ (growth model) (car route)))))
+               (list (string-append "root:" (car action))
+                     (+ ax (* (car point) aw)) (+ ay (* (cdr point) ah)))))
+           (session-actions (config model))
+           (iota (length (session-actions (config model)))))))))
+
+(define (orb-tip model index)
+  (route-point (cdr (orb-route (routes model) index)) 1))
+
+(define (left-orb? model index) (< (car (orb-tip model index)) 0.5))
+
+;; (X . Y) of an orb: on its branch, or drifted out beside the open book.  Each side
+;; keeps the order its orbs hang in.
+(define (orb-place model index)
+  (match (size model)
+    ((width . height)
+     (match (art-rect width height)
+       ((ax ay aw ah)
+        (let* ((route (orb-route (routes model) index))
+               (point (route-point (cdr route) (/ (growth model) (car route))))
+               (left? (left-orb? model index))
+               (side (sort (filter (lambda (other) (eq? left? (left-orb? model other)))
+                                   (iota (length (orbs model))))
+                           (lambda (a b)
+                             (< (cdr (orb-tip model a)) (cdr (orb-tip model b))))))
+               (berth (orb-berth (book-geometry width height) left?
+                                 (list-index (lambda (other) (= other index)) side)
+                                 (length side)))
+               (k (ease-in-out-cubic (drift model)))
+               (mix (lambda (from to) (+ from (* k (- to from))))))
+          (cons (mix (+ ax (* (car point) aw)) (car berth))
+                (mix (+ ay (* (cdr point) ah)) (cdr berth)))))))))
 
 ;; The room behind the tree painted at AX AY AW AH.  FPS 0 holds it still.
 ;; CAMERA? is whether the scene's `progress' is the world's camera.
@@ -1073,20 +1102,22 @@
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
          (route (orb-route (routes model) index))
-         (progress (/ (growth model) (car route)))
          (reveal (orb-reveal (growth model) (car route))))
     (if (<= reveal 0.01)
         '()
-        (let* ((point (route-point (cdr route) progress))
-               (cx (+ ax (* (car point) aw)))
-               (cy (+ ay (* (cdr point) ah)))
+        (let* ((place (orb-place model index))
+               (cx (car place))
+               (cy (cdr place))
+               (away (drift model))
                (open? (equal? id (dashboard-open-section model)))
                (lit (or (lit? model id) open?))
-               (disc (* 2 (orb-radius index) aw))
+               (own (orb-radius index))
+               ;; Beside the book the smallest orb is as large as the rest.
+               (disc (* 2 aw (+ own (* away (- (max own 0.034) own)))))
                (swell (bump model id))
                (d (* disc (+ 0.18 (* 0.82 reveal)) (+ 1 (* 0.18 swell))))
                (glow (* d 2.6))
-               (left? (< (car point) 0.5))
+               (left? (left-orb? model index))
                (key (string-append "orb-" id))
                (medallion (lambda (suffix visible?)
                             (image-node (string-append key suffix) (- cx (/ glow 2))
@@ -1095,7 +1126,7 @@
                                                 (if (string=? suffix "-on") "-on" ""))
                                         #:alpha (if visible? (exact->inexact reveal) 0.0)
                                         #:extra '((transitions . ((color . 180))))))))
-          (append
+          (raise-by (if (> away 0) 60 0) (append
            (image-node (string-append key "-cradle") (- cx (* d 0.675)) (- cy (* d 0.7))
                        (* d 1.35) (* d 1.4)
                        (if lit "woodland/tree/cradle-selected.png"
@@ -1111,15 +1142,19 @@
                        (section-icon section) (* d 0.285) (parchment reveal))
            (fading
             (centered-text (string-append key "-label")
-                           (if left? (+ cx (/ d 2) 6) (- cx (/ d 2) 146)) (- cy 10) 140 20
+                           (cond ((>= away 1) (- cx 70))
+                                 (left? (+ cx (/ disc 2) 6))
+                                 (else (- cx (/ disc 2) 146)))
+                           (if (>= away 1) (+ cy (* disc 0.78)) (- cy 10)) 140 20
                            (section-label section) (font 'normal)
-                           (parchment (cond ((dashboard-open-section model) 0)
-                                            ((equal? (hover model) id) 1)
-                                            (else (* 0.82 reveal))))
-                           #:justify (if left? "start" "end"))
+                           (cond ((< 0 away 1) (parchment 0))
+                                 (open? (rgba (section-hue index)))
+                                 ((equal? (hover model) id) (parchment 1))
+                                 (else (parchment (* 0.82 reveal))))
+                           #:justify (cond ((>= away 1) "center") (left? "start") (else "end")))
             180)
            (box-node key (- cx (/ disc 2) 8) (- cy (/ disc 2) 8) (+ disc 16) (+ disc 16)
-                     #:extra '((input . #t))))))))
+                     #:extra '((input . #t)))))))))
 
 (define (hold-caption action)
   (match action
@@ -1237,22 +1272,15 @@
 
 (define (user-card model)
   (let ((face (avatar model)))
-    (layout-column "user-card" '((width . 360) (height . 132) (shrink . 0))
+    (layout-column "user-card" '((width . 104) (height . 104) (shrink . 0))
       (if (pair? face)
-          (list `((key . "user-avatar") (kind . "image") (bounds . #(0 2 128 128))
+          (list `((key . "user-avatar") (kind . "image") (bounds . #(0 0 104 104))
                   (image . ,face)))
-          (glyph-node "user-avatar" 0 2 128 128 "person_add" 56 (color 'text-muted)))
-      (rect-node "user-face" 0 2 128 128 (faded (color 'primary) 0)
-                 #:extra `((input . #t) (input_role . "button") (radius . 64) (order . 1)
-                           (states . ((hover . ((color . ,(faded (color 'primary) 0.18))))))))
-      (rect-node "user-wm-bg" 140 8 200 30 (faded (color 'accent) 0.08)
-                 #:extra '((radius . 15)))
-      (glyph-node "user-wm-icon" 146 11 24 24 "select_window" 18 (color 'accent))
-      (text-node "user-wm" 176 14 156 20 (env model 'desktop)
-                 (font 'normal) (color 'text))
-      (glyph-node "user-uptime-icon" 142 92 28 28 "clock_arrow_up" 22 (color 'primary))
-      (text-node "user-uptime" 176 97 180 20 (uptime-text ((env model 'uptime)))
-                 (font 'larger) (color 'text)))))
+          (glyph-node "user-avatar" 0 0 104 104 "person_add" 48 (color 'text-muted)))
+      (rect-node "user-face" 0 0 104 104 (faded (color 'primary) 0)
+                 #:extra `((input . #t) (input_role . "button") (radius . 52) (order . 1)
+                           (border . ((width . 1) (color . ,(faded (color 'primary) 0.5))))
+                           (states . ((hover . ((color . ,(faded (color 'primary) 0.18)))))))))))
 
 (define (weather-summary model)
   (let* ((current (field (weather model) 'current))
@@ -1281,7 +1309,9 @@
         (layout-text "dash-weekday" (strftime "%A" time)
                      #:size (font 'extra-large) #:color (color 'primary))
         (layout-text "dash-day" (string-trim (strftime "%e %B %Y" time))
-                     #:size (font 'larger) #:color (color 'text-muted)))
+                     #:size (font 'larger) #:color (color 'text))
+        (layout-text "dash-uptime" (uptime-text ((env model 'uptime)))
+                     #:size (font 'normal) #:color (color 'text-muted)))
       (layout-column "dash-time" '((gap . 4) (align . "end"))
         (layout-text "dash-clock" clock #:size (font 'extra-large) #:color (color 'primary))
         (layout-row "dash-weather-row" '((gap . 8) (align . "center"))
@@ -1306,9 +1336,21 @@
                          (string-join (vector->list artists) ", ")
                          "Play something for it to show up here")
                      #:size (font 'small) #:color (color 'text)))
-      (small-button "dash-previous" "Previous" (can 'previous))
-      (small-button "dash-play" (if playing? "Pause" "Play") (can (if playing? 'pause 'play)))
-      (small-button "dash-next" "Next" (can 'next)))))
+      (icon-button "dash-previous" "skip_previous" (can 'previous) 0)
+      (icon-button "dash-play" (if playing? "pause" "play_arrow")
+                   (can (if playing? 'pause 'play)) 0.6)
+      (icon-button "dash-next" "skip_next" (can 'next) 0))))
+
+;; RIM is the strength of the gold ring round it.
+(define (icon-button key icon enabled? rim)
+  (layout-column (string-append key "-box") '((width . 44) (height . 44) (shrink . 0))
+    (rect-node key 0 0 44 44 (faded (color 'primary) 0)
+               #:extra `((input . ,enabled?) (input_role . "button") (radius . 22)
+                         (border . ((width . 1) (color . ,(faded (color 'primary) rim))))
+                         (transitions . ((color . 120)))
+                         (states . ((hover . ((color . ,(faded (color 'primary) 0.16))))))))
+    (glyph-node (string-append key "-glyph") 0 0 44 44 icon 24
+                (parchment (if enabled? 1 0.35)))))
 
 (define (page-nodes model section)
   (let ((page (page-for model section)))
@@ -1369,17 +1411,6 @@
                    (map (lambda (entry index) (picker-tile model entry index))
                         visible (iota (length visible))))))))))
 
-(define (tabs model x y width)
-  (with-bounds
-   (tab-strip "book-tabs"
-              (map (lambda (section)
-                     (list (string-append "tab-" (section-id section))
-                           (section-label section) (section-icon section)))
-                   (orbs model))
-              (string-append "tab-" (shown model)) width
-              #:ink (section-accent model (shown model)))
-   x y width tab-strip-height))
-
 (define (section-accent model section)
   (let ((index (list-index (lambda (s) (equal? (section-id s) section)) (orbs model))))
     (rgba (section-hue (or index 0)))))
@@ -1395,49 +1426,58 @@
       (clamp (/ (- (now model) (cdr (leaving model))) leave-ms) 0 1)
       1))
 
-;; SECTION's book at FLIGHT, 0 at its orb and 1 open, turning its pages and tilted
-;; on the way.
-(define (flying-book model key section flight width height)
+;; SECTION's book at FLIGHT, 0 at its orb and 1 open.  One node draws it from the first
+;; frame to rest, so landing swaps nothing.
+(define* (grimoire model key section flight width height #:key (alpha 1) (shadow? #t))
   (match (book-flight-rect (book-ref (book-geometry width height) 'book)
                            (orb-position model section width height) flight)
     ((x y w h)
-     (let* ((tilt (flight-tilt flight))
-            (c (abs (cos tilt)))
-            (s (abs (sin tilt)))
-            (wide (+ (* w c) (* h s)))
-            (tall (+ (* w s) (* h c)))
-            (art (section-art section))
-            (source (sheet-source section (sheet-frame section flight))))
-       (list
-        `((key . ,key) (kind . "shader")
-          (bounds . ,(vector (- (+ x (/ w 2)) (/ wide 2)) (- (+ y (/ h 2)) (/ tall 2)) wide tall))
-          (shader
-           . ((name . "book.wgsl")
-              (images . ,(vector (format #f "woodland/tree/sheet-~a.png" art)))
-              (params . ,(vector (vector-ref source 0) (vector-ref source 1)
-                                 (vector-ref source 2) (vector-ref source 3)
-                                 (exact->inexact (/ w wide)) (exact->inexact (/ h tall))
-                                 tilt (exact->inexact (clamp (* 5 flight) 0 1))))
-              (fps . 0)))))))))
+     (let ((alpha (* alpha (clamp (* 5 flight) 0 1))))
+       (if (shaders? model)
+           ;; Room for the shadow, the tilt and the cover rising toward the eye.
+           (let ((side (* w 0.08))
+                 (over (* h 0.24))
+                 (accent (section-accent model section)))
+             (list
+              `((key . ,key) (kind . "shader")
+                (bounds . ,(vector (- x side) (- y over) (+ w (* 2 side)) (+ h (* 2 over))))
+                (shader
+                 . ((name . "book.wgsl")
+                    (images . ,(vector (section-cover section)))
+                    (params . ,(list->vector
+                                (map exact->inexact
+                                     (list side over w h
+                                           (flight-tilt flight) (flight-unfurl flight)
+                                           alpha (if shadow? 1 0)
+                                           (vector-ref accent 0) (vector-ref accent 1)
+                                           (vector-ref accent 2) 0))))
+                    (fps . 0))))))
+           (append
+            (rect-node key x y w h (rgba '(28 23 21) alpha)
+                       #:extra `((radius . 6)
+                                 (border . ((width . 2)
+                                            (color . ,(rgba '(150 122 76) alpha))))))
+            (if (< flight 1)
+                (image-node (string-append key "-cover") x y w h (section-cover section)
+                            #:alpha (* alpha (- 1 (flight-unfurl flight))))
+                '())))))))
+
+(define (grimoire-key section) (string-append "grimoire-" section))
 
 ;; The book of the section left behind, flying back into its orb under the new one.
-;; Without shaders it keeps its last page: beside the stills of the medallions, two
-;; page-turn sheets would pass the image budget.
 (define (leaving-nodes model width height)
   (let ((left (- 1 (leaving-progress model))))
-    (cond
-      ((<= left 0) '())
-      ((shaders? model)
-       (raise-by 9 (flying-book model "book-leaving" (car (leaving model)) left width height)))
-      (else
-       (match (book-flight-rect (book-ref (book-geometry width height) 'book)
-                                (orb-position model (car (leaving model)) width height)
-                                left)
-         ((x y w h)
-          (raise-by 9 (image-node "book-leaving" x y w h
-                                  (format #f "woodland/tree/book-~a.png"
-                                          (section-art (car (leaving model))))
-                                  #:alpha (exact->inexact (clamp (* 5 left) 0 1))))))))))
+    (if (<= left 0)
+        '()
+        (let ((section (car (leaving model))))
+          (raise-by 9 (grimoire model (grimoire-key section) section left width height))))))
+
+;; How far the writing has come up on the open page.
+(define (page-ink model)
+  (let ((flight (flight model)))
+    (cond ((shaders? model) (clamp (/ (- flight 0.78) 0.22) 0 1))
+          ((and (>= flight 1) (not (closing? model))) 1)
+          (else 0))))
 
 (define (book-nodes model width height)
   (let ((section (shown model)))
@@ -1445,14 +1485,7 @@
         '()
         (let* ((progress (flight model))
                (geometry (book-geometry width height))
-               (rect (book-flight-rect (book-ref geometry 'book)
-                                       (orb-position model section width height) progress))
-               (frames (sheet-frame section progress))
-               (settled? (and (>= progress 1) (not (closing? model)))))
-          (define (image key asset alpha extra)
-            (apply (lambda (x y w h)
-                     (image-node key x y w h asset #:alpha alpha #:extra extra))
-                   rect))
+               (ink (page-ink model)))
           (map raise-over-tree
                (append
                 ;; The book takes every click on its stage, in flight too.
@@ -1460,18 +1493,13 @@
                          (rect-node "book-stage" x y w h #(0 0 0 0)
                                     #:extra '((input . #t) (order . -5))))
                        (book-ref geometry 'stage))
-                (image "book-page" (format #f "woodland/tree/book-~a.png" (section-art section))
-                       (if settled? 1.0 0.0) '())
-                (cond
-                  (settled? '())
-                  ((shaders? model)
-                   (flying-book model "book-sheet" section progress width height))
-                  (else
-                   (image "book-sheet"
-                          (format #f "woodland/tree/sheet-~a.png" (section-art section))
-                          (exact->inexact (clamp (* progress 5) 0 1))
-                          `((source . ,(sheet-source section frames))))))
-                (if settled? (book-content model section geometry) '())))))))
+                (grimoire model (grimoire-key section) section progress width height)
+                (if (> ink 0) (book-content model section geometry) '())
+                ;; The bare page over the writing, clearing.
+                (if (< 0 ink 1)
+                    (raise-by 40 (grimoire model "book-veil" section progress width height
+                                           #:alpha (- 1 ink) #:shadow? #f))
+                    '())))))))
 
 ;; The tree's glyphs and labels are ordered above its images, and must not show
 ;; through the book.
@@ -1481,33 +1509,27 @@
           (remove (lambda (entry) (eq? (car entry) 'order)) node))))
 
 (define (book-content model section geometry)
-  (match (book-ref geometry 'page)
-    ((x y w h)
-     (let ((accent (section-accent model section)))
-       (append
-        (tabs model (+ x page-gutter) (+ y 8) (- w page-gutter 70))
-        (append-map (lambda (glyph i)
-                      (text-node (format #f "book-rune-~a" i) (+ x 8) (+ y 78 (* i 20)) 14 18
-                                 glyph (font 'small) (faded accent 0.38)))
-                    '("⋔" "◇" "⋈" "ϟ" "⊹" "⋔" "◇" "⋈") (iota 8))
-        (centered-text "book-folio" x (- (+ y h) 26) w 16 "·  I  ·" (font 'small)
-                       (faded accent 0.48))
-        (rect-node "book-close" (- (+ x w) 52) (- y 5) 26 39 (faded accent 0.45)
-                   #:extra `((input . #t) (input_role . "button")
-                             (states . ((hover . ((color . ,accent)))))))
-        (centered-text "book-close-mark" (- (+ x w) 52) (- y 5) 26 39 "×" (font 'large)
-                       (parchment 1))
-        (match (content-box (car (size model)) (cdr (size model)))
-          ((left top width height)
-           (with-bounds
-            ;; The settings page scrolls itself.
-            (if (deferred? section)
-                (page-nodes model section)
-                (apply layout-scroll "book-content" '((gap . 12))
-                       (if (picker model)
-                           (picker-page model)
-                           (page-content model section))))
-            left top width height))))))))
+  (append
+   (match (book-ref geometry 'book)
+     ((x y w h)
+      (let ((left (+ x w -20)) (top (- y 14)))
+        (append
+         (rect-node "book-close" left top 34 34 (rgba '(24 18 16))
+                    #:extra `((input . #t) (input_role . "button") (radius . 17) (order . 2)
+                              (border . ((width . 1) (color . ,(rgba '(190 156 98) 0.7))))
+                              (states . ((hover . ((color . ,(rgba '(74 56 38)))))))))
+         (raise-by 2 (glyph-node "book-close-mark" left top 34 34 "close" 18 (parchment 1)))))))
+   (match (book-ref geometry 'page)
+     ((left top width height)
+      (with-bounds
+       ;; The settings page scrolls itself.
+       (if (deferred? section)
+           (page-nodes model section)
+           (apply layout-scroll "book-content" '((gap . 12))
+                  (if (picker model)
+                      (picker-page model)
+                      (page-content model section))))
+       left top width height)))))
 
 (define (page-content model section)
   (let* ((k (page-scale model section))
@@ -1564,7 +1586,6 @@
   (cond
     ((member key '("tree-ground" "tree-close")) (close! model) #t)
     ((string-prefix? "orb-" key) (toggle-section! model (substring key 4)))
-    ((string-prefix? "tab-" key) (open-section! model (substring key 4)))
     ((string-prefix? "root-" key)
      (let ((id (substring key 5)))
        (and (not (needs-hold? id)) (run-action! model id))))
@@ -1603,13 +1624,7 @@
 
 (define (move-focus! model dx dy)
   (cancel-hold! model)
-  (let* ((open (dashboard-open-section model))
-         (nodes (if open
-                    ;; With a book open the arrows walk the sections in a row.
-                    (map (lambda (section index) (list (section-id section) (* index 100) 0))
-                         (orbs model) (iota (length (orbs model))))
-                    (targets model)))
-         (next (spatial-next nodes (dashboard-focus model) dx dy)))
+  (let ((next (spatial-next (targets model) (dashboard-focus model) dx dy)))
     (set-focus! model next)
     (when next (start-ember! model next))
     #t))
@@ -1793,6 +1808,7 @@
           (set-closing! model #f)
           (mark! #t))))
     (mark! (hold-tick! model))
+    (mark! (drift-tick! model (- time before)))
     (when (and (leaving model) (>= (leaving-progress model) 1))
       (set-leaving! model #f)
       (mark! #t))
@@ -1830,6 +1846,17 @@
 
 (define (minute-of model) (minute model))
 
+;; The orbs leave for the open book, and go home once it closes.
+(define (drift-tick! model elapsed)
+  (let ((goal (if (dashboard-open-section model) 1 0))
+        (at (drift model))
+        ;; An idle tree ticks rarely; a long gap must not jump the whole way.
+        (step (if (still? model) 1 (/ (min elapsed 34) flight-ms 0.8))))
+    (and (not (= at goal))
+         (begin
+           (set-drift! model (if (> goal at) (min goal (+ at step)) (max goal (- at step))))
+           #t))))
+
 ;;; The dashboard's room of the world, and the panel that opens in it
 
 (export make-panel tree-room scene-nodes)
@@ -1854,6 +1881,7 @@
   (set-rune! model #f)
   (set-leaving! model #f)
   (set-open! model #f)
+  (set-drift! model 0)
   (set-shown! model #f)
   (set-closing! model #f)
   (set-flight-start! model #f))
