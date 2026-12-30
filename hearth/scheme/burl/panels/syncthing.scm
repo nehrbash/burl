@@ -2,6 +2,7 @@
   #:declarative? #f
   #:use-module (burl panel-kit)
   #:use-module (burl popout-kit)
+  #:use-module (burl tabs)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
@@ -261,9 +262,6 @@
   (let* ((muted (theme-color 'text-muted))
          (folders? (equal? (syncthing-ui-tab model) "folders"))
          (problem (or (error-text model) (action-error model)))
-         (tab-button (lambda (key label selected?)
-                       (pk-button key label #:style (if selected? 'primary 'plain)
-                                  #:layout '((grow . 1) (basis . 0)))))
          (rows (if folders?
                    (map (lambda (folder index) (folder-row model folder index))
                         (take-up-to (folders model) folder-rows) (iota folder-rows))
@@ -277,9 +275,10 @@
          (pk-icon-button "syncthing-web" "open_in_new"
                          #:enabled? (and (available? model) (local-web-url (web-url model)) #t)))
        (pk-caption "syncthing-status" (header-status model) #:overflow "wrap")
-       (layout-row "syncthing-tabs" '((gap . 6))
-         (tab-button "syncthing-tab-folders" "Folders" folders?)
-         (tab-button "syncthing-tab-devices" "Devices" (not folders?)))
+       (tab-strip "syncthing-tabs"
+                  '(("syncthing-tab-folders" "Folders" "folder")
+                    ("syncthing-tab-devices" "Devices" "devices"))
+                  (string-append "syncthing-tab-" (syncthing-ui-tab model)) 332)
        (and problem
             (pk-caption "syncthing-error" problem #:overflow "wrap" #:color (theme-color 'danger)))
        (apply layout-column "syncthing-items" '((gap . 8)) rows)

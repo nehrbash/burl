@@ -24,7 +24,7 @@ default.
 | `scheme/auth-view.scm` | password prompt for `hearth-polkit` and `hearth-askpass` |
 | `scheme/bar.scm` | the controller `hearth bar` starts; `(burl bar)` draws the woodland bar and drives popouts |
 | `settings.json`, `task-actions.json` | Burl's keybinds, screenshot cache and wallpaper fallback paths, and the four Emacs task expressions the reminders panel may run |
-| `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl bar)`, `(burl hypr-ipc)`, `(burl tasks-worker)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
+| `scheme/burl/` | `(burl frame)`, `(burl tokens)`, `(burl legacy-scale)`, `(burl panel-kit)`, `(burl tabs)` (every tab row), `(burl bar)`, `(burl hypr-ipc)`, `(burl tasks-worker)`, `(burl bluetooth-audio)`, `(burl notification-popups)`, `(burl volume-osd)` |
 | `scheme/burl/panels/` | one `(burl panels NAME)` module per panel (the four launcher panels share `launcher`), exporting the hooks `(hearth panel)` resolves |
 | `libexec/lock`, `pam.d/` | the guarded session lock that keybinds, idle and login run, and its PAM policies |
 | `libexec/shell` | what `burl shell TARGET FUNCTION ARG...` runs; `shell-plan` in `(burl shell)` lists the commands |

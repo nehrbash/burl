@@ -6,6 +6,7 @@
   #:use-module ((burl panels weather) #:select (weather-icon-name))
   #:use-module (burl launcher world)
   #:use-module (burl motion)
+  #:use-module (burl tabs)
   #:use-module (burl tokens)
   #:use-module (burl tree)
   #:use-module (hearth controls)
@@ -1325,14 +1326,14 @@
 
 (define (tabs model x y width)
   (with-bounds
-   (apply layout-row "book-tabs" '((justify . "center") (gap . 8))
-          (map (lambda (section)
-                 (layout-button (string-append "tab-" (section-id section))
-                                (section-label section) #t
-                                (if (equal? (section-id section) (shown model))
-                                    'primary 'surface-raised)))
-               (orbs model)))
-   x y width 40))
+   (tab-strip "book-tabs"
+              (map (lambda (section)
+                     (list (string-append "tab-" (section-id section))
+                           (section-label section) (section-icon section)))
+                   (orbs model))
+              (string-append "tab-" (shown model)) width
+              #:ink (section-accent model (shown model)) #:ground (color 'background))
+   x y width tab-strip-height))
 
 (define (section-accent model section)
   (let ((index (list-index (lambda (s) (equal? (section-id s) section)) (orbs model))))

@@ -2,6 +2,7 @@
   #:declarative? #f
   #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module (burl tabs)
   #:use-module (burl task-nudge)
   #:use-module (burl tasks-worker)
   #:use-module (hearth controls)
@@ -499,17 +500,18 @@
 
 (define (picker model)
   (let* ((state (clockin-snapshot model))
-         (filter-name (or (task-field state "filter") "@work"))
-         (tab (lambda (key name)
-                (button key name #t (if (equal? name filter-name) 'primary 'surface-raised)))))
+         (filter-name (or (task-field state "filter") "@work")))
     (list
      (layout-row "clockin-counts" '((gap . 8) (align . "center"))
        (label "clockin-count"
               (format #f "~a of ~a available tasks" (length (clockin-matching model))
                       (length (available-tasks state)))
               #:color (theme-color 'text-muted) #:style '((grow . 1) (basis . 0)))
-       (tab "clockin-filter-work" "@work")
-       (tab "clockin-filter-personal" "@personal"))
+       (tab-strip "clockin-filters"
+                  '(("clockin-filter-work" "Work" "work")
+                    ("clockin-filter-personal" "Personal" "person"))
+                  (string-append "clockin-filter-" (string-trim filter-name #\@))
+                  240 #:small? #t))
      (field-nodes model "clockin-search" (search model) "search" "›""Search tasks, projects or tags"
                   #:autofocus? #t)
      (task-list model)

@@ -4,6 +4,7 @@
   #:use-module ((burl list-motion) #:select (faded))
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
+  #:use-module (burl tabs)
   #:use-module ((burl panels calendar)
                 #:select (field-of vector-items with-alpha icon-glyph icon-node pill-button card
                           circle-commands week-agenda-nodes))
@@ -619,11 +620,10 @@
 
 (define (tasks-view model act current)
   (define filter-name (field-of current "filter"))
-  (define (filter-button name)
-    (pill-button (act (string-append "filter-" (substring name 1))
-                      `(send ((action . "set_filter") (filter . ,name))))
-                 #:label name
-                 #:fill (if (equal? filter-name name) (theme-color 'primary-soft) (surface))))
+  (define (filter-tab name label icon)
+    (list (act (string-append "filter-" (substring name 1))
+               `(send ((action . "set_filter") (filter . ,name))))
+          label icon))
   (call-with-values (lambda () (group-nodes model act current))
     (lambda (groups selected-offset)
       (values
@@ -635,8 +635,12 @@
                         (format #f "Projects · ~a tasks"
                                 (or (field-of (field-of current "counts") "total") 0))
                         #:size (size 'larger) #:style '((grow . 1) (basis . 0)))
-           (filter-button "@work")
-           (filter-button "@personal")
+           (tab-strip "tasks-filters"
+                      (list (filter-tab "@work" "Work" "work")
+                            (filter-tab "@personal" "Personal" "person"))
+                      (and (string? filter-name)
+                           (string-append "tasks-filter-" (string-trim filter-name #\@)))
+                      240 #:small? #t)
            (pill-button (act "new-project" '(project-field)) #:label "+ Project"
                         #:fill (if (project-open? model) (theme-color 'primary-soft) (surface))))
          (if (project-open? model)
@@ -690,8 +694,8 @@
           (take groups (min 20 (length groups)))
           (iota (min 20 (length groups)))))))
 
-(define tabs '(("tasks" . "Tasks") ("calendar" . "Calendar") ("today" . "Today")
-               ("thisweek" . "This week")))
+(define tabs '(("tasks" "Tasks" "checklist") ("calendar" "Calendar" "calendar_month")
+               ("today" "Today" "today") ("thisweek" "This week" "schedule")))
 
 (define (tasks-ui-nodes model)
   (let* ((registered '())
@@ -723,15 +727,12 @@
                           body))
          (nodes
           (layout-column "tasks-panel" `((width . ,panel-width) (padding . 26) (gap . 12))
-            (apply layout-row "tasks-tabs" '((gap . 8))
-                   (map (lambda (entry)
-                          (pill-button (act (string-append "tab-" (car entry))
-                                            `(tab ,(car entry)))
-                                       #:label (cdr entry) #:layout '((grow . 1) (basis . 0))
-                                       #:fill (if (equal? (tab model) (car entry))
-                                                  (theme-color 'primary-soft)
-                                                  (surface))))
-                        tabs))
+            (tab-strip "tasks-tabs"
+                       (map (lambda (entry)
+                              (cons (act (string-append "tab-" (car entry)) `(tab ,(car entry)))
+                                    (cdr entry)))
+                            tabs)
+                       (string-append "tasks-tab-" (tab model)) (- panel-width 52))
             (and problem (layout-text "tasks-problem" problem #:color (theme-color 'danger)
                                       #:overflow "wrap"))
             (if (positive? (scroll model))
