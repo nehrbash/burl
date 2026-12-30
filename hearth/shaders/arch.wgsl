@@ -4,10 +4,13 @@
 // image0 is the painted arch, image1 how far along its growth each part of it comes.
 // params[0] the painting's x, y, width and height in pixels.
 // params[1] the preview's, which leaves fall behind.
-// params[2] seed, and 1 to sway.
-// params[3] accent (linear).
+// params[2] seed, 1 to sway, and last the hue of the bark's shadows as `bark-hues` in
+// tokens.scm packs it.
+// params[3] accent (linear), and the hue of the bark's lights.
 
 const PI: f32 = 3.14159265359;
+// `bark-tone`'s strength in tokens.scm.
+const BARK: f32 = 0.4;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -20,6 +23,22 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 fn over(dst: vec4<f32>, colour: vec3<f32>, alpha: f32) -> vec4<f32> {
     let a = clamp(alpha, 0.0, 1.0);
     return vec4(colour * a, a) + dst * (1.0 - a);
+}
+
+fn hue(packed: f32) -> vec3<f32> {
+    let bits = i32(packed);
+    let colour = vec3(f32(bits >> 16u), f32((bits >> 8u) & 255), f32(bits & 255));
+    return colour / max(dot(colour, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+}
+
+// Linear COLOUR in the scheme's hues at its own luminance, as Hearth's image.wgsl tones art.
+fn toned(colour: vec3<f32>) -> vec3<f32> {
+    if u.params[2].w < 0.0 {
+        return colour;
+    }
+    let luminance = dot(colour, vec3(0.2126, 0.7152, 0.0722));
+    let tint = mix(hue(u.params[2].w), hue(u.params[3].w), smoothstep(0.03, 0.35, luminance));
+    return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
 }
 
 fn hash(n: f32) -> f32 {
@@ -110,7 +129,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     var out = vec4(0.0, 0.0, 0.0, 0.5 * arch(px - vec2(3.0, 10.0)).a);
     let texel = arch(px);
     if texel.a > 0.0 {
-        let colour = to_srgb(texel.rgb / texel.a);
+        let colour = to_srgb(toned(texel.rgb / texel.a));
         let grey = dot(colour, vec3(0.2126, 0.7152, 0.0722));
         let growing = 1.0 - smoothstep(0.97, 1.0, u.progress);
         // The tone of the limbs under it, darkest at the trunk.

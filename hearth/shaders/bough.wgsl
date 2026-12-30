@@ -5,7 +5,8 @@
 // params[0..1] strand tips, packed as `pack-tip` in panels/workspace.scm has them: 0 is
 // none, a negative one bears leaves instead of a window.
 // params[2] root x and y in pixels, seed, 1 when mirrored for a bar on the right.
-// params[3] accent (linear), mode: 0 still, 1 ambient, 2 embers along the strand in
+// params[3] accent (linear) and the hues of the bark's shadows and lights, packed by
+// `pack-color` and `bark-hues` in tokens.scm; mode: 0 still, 1 ambient, 2 embers along the strand in
 // params[0].x; its fraction is half of how far the strands gather into one forking limb.
 // RING, `strand_start` and SPAN must match panels/workspace.scm.
 
@@ -17,6 +18,8 @@ const SPAN: f32 = 0.62;
 const REACH: f32 = 0.74;
 const STEPS: i32 = 22;
 const COIL: f32 = 5.76;
+// `bark-tone`'s strength in tokens.scm.
+const BARK: f32 = 0.4;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -177,6 +180,25 @@ fn nearest(s: Strand, px: vec2<f32>, progress: f32) -> Near {
     return best;
 }
 
+fn unpacked(value: f32) -> vec3<f32> {
+    let bits = i32(value);
+    return vec3(f32(bits >> 16u), f32((bits >> 8u) & 255), f32(bits & 255)) / 255.0;
+}
+
+// Linear COLOUR in the scheme's hues at its own luminance, as Hearth's image.wgsl tones art.
+fn toned(colour: vec3<f32>) -> vec3<f32> {
+    if u.params[3].y < 0.0 {
+        return colour;
+    }
+    let weights = vec3(0.2126, 0.7152, 0.0722);
+    let shade = unpacked(u.params[3].y);
+    let light = unpacked(u.params[3].z);
+    let luminance = dot(colour, weights);
+    let tint = mix(shade / max(dot(shade, weights), 1e-4), light / max(dot(light, weights), 1e-4),
+                   smoothstep(0.03, 0.35, luminance));
+    return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
+}
+
 // The bar's bark `down` pixels along its grain and `across` from the middle of it.
 fn bark(down: f32, across: f32) -> vec3<f32> {
     // Turns back at the ends of the clean stretch of trunk instead of running into its hollow.
@@ -184,7 +206,7 @@ fn bark(down: f32, across: f32) -> vec3<f32> {
     let y = 290.0 + stretch - abs((down % (2.0 * stretch)) - stretch);
     let at = vec2(92.0 + across, y) / vec2(359.0, 1440.0);
     let texel = textureSampleLevel(image0, samp, at, 0.0);
-    return to_srgb(texel.rgb / max(texel.a, 0.001));
+    return to_srgb(toned(texel.rgb / max(texel.a, 0.001)));
 }
 
 fn touches(s: Strand, px: vec2<f32>, margin: f32) -> bool {
@@ -331,7 +353,7 @@ fn strand_progress(s: Strand, growth: f32) -> f32 {
 
 @fragment
 fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
-    let accent = to_srgb(u.params[3].rgb);
+    let accent = to_srgb(unpacked(u.params[3].x));
     let mode = floor(u.params[3].w);
     let ink = mix(vec3(0.953, 0.906, 0.788), accent, 0.6);
     var px = input.uv * extent();

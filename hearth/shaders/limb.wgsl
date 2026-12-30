@@ -6,14 +6,16 @@
 // params[1] the painting's height, seed, 1 or -1 when upside down, and what to draw: 0 the
 // limb at rest, 1 the limb swaying, 2 its sap.
 // params[2] how brightly it is lit, the x at which the sap ends, and which of the paintings
-// in TWIG it is.
-// params[3] accent (linear).
+// in TWIG it is, and the hue of the bark's shadows as `bark-hues` in tokens.scm packs it.
+// params[3] accent (linear), and the hue of the bark's lights.
 // `middle` must match `limb-y` in panels/canopy.scm.
 
 const PI: f32 = 3.14159265359;
 // The painted limb's own middle, down from the top of the painting.
 const SPINE: f32 = 0.55;
 const TWIGS: i32 = 44;
+// `bark-tone`'s strength in tokens.scm.
+const BARK: f32 = 0.4;
 // The twigs' ends in each painting, and their directions; those past a painting's last are 0.
 // assets/woodland/limbs.py prints them.
 var<private> TWIG: array<vec3<f32>, 132> = array<vec3<f32>, 132>(
@@ -79,6 +81,22 @@ fn over(dst: vec4<f32>, colour: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4(colour * a, a) + dst * (1.0 - a);
 }
 
+fn hue(packed: f32) -> vec3<f32> {
+    let bits = i32(packed);
+    let colour = vec3(f32(bits >> 16u), f32((bits >> 8u) & 255), f32(bits & 255));
+    return colour / max(dot(colour, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+}
+
+// Linear COLOUR in the scheme's hues at its own luminance, as Hearth's image.wgsl tones art.
+fn toned(colour: vec3<f32>) -> vec3<f32> {
+    if u.params[2].w < 0.0 {
+        return colour;
+    }
+    let luminance = dot(colour, vec3(0.2126, 0.7152, 0.0722));
+    let tint = mix(hue(u.params[2].w), hue(u.params[3].w), smoothstep(0.03, 0.35, luminance));
+    return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
+}
+
 fn hash(n: f32) -> f32 {
     return fract(sin(n * 127.1 + 311.7) * 43758.5453);
 }
@@ -135,7 +153,7 @@ fn paint(uv: vec2<f32>) -> vec4<f32> {
         let offset = reach * vec2(f32(i % 2) * 2.0 - 1.0, f32(i / 2) * 2.0 - 1.0);
         texel += 0.25 * textureSampleLevel(image0, samp, uv + offset, 0.0);
     }
-    return vec4(to_srgb(texel.rgb / max(texel.a, 0.001)), texel.a);
+    return vec4(to_srgb(toned(texel.rgb / max(texel.a, 0.001))), texel.a);
 }
 
 // Clear of the painting's edges, over which the sampler wraps.

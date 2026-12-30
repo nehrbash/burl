@@ -13,7 +13,7 @@
   #:use-module (burl motion)
   #:use-module (burl panel-kit)
   #:use-module (burl places)
-  #:use-module ((burl tokens) #:select (art-color art-tone toned))
+  #:use-module ((burl tokens) #:select (art-color art-tone bark-tone toned))
   #:use-module (json)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
@@ -753,9 +753,7 @@
       ;; A bar that can hide must see the pointer over its gaps too.
       (list (rect-node "bar-bg" 0 0 width height backdrop
                        (cons 'input (if (bar-hidden? settings services now-ms #f) #t "wheel")))
-            ;; Bark catches less of the accent than gilding does.
-            (asset-node "bar-trunk" "trunk-strip.png" 0 0 width height
-                        #:tone (art-tone #:light 'text-muted #:strength 0.7))
+            (asset-node "bar-trunk" "trunk-strip.png" 0 0 width height #:tone (bark-tone))
             (asset-node "bar-owl" "companions.png" (- cx 17.3) 30 34.6 53.04
                         #:source (vector 0 140 313 480)
                         #:extra '((input . #t) (states . ((hover . ((offset . #(0.0 -2.0)))))))))

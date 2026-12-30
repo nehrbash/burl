@@ -11,6 +11,7 @@
   #:use-module (burl places)
   #:use-module (burl popout-kit)
   #:use-module ((burl system-worker) #:select (burl-setting load-burl-settings))
+  #:use-module ((burl tokens) #:select (bark-hues bark-tone))
   #:use-module (hearth controls)
   #:use-module (hearth panel)
   #:use-module (hearth theme)
@@ -315,10 +316,11 @@
 
 ;; The trunk past the bar's edge, in line with the strip of it that the bar draws.
 (define (trunk-node model)
-  (let ((width 234))
+  (let ((width 234) (tone (bark-tone)))
     `((key . "canopy-trunk") (kind . "image") (order . -1)
       (image . ((asset . "woodland/roots.png")))
       (source . ,(vector (* 2 (+ bar-width 65)) 0 (* 2 width) 2880))
+      ,@(if tone `((tone . ,tone)) '())
       (layout . ((position . "absolute") (left . ,bar-width) (top . 0)
                  (width . ,width) (height . ,(cdr (viewport model))))))))
 
@@ -335,7 +337,7 @@
             (seed (modulo (bough-seed name) 97))
             (left (- bar-width limb-inset))
             (top (- (min root end) height)) (tall (+ (abs (- root end)) (* 2 height)))
-            (accent (theme-color 'primary)) (alive? (ambient?)))
+            (accent (theme-color 'primary)) (hues (bark-hues)) (alive? (ambient?)))
        `((key . ,key) (kind . "shader") (order . ,order)
          (shader . ((name . "limb.wgsl")
                     (images . ,(vector-ref limb-art (modulo row 3)))
@@ -343,9 +345,10 @@
                                 (map exact->inexact
                                      (list 0 (- root top) (+ length limb-inset) (- end top)
                                            height seed (if (even? row) 1 -1) mode
-                                           (if lit? 1 0) (- stop left) (modulo row 3) 0
+                                           (if lit? 1 0) (- stop left) (modulo row 3)
+                                           (first hues)
                                            (vector-ref accent 0) (vector-ref accent 1)
-                                           (vector-ref accent 2) 0))))
+                                           (vector-ref accent 2) (second hues)))))
                     (fps . ,(if alive? (if (= mode 2) 60 30) 0))
                     ,@(if progress `((progress . ,progress)) '())))
          (layout . ((position . "absolute") (left . ,left) (top . ,top)
@@ -374,7 +377,7 @@
     ((width . height)
      (if (not (and (arched? model) (selected-window model)))
          '()
-         (let ((accent (theme-color 'primary)) (alive (if (ambient?) 1 0)))
+         (let ((accent (theme-color 'primary)) (hues (bark-hues)) (alive (if (ambient?) 1 0)))
            `(((key . "canopy-arch") (kind . "shader") (order . -1)
               (shader . ((name . "arch.wgsl")
                          (images . #("woodland/arch.png" "woodland/arch-growth.png"))
@@ -383,9 +386,9 @@
                                           `(0 0 ,(- width bar-width) ,height
                                             ,(- (first (preview-place model)) bar-width)
                                             ,@(cdr (preview-place model))
-                                            11 ,alive 0 0
+                                            11 ,alive 0 ,(first hues)
                                             ,(vector-ref accent 0) ,(vector-ref accent 1)
-                                            ,(vector-ref accent 2) 0))))
+                                            ,(vector-ref accent 2) ,(second hues)))))
                          (fps . ,(* 20 alive))
                          (progress . ((from . ,(if (pk-motion?) 0 1)) (to . 1) (ms . ,arch-ms)
                                       (easing . "in_out_cubic")))))

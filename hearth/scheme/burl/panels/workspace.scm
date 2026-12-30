@@ -5,6 +5,7 @@
   #:use-module (burl job)
   #:use-module (burl motion)
   #:use-module (burl popout-kit)
+  #:use-module ((burl tokens) #:select (bark-hues pack-color))
   #:use-module (hearth controls)
   #:use-module (hearth theme)
   #:use-module (json)
@@ -186,7 +187,7 @@
 ;; TIPS are packed over that width; ROOT is where it leaves a BAR so wide.
 (define* (bough-shader key order tips #:key style width bar root seed mode gather fps
                        progress mirrored? (height panel-height))
-  (let ((accent (theme-color 'primary)))
+  (let ((hues (bark-hues)))
     `((key . ,key) (kind . "shader") (order . ,order)
       (shader . ((name . "bough.wgsl")
                  (images . #("woodland/roots.png"))
@@ -194,8 +195,8 @@
                              (map exact->inexact
                                   (append tips (make-list (- max-windows (length tips)) 0)
                                           (list (- bar 8) root seed (if mirrored? 1 0)
-                                                (vector-ref accent 0) (vector-ref accent 1)
-                                                (vector-ref accent 2)
+                                                (pack-color (theme-color 'primary))
+                                                (first hues) (second hues)
                                                 (+ mode (/ gather 2)))))))
                  (fps . ,fps)
                  ,@(if progress `((progress . ,progress)) '())))

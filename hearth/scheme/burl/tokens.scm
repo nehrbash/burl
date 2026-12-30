@@ -1,7 +1,8 @@
 (define-module (burl tokens)
   #:use-module (burl schemes)
   #:use-module (hearth theme)
-  #:export (burl-root install-tokens! refresh-tokens! art-color art-tone toned wash))
+  #:export (burl-root install-tokens! refresh-tokens! art-color art-tone bark-tone bark-hues
+            pack-color toned wash))
 
 ;; The config root is the directory above scheme/burl/, which holds this module.
 (define (burl-root)
@@ -20,7 +21,7 @@
           ((eq? name 'primary) (toned painted))
           (else painted))))
 
-(define tone-strength 0.8)
+(define tone-strength 0.5)
 
 ;; The `tone' that recolours painted art for the scheme: its darks towards the token SHADE,
 ;; its gilding towards the token LIGHT.  #f under the colours the art was painted in.
@@ -34,6 +35,25 @@
 (define (luminance color)
   (+ (* 0.2126 (vector-ref color 0)) (* 0.7152 (vector-ref color 1))
      (* 0.0722 (vector-ref color 2))))
+
+;; Bark catches less of the accent than gilding does.
+(define (bark-tone) (art-tone #:light 'text-muted #:strength 0.4))
+
+;; COLOR as 0xRRGGBB, for a shader parameter.
+(define (pack-color color)
+  (let ((byte (lambda (i) (inexact->exact (round (* 255 (max 0 (min 1 (vector-ref color i)))))))))
+    (+ (* 65536 (byte 0)) (* 256 (byte 1)) (byte 2))))
+
+;; The shade and light of `bark-tone' for the shaders that draw limbs, whose BARK is its
+;; strength: each packed, brightened to keep a dark hue exact, or -1 for no tone.
+(define (bark-hues)
+  (let ((tone (bark-tone)))
+    (define (hue color)
+      (let ((most (max 1e-4 (apply max (vector->list color)))))
+        (pack-color (list->vector (map (lambda (value) (/ value most)) (vector->list color))))))
+    (if tone
+        (list (hue (assq-ref tone 'shade)) (hue (assq-ref tone 'light)))
+        '(-1 -1))))
 
 ;; The linear COLOR as Hearth's shaders/image.wgsl draws a pixel of it under `art-tone'.
 (define (toned color)
