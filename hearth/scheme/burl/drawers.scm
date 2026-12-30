@@ -25,7 +25,11 @@
 (define pointer-interval-ms 100)
 (define replace-limit-ms 1500)
 (define smoothing 20)
-(define shadow '((color . #(0.0 0.0 0.0 0.45)) (size . 15)))
+;; A dark border casts its own colour, so its shadow leaves no line on the roots that
+;; have faded into that colour.
+(define (shadow)
+  (let ((border (theme-color 'background)))
+    `((color . ,(if (< (vector-ref border 1) 0.05) (alpha border 0.45) #(0.0 0.0 0.0 0.45))) (size . 15))))
 
 (define (f x) (exact->inexact x))
 (define (box x y w h) (vector (f x) (f y) (f w) (f h)))
@@ -51,7 +55,7 @@
             (oh (- height oy (if (equal? bar "bottom") size 0)))
             (iw (max 0 (- width left right))) (ih (max 0 (- height top bottom))))
        `((key . "frame") (kind . "blob") (bounds . ,(box ox oy ow oh))
-         (color . ,(theme-color 'background)) (smoothing . ,smoothing) (shadow . ,shadow)
+         (color . ,(theme-color 'background)) (smoothing . ,smoothing) (shadow . ,(shadow))
          ,@(if border?
                `((frame . ((inner . ,(box left top iw ih))
                            (outer . ,(box (- frame-reach) (- frame-reach)

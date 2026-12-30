@@ -53,6 +53,7 @@
                                   accent text text-muted danger on-danger scrim bark)))
        "nocturne differs from tokens.json")
 (check (equal? (published-tone) "null") "nocturne tones the wallpaper's roots")
+(check (file-exists? (string-append home "/state/burl/border-ink.json")) "the border's colour was not published")
 
 (write-file state (scheme-text "red" '("\"primary\": \"ff0000\"" "\"onSurface\": \"00ff00\"")))
 (check (poll! watch) "switch not seen")

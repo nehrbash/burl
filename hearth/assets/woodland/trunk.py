@@ -4,7 +4,7 @@ grown sidebar art.
 The overlay's offset and width in ../../settings.json must match ROOTS_X and
 ROOTS_WIDTH.
 
-Usage: guix shell python python-pillow python-numpy -- python3 -I trunk.py SIDEBAR.png STRIP.png ROOTS.png
+Usage: guix shell python python-pillow python-numpy -- python3 -I trunk.py SIDEBAR.png STRIP.png ROOTS.png FOOT.png
 """
 import math
 import sys
@@ -20,7 +20,7 @@ BRIGHTNESS, SATURATION = -0.16, -0.35
 SHADE = np.array([0.035, 0.027, 0.021])
 ROOTS_SCALE = 2
 # The screen border covers the roots outside the bar from its rounded corner down, so
-# both pictures reach full shadow by there.
+# both pictures have faded into the border's colour by there.
 SINK = (1310, 1402)
 ROOTS_X = math.floor(TRUNK_X)
 ROOTS_WIDTH = math.ceil(TRUNK_WIDTH)
@@ -46,9 +46,12 @@ def trunk_art(scale):
     rgb = np.asarray(crisp, float) / 255 + BRIGHTNESS
     gray = (rgb * [0.2126, 0.7152, 0.0722]).sum(-1, keepdims=True)
     rgb = np.clip(gray + (rgb - gray) * (1 + SATURATION), 0, 1)
-    sunk = np.clip(((np.arange(height) + 0.5) / scale - SINK[0]) / (SINK[1] - SINK[0]), 0, 1)
-    sunk = (sunk * sunk * (3 - 2 * sunk))[:, None, None]
-    return rgb * (1 - sunk) + SHADE * sunk, alpha
+    return rgb, alpha
+
+
+def sunk(scale):
+    at = np.clip(((np.arange(HEIGHT * scale) + 0.5) / scale - SINK[0]) / (SINK[1] - SINK[0]), 0, 1)
+    return (at * at * (3 - 2 * at))[:, None, None]
 
 
 def shade_at(x):
@@ -62,7 +65,7 @@ def save(pixels, path):
 left, width = round(-TRUNK_X * STRIP_SCALE), WIDTH * STRIP_SCALE
 rgb, alpha = (a[:, left:left + width] for a in trunk_art(STRIP_SCALE))
 shade = shade_at((np.arange(width) + 0.5) / STRIP_SCALE)
-save(np.concatenate((rgb * (1 - shade) + SHADE * shade, alpha), -1), sys.argv[2])
+save(np.concatenate((rgb * (1 - shade) + SHADE * shade, alpha * (1 - sunk(STRIP_SCALE))), -1), sys.argv[2])
 
 rgb, alpha = trunk_art(ROOTS_SCALE)
 width = ROOTS_WIDTH * ROOTS_SCALE
@@ -72,3 +75,4 @@ shade = shade_at(ROOTS_X + (np.arange(width) + 0.5) / ROOTS_SCALE)
 covered = shade + alpha * (1 - shade)
 rgb = (SHADE * shade + rgb * alpha * (1 - shade)) / np.where(covered > 0, covered, 1)
 save(np.concatenate((rgb, covered), -1), sys.argv[3])
+save(np.concatenate((np.broadcast_to(SHADE, rgb.shape), covered * sunk(ROOTS_SCALE)), -1), sys.argv[4])

@@ -2,6 +2,7 @@
   #:use-module (burl schemes)
   #:use-module (burl system-worker)
   #:use-module (burl tokens)
+  #:use-module ((hearth theme) #:select (theme-color))
   #:use-module (ice-9 textual-ports)
   #:use-module (json)
   #:use-module (srfi srfi-9)
@@ -103,10 +104,16 @@
 
 (define (scheme-file) (scheme-state-file getenv (or (getenv "HOME") "")))
 
-;; For Hearth's wallpaper painter, which draws the roots that run past the bar.
-(define (publish-bark-tone! state)
-  (let* ((file (string-append (dirname state) "/bark-tone.json"))
-         (text (scm->json-string (or (bark-tone) 'null)))
+;; For Hearth's wallpaper painter, which draws the roots that run past the bar and fades
+;; their foot into the screen border.
+(define (publish-inks! state)
+  (publish! state "/bark-tone.json" (or (bark-tone) 'null))
+  (let ((border (theme-color 'background)))
+    (publish! state "/border-ink.json"
+              `((flat . ,(vector (vector-ref border 0) (vector-ref border 1) (vector-ref border 2)))))))
+(define (publish! state name ink)
+  (let* ((file (string-append (dirname state) name))
+         (text (scm->json-string ink))
          (partial (format #f "~a.~a" file (getpid))))
     (unless (equal? text (false-if-exception (call-with-input-file file get-string-all)))
       (make-directories (dirname file))
@@ -124,5 +131,5 @@
            (and (not (equal? seen (scheme-seen watch)))
                 (begin (set-scheme-seen! watch seen)
                        (let ((changed? (false-if-exception (refresh-tokens!))))
-                         (false-if-exception (publish-bark-tone! (scheme-file)))
+                         (false-if-exception (publish-inks! (scheme-file)))
                          changed?)))))))

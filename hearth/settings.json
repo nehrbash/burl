@@ -7,6 +7,8 @@
   "guix_defaults": "~/.config/burl/defaults.json",
   "wallpaper_overlays": [
     {"image": "assets/woodland/roots.png", "edge": "left", "offset": -65, "width": 359,
-     "tone": "~/.local/state/burl/bark-tone.json"}
+     "tone": "~/.local/state/burl/bark-tone.json"},
+    {"image": "assets/woodland/roots-foot.png", "edge": "left", "offset": -65, "width": 359,
+     "tone": "~/.local/state/burl/border-ink.json"}
   ]
 }
