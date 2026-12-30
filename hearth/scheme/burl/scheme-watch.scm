@@ -3,6 +3,7 @@
   #:use-module (burl system-worker)
   #:use-module (burl tokens)
   #:use-module (ice-9 textual-ports)
+  #:use-module (json)
   #:use-module (srfi srfi-9)
   #:export (make-scheme-watch scheme-watch-poll! wallpaper-selection-file mark-wallpaper!))
 
@@ -100,6 +101,18 @@
                              (and status (zero? (car status)))))
                          (children watch))))
 
+(define (scheme-file) (scheme-state-file getenv (or (getenv "HOME") "")))
+
+;; For Hearth's wallpaper painter, which draws the roots that run past the bar.
+(define (publish-bark-tone! state)
+  (let* ((file (string-append (dirname state) "/bark-tone.json"))
+         (text (scm->json-string (or (bark-tone) 'null)))
+         (partial (format #f "~a.~a" file (getpid))))
+    (unless (equal? text (false-if-exception (call-with-input-file file get-string-all)))
+      (make-directories (dirname file))
+      (call-with-output-file partial (lambda (port) (put-string port text)))
+      (rename-file partial file))))
+
 ;; #t when new colours were installed and the scene should be drawn again.
 (define (scheme-watch-poll! watch now-ms)
   (and (or (not (checked watch)) (>= (- now-ms (checked watch)) interval-ms))
@@ -107,7 +120,9 @@
          (set-checked! watch now-ms)
          (reap! watch)
          (follow-wallpaper! watch)
-         (let ((seen (signature (scheme-state-file getenv (or (getenv "HOME") "")))))
+         (let ((seen (signature (scheme-file))))
            (and (not (equal? seen (scheme-seen watch)))
                 (begin (set-scheme-seen! watch seen)
-                       (false-if-exception (refresh-tokens!))))))))
+                       (let ((changed? (false-if-exception (refresh-tokens!))))
+                         (false-if-exception (publish-bark-tone! (scheme-file)))
+                         changed?)))))))

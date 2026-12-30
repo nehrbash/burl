@@ -14,6 +14,8 @@
 (define (write-file file text)
   (call-with-output-file file (lambda (port) (put-string port text))))
 (define state (string-append home "/state/burl/scheme.json"))
+(define (published-tone)
+  (call-with-input-file (string-append home "/state/burl/bark-tone.json") get-string-all))
 (define (red-of name) (vector-ref (theme-color name) 0))
 
 (define runs '())
@@ -50,10 +52,12 @@
                (map theme-color '(background surface surface-raised primary primary-soft on-primary
                                   accent text text-muted danger on-danger scrim bark)))
        "nocturne differs from tokens.json")
+(check (equal? (published-tone) "null") "nocturne tones the wallpaper's roots")
 
 (write-file state (scheme-text "red" '("\"primary\": \"ff0000\"" "\"onSurface\": \"00ff00\"")))
 (check (poll! watch) "switch not seen")
 (check (= 1.0 (red-of 'primary)) "primary not installed")
+(check (string-contains (published-tone) "\"strength\":0.4") "the roots' tone was not published")
 (check (not (poll! watch)) "unchanged file reported")
 
 (define options
