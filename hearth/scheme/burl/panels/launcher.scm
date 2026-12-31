@@ -1098,7 +1098,12 @@
   (let ((m (make-launcher-ui name #:path (context-path) #:output (getenv "HEARTH_OUTPUT"))))
     (layout-async-set! #t)
     (layout-set! (layout-native-provider (string-append (panel-bin-directory) "/hearth")))
-    (put! m 'provider (lambda (text width) (layout-carets text width 18)))
+    ;; Measured before the draw: a late answer makes the caret jump on every key.
+    (put! m 'provider (lambda (text width)
+                        (dynamic-wind
+                          (lambda () (layout-async-set! #f))
+                          (lambda () (layout-carets text width 18))
+                          (lambda () (layout-async-set! #t)))))
     (let ((query (getenv "BURL_LAUNCHER_QUERY")))
       (when query (editor-set-text! (get m 'editor) query)))
     m))
