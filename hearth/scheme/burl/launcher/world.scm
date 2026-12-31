@@ -608,7 +608,7 @@
 (define (panel-activate! w key send!)
   (put! w 'home-send send!)
   (cond ((not (resting? w)) #f)
-        ((member key '("tree-ascend" "tree-trunk")) (world-go! w 'sky))
+        ((member key '("tree-ascend" "tree-trunk" "tree-owl")) (world-go! w 'sky))
         ((equal? key "sky-descend") (world-go! w 'tree))
         (else (call w (get w 'at) 'activate key (send-for w (get w 'at))))))
 

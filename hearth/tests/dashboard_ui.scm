@@ -5,7 +5,7 @@
 (use-modules (burl panels dashboard)
              (dashboard-fixtures) (hearth ui) (json)
              (srfi srfi-1) (srfi srfi-13))
-(use-modules (ice-9 binary-ports) (ice-9 textual-ports) (rnrs bytevectors))
+(use-modules (ice-9 binary-ports) (ice-9 match) (ice-9 textual-ports) (rnrs bytevectors))
 (define (check value message) (unless value (error message)))
 
 (define (node model key)
@@ -316,6 +316,23 @@ printf foo > \"${out#png32:}\"
 (check (< (run! ambient 10000 30000) 600) "a resting tree patches every frame")
 
 (dashboard-tick! ambient 60000)
+
+;; The owl leaves the bar with the tree, perches in it and goes home.
+(define flier (make-fixture #:config config))
+(define (owl-at)
+  (match (vector->list (ui-field (node flier "tree-owl-bird") "bounds"))
+    ((x y w h) (list (round (+ x (/ w 2))) (round (+ y (/ h 2)))))))
+(start! flier)
+((assq-ref tree-room 'capabilities) flier '("shader"))
+(dashboard-tick! flier 1000)
+(check (equal? (map inexact->exact (owl-at)) '(30 56)) "the owl does not start on the bar")
+(run! flier 1016 2000)
+(check (not (node flier "tree-owl")) "the owl takes clicks in flight")
+(run! flier 2016 3200)
+(check (and (node flier "tree-owl") (valid-scene? flier)) "the owl never perched")
+((assq-ref tree-room 'depart) flier)
+(run! flier 3216 3660)
+(check (< (car (owl-at)) 40) "the owl did not come home")
 
 ;; One node draws a book from its orb to rest, once the old one's cover has begun to close.
 (dashboard-activate! ambient "orb-dashboard")
