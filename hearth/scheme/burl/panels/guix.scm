@@ -1,20 +1,21 @@
 (define-module (burl panels guix)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
+  #:use-module (burl panels guix-view)
   #:use-module (burl settings store)
   #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
   #:use-module (json)
   #:use-module (text-editor)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 binary-ports)
   #:use-module (ice-9 iconv)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-guix-ui guix-ui-update! guix-ui-activate! guix-ui-input! guix-ui-nodes
-            guix-ui-data guix-ui-status guix-ui-confirming
+            guix-ui-data guix-ui-drawing guix-ui-status guix-ui-confirming
             guix-ui-start! guix-ui-tick! guix-ui-actions guix-ui-busy? guix-ui-running
             guix-ui-log guix-ui-channels guix-ui-checking? guix-ui-gc guix-ui-editor
             guix-ui-query guix-ui-results guix-ui-searching? guix-ui-installed
@@ -48,7 +49,7 @@
 (define-record-type <guix-ui>
   (%make-guix-ui actions running last phase log fatal note pending confirming
                  start poll state-dir channels checking jobs gc gc-lines editor due searching
-                 results installed searched last-read)
+                 results installed searched last-read drawing)
   guix-ui?
   (actions actions set-actions!)
   (running running set-running!)
@@ -75,7 +76,8 @@
   ;; Alist of name to (SOURCE . VERSION), SOURCE being "home" or "ad-hoc".
   (installed guix-ui-installed set-installed!)
   (searched searched set-searched!)
-  (last-read last-read set-last-read!))
+  (last-read last-read set-last-read!)
+  (drawing guix-ui-drawing))
 
 (define (default-state-dir)
   (let ((state (getenv "XDG_STATE_HOME")))
@@ -87,7 +89,7 @@
 (define* (make-guix-ui #:key (start start-program) (poll poll-program)
                        (state-dir (default-state-dir)))
   (%make-guix-ui '() #f #f "" '() #f #f #f #f start poll state-dir '() #f '() #f '()
-                 (make-text-editor) #f #f '() '() "" 0))
+                 (make-text-editor) #f #f '() '() "" 0 (make-panel-view)))
 
 (define (guix-ui-data model) '((surface . "guix")))
 
@@ -467,34 +469,32 @@
           (else (and id (find-action model id) (not (guix-ui-busy? model))
                      (submit! model id send))))))
 
-(define (guix-ui-activate! model key send)
-  (cond
-    ((equal? key "guix-confirm") (confirm! model send))
-    ((equal? key "guix-cancel-confirm")
-     (and (guix-ui-confirming model) (begin (set-confirming! model #f) #t)))
-    ((guix-ui-confirming model) #f)
-    ((equal? key "guix-cancel")
-     (and (running model) (begin (send '((type . "cancel"))) #t)))
-    ((equal? key "guix-check") (refresh-channels! model #t))
-    ((equal? key "guix-gc")
-     (and (not (guix-ui-busy? model)) (begin (set-confirming! model 'gc) #t)))
-    ((and (string? key) (string-prefix? "guix-run-" key))
-     (let ((action (find-action model (substring key 9))))
-       (cond ((not action) #f)
-             ((guix-ui-busy? model) #f)
-             ((caddr action) (set-confirming! model (car action)) #t)
-             (else (submit! model (car action) send)))))
-    (else #f)))
+;; ACTION is one of confirm, dismiss, cancel, check, gc, (run ID) and search.
+(define (guix-ui-activate! model action send)
+  (match action
+    ('confirm (confirm! model send))
+    ('dismiss (and (guix-ui-confirming model) (begin (set-confirming! model #f) #t)))
+    ((? (lambda _ (guix-ui-confirming model))) #f)
+    ('cancel (and (running model) (begin (send '((type . "cancel"))) #t)))
+    ('check (refresh-channels! model #t))
+    ('gc (and (not (guix-ui-busy? model)) (begin (set-confirming! model 'gc) #t)))
+    (('run id)
+     (let ((entry (find-action model id)))
+       (cond ((or (not entry) (guix-ui-busy? model)) #f)
+             ((caddr entry) (set-confirming! model id) #t)
+             (else (submit! model id send)))))
+    (_ #f)))
 
-(define (guix-ui-input! model message send)
+;; ACTION belongs to what the message is for.
+(define (guix-ui-input! model message action send)
   (let ((event (field message "event")) (name (field message "name")))
     (cond
-      ((equal? event "activate") (guix-ui-activate! model (field message "key") send))
+      ((equal? event "activate") (guix-ui-activate! model action send))
       ((and (equal? event "keypress") (equal? name "Escape") (guix-ui-confirming model))
-       (guix-ui-activate! model "guix-cancel-confirm" send))
+       (guix-ui-activate! model 'dismiss send))
       ((and (equal? event "keypress") (equal? name "Return") (guix-ui-confirming model))
        (confirm! model send))
-      ((equal? (field message "key") "guix-search")
+      ((eq? action 'search)
        (guix-ui-search-input! model message (panel-monotonic-ms)))
       (else #f))))
 
@@ -506,147 +506,35 @@
         ((gc-freed gc) => identity)
         (else (format #f "~a item(s) deleted" (gc-deleted gc)))))
 
-(define (guix-ui-nodes model)
-  (let* ((muted (theme-color 'text-muted))
-         (size (lambda (name) (theme-font-size name)))
-         (confirming (guix-ui-confirming model))
-         (idle? (and (not confirming) (not (guix-ui-busy? model))))
-         (heading (lambda (key text)
-                    (layout-text key text #:size (size 'large) #:color muted)))
-         (card
-           (lambda (action)
-             (let ((id (car action)))
-               (layout-row (string-append "guix-card-" id)
-                           '((align . "center") (gap . 12) (padding . #(8 12 8 12)))
-                 (layout-fill (string-append "guix-card-" id "-bg")
-                              (theme-color (if (equal? id confirming) 'primary-soft 'surface-raised)))
-                 (layout-text (string-append "guix-name-" id) (cadr action)
-                              #:size (size 'large) #:style '((grow . 1)))
-                 (layout-button (string-append "guix-run-" id) (if (caddr action) "Choose…" "Run")
-                                idle? 'primary-soft #:text-size (size 'larger))))))
-         (channel-row
-           (lambda (channel index)
-             (let ((summary (channel-summary channel))
-                   (key (format #f "guix-channel-~a" index)))
-               (layout-row key '((align . "center") (gap . 12) (padding . #(6 12 6 12)))
-                 (layout-fill (string-append key "-bg") (theme-color 'surface-raised))
-                 (layout-column (string-append key "-labels") '((grow . 1) (shrink . 1))
-                   (layout-text (string-append key "-name") (car channel) #:size (size 'larger))
-                   (layout-text (string-append key "-detail") (cadr summary)
-                                #:size (size 'small) #:color muted))
-                 (layout-text (string-append key "-state") (caddr summary)
-                              #:color (if (eq? (car summary) 'behind) (theme-color 'danger) muted))))))
-         (log-pane
-           (apply layout-column "guix-log-pane"
-                  '((gap . 2) (padding . 12) (min_height . 40))
-             (layout-fill "guix-log-pane-bg" (theme-color 'surface-raised))
-             (map (lambda (line index)
-                    (layout-text (string-append "guix-log-" (number->string index)) line
-                                 #:size (size 'small) #:color muted))
-                  (guix-ui-log model) (iota (length (guix-ui-log model))))))
-         (package-row
-           (lambda (package index)
-             (let ((key (format #f "guix-package-~a" index))
-                   (owned (assoc (car package) (guix-ui-installed model))))
-               (layout-row key '((align . "center") (gap . 12) (padding . #(4 12 4 12)))
-                 (layout-fill (string-append key "-bg") (theme-color 'surface-raised))
-                 (layout-column (string-append key "-labels") '((grow . 1) (shrink . 1))
-                   (layout-text (string-append key "-name") (car package) #:size (size 'larger))
-                   (layout-text (string-append key "-location") (caddr package)
-                                #:size (size 'small) #:color muted))
-                 (layout-text (string-append key "-version")
-                              (if owned
-                                  (format #f "~a · ~a" (cddr owned) (cadr owned))
-                                  (cadr package))
-                              #:color (if owned (theme-color 'primary) muted))))))
-         (query (guix-ui-query model))
-         (shown (truncate-list (guix-ui-results model) max-result-rows))
-         (search-box
-           (list->nodes
-            `((key . "guix-search") (kind . "group") (input . #t)
-              (layout . ((direction . "row") (padding . #(8 12 8 12)) (shrink . 0))))
-            (layout-fill "guix-search-bg" (theme-color 'surface-raised))
-            (layout-text "guix-search-text"
-                         (if (string-null? query) "Search packages" query)
-                         #:size (size 'larger)
-                         #:color (if (string-null? query) muted (theme-color 'text)))))
-         (overlay
-           (and confirming
-                (let ((entry (and (string? confirming) (find-action model confirming))))
-                  (layout-column "guix-confirm-overlay"
-                                 '((position . "absolute") (left . 0) (top . 0) (right . 0)
-                                   (bottom . 0) (align . "center") (justify . "center"))
-                    (layout-fill "guix-confirm-scrim" (theme-color 'scrim) #:input? #t #:order 0)
-                    (layout-column "guix-confirm-card" '((width . 440) (padding . 24) (gap . 12))
-                      (layout-fill "guix-confirm-card-bg" (theme-color 'surface-raised) #:order 0)
-                      (layout-text "guix-confirm-title"
-                                   (cond ((eq? confirming 'gc) "Collect garbage now?")
-                                         (else (format #f "~a now?"
-                                                       (if entry (cadr entry) confirming))))
-                                   #:size (size 'extra-large) #:overflow "wrap")
-                      (layout-text "guix-confirm-detail" "This runs in the background."
-                                   #:size (size 'larger) #:color muted #:overflow "wrap")
-                      (layout-row "guix-confirm-actions" '((gap . 12))
-                        (layout-button "guix-confirm" "Confirm" #t 'primary
-                                       #:text-size (size 'larger) #:layout '((grow . 1)))
-                        (layout-button "guix-cancel-confirm" "Cancel" #t 'surface
-                                       #:text-size (size 'larger) #:layout '((grow . 1)))))))))
-         (nodes
-           (layout-column "guix-panel" '((width . 652) (padding . 26) (gap . 12))
-             (layout-row "guix-header" '((align . "center") (gap . 12))
-               (layout-column "guix-heading" '((grow . 1) (gap . 4))
-                 (layout-text "guix-title" "Guix" #:size (size 'extra-large))
-                 (layout-text "guix-status" (guix-ui-status model)
-                              #:size (size 'larger) #:color muted))
-               (and (running model)
-                    (layout-button "guix-cancel" "Cancel" (not confirming) 'surface-raised
-                                   #:text-size (size 'larger))))
-             (apply layout-scroll "guix-body" '((gap . 8) (max_height . 640))
-               (append
-                (list (heading "guix-channels-heading" "Channels"))
-                (map channel-row (guix-ui-channels model) (iota (length (guix-ui-channels model))))
-                (list (layout-button "guix-check"
-                                     (if (guix-ui-checking? model) "Checking…" "Check upstream")
-                                     (not (guix-ui-checking? model)) 'surface-raised)
-                      (heading "guix-rebuild-heading" "Rebuild"))
-                (map card (actions model))
-                (list (heading "guix-store-heading" "Store")
-                      (layout-row "guix-gc-row" '((align . "center") (gap . 12) (padding . #(8 12 8 12)))
-                        (layout-fill "guix-gc-row-bg" (theme-color 'surface-raised))
-                        (layout-text "guix-gc-detail" (gc-summary (guix-ui-gc model))
-                                     #:overflow "wrap" #:style '((grow . 1) (shrink . 1)))
-                        (layout-button "guix-gc" "Collect garbage" idle? 'primary-soft))
-                      (heading "guix-activity-heading" "Output")
-                      log-pane
-                      (heading "guix-packages-heading" "Packages")
-                      search-box)
-                (map package-row shown (iota (length shown)))
-                (list (cond
-                        ((guix-ui-searching? model)
-                         (layout-text "guix-search-state" "Searching…" #:color muted))
-                        ((and (not (string-null? query)) (null? (guix-ui-results model)))
-                         (layout-text "guix-search-state" "No package matches" #:color muted))
-                        ((> (length (guix-ui-results model)) max-result-rows)
-                         (layout-text "guix-search-state"
-                                      (format #f "and ~a more"
-                                              (- (length (guix-ui-results model)) max-result-rows))
-                                      #:color muted))
-                        (else #f)))))
-             overlay)))
-    (list->vector
-      (cons `((key . "guix-focus") (parent . "guix-panel") (kind . "rect")
-              (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t)
-              (autofocus . #t))
-            nodes))))
+(define (package-line model package)
+  (let ((owned (assoc-ref (guix-ui-installed model) (car package))))
+    (list (car package) (caddr package)
+          (if owned (format #f "~a · ~a" (cdr owned) (car owned)) (cadr package))
+          (->bool owned))))
 
-;; ROOT followed by the CHILDREN node lists, adopted by it.
-(define (list->nodes root . children)
-  (let ((key (assq-ref root 'key)))
-    (cons root
-          (append-map (lambda (nodes)
-                        (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
-                             nodes))
-                      children))))
+(define (search-note model)
+  (let ((count (length (guix-ui-results model))))
+    (cond ((guix-ui-searching? model) "Searching…")
+          ((and (zero? count) (not (string-null? (guix-ui-query model)))) "No package matches")
+          ((> count max-result-rows) (format #f "and ~a more" (- count max-result-rows)))
+          (else #f))))
+
+(define (guix-ui-nodes model)
+  (panel-view-nodes! (guix-ui-drawing model) "guix-panel"
+    (guix-view #:status (guix-ui-status model)
+               #:channels (map (lambda (channel) (cons (car channel) (channel-summary channel)))
+                               (guix-ui-channels model))
+               #:checking? (guix-ui-checking? model)
+               #:actions (actions model)
+               #:confirming (guix-ui-confirming model)
+               #:running? (->bool (running model))
+               #:busy? (guix-ui-busy? model)
+               #:store (gc-summary (guix-ui-gc model))
+               #:lines (guix-ui-log model)
+               #:query (guix-ui-query model)
+               #:packages (map (lambda (package) (package-line model package))
+                               (truncate-list (guix-ui-results model) max-result-rows))
+               #:note (search-note model))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -659,11 +547,15 @@
 (define (panel-message! model worker message _send!)
   (unless (equal? worker "guix") (error "Unknown guix worker" worker))
   (guix-ui-update! model message))
-(define (panel-activate! model key send!) (guix-ui-activate! model key (panel-send-to send! "guix")))
+(define (action-at model key) (panel-view-action (guix-ui-drawing model) key))
+(define (panel-activate! model key send!)
+  (guix-ui-activate! model (action-at model key) (panel-send-to send! "guix")))
 (define (panel-input! model message channel _epoch _applied _sequence send!)
-  (and (equal? channel "desktop") (guix-ui-input! model message (panel-send-to send! "guix"))))
-(define (panel-input-stale? _model message)
-  (and (equal? (panel-field message "key") "guix-search")
+  (and (equal? channel "desktop")
+       (guix-ui-input! model message (action-at model (panel-field message "key"))
+                       (panel-send-to send! "guix"))))
+(define (panel-input-stale? model message)
+  (and (eq? 'search (action-at model (panel-field message "key")))
        (member (panel-field message "event") '("text" "keypress"))
        (not (member (panel-field message "name") '("Return" "Escape")))
        #t))

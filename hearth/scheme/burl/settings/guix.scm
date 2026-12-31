@@ -137,6 +137,14 @@
             (kit-field "guix-search" (guix-ui-editor ui) (focused? model) "Search packages"))
       (package-nodes ui)))))
 
+(define (action-of key)
+  (cond ((not (string? key)) #f)
+        ((assoc-ref '(("guix-confirm" . confirm) ("guix-cancel-confirm" . dismiss) ("guix-cancel" . cancel)
+                      ("guix-check" . check) ("guix-gc" . gc) ("guix-search" . search))
+                    key))
+        ((string-prefix? "guix-run-" key) (list 'run (substring key (string-length "guix-run-"))))
+        (else #f)))
+
 (define (page-activate! model key send!)
   (let ((ui (page-ui model))
         (was-focused (focused? model)))
@@ -144,14 +152,15 @@
     (cond
       ((equal? key "guix-search") (not was-focused))
       ((equal? key "guix-log-toggle") (set-log-open! model (not (log-open? model))) #t)
-      (else (guix-ui-activate! ui key (panel-send-to send! "guix"))))))
+      (else (guix-ui-activate! ui (action-of key) (panel-send-to send! "guix"))))))
 
 (define (page-input! model message send!)
   (cond ((and (equal? (kit-field-of message "event") "keypress")
               (equal? (kit-field-of message "name") "Escape")
               (not (guix-ui-confirming (page-ui model))))
          (and (focused? model) (begin (set-focused! model #f) #t)))
-        (else (guix-ui-input! (page-ui model) message (panel-send-to send! "guix")))))
+        (else (guix-ui-input! (page-ui model) message (action-of (kit-field-of message "key"))
+                              (panel-send-to send! "guix")))))
 
 (define (page-tick! model _now) (guix-ui-tick! (page-ui model) (panel-monotonic-ms)))
 
