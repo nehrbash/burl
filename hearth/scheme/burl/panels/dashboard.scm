@@ -1784,10 +1784,10 @@
 
 ;;; The owl
 
-;; The bar's owl flies out with the tree and lands in the fork of its crown.
+;; The bar's owl flies out with the tree and lands on its upper left limb.
 (define owl-out-ms 1900)
 (define owl-in-ms 1100)
-(define owl-perch '(0.512 . 0.345))
+(define owl-perch '(0.35 . 0.182))
 (define owl-size 116)
 ;; Its box on the bar, as `bar-owl' in (burl bar) draws it.
 (define owl-bar-middle '(30 . 56.5))
