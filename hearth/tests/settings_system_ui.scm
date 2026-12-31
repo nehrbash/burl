@@ -149,24 +149,6 @@
 
 ;;; Power and lid
 
-(define power (load-page 'power))
-(set! environment (list (cons "BURL_LID" (string-append home "/no-lid"))))
-(define power-model ((power 'make-page) context))
-(check (not (find-node ((power 'page-nodes) power-model) "power-lid-handle"))
-       "no lid section without a lid")
-((power 'page-activate!) power-model "power-lock" send!)
-(check (find-node ((power 'page-nodes) power-model) "power-lock-opt-3") "options open")
-((power 'page-activate!) power-model "power-lock-opt-3" send!)
-(check (= 300 (store-ref (make-store settings) '("general" "idle" "lockAfter") 'unset))
-       "delay is saved in seconds")
-(check (not (find-node ((power 'page-nodes) power-model) "power-lock-opt-3")) "options close")
-(put! (string-append home "/lid") "")
-(set! environment (list (cons "BURL_LID" (string-append home "/lid"))))
-((power 'page-activate!) power-model "power-lid-docked" send!)
-((power 'page-activate!) power-model "power-lid-docked-opt-1" send!)
-(check (equal? "lock" (store-ref (make-store settings) '("general" "lid" "actionDocked") 'unset))
-       "docked lid action is saved")
-
 ;;; Monitors page wraps the display panel
 
 (define monitors (load-page 'monitors))

@@ -3,7 +3,6 @@
   #:use-module (burl panel-kit)
   #:use-module (burl panel-view)
   #:use-module (burl panels power-view)
-  #:use-module ((burl popout-kit) #:select (pk-motion?))
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
   #:use-module (services)
@@ -121,8 +120,7 @@
                   #:current (current-profile model)
                   #:available (if (pending model) '() (advertised model))
                   #:status (status model)
-                  #:failure (action-error model)
-                  #:motion? (pk-motion?)))))
+                  #:failure (action-error model)))))
 
 ;;; Panel hooks for (hearth panel-host)
 

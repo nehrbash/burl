@@ -1,5 +1,5 @@
 HEARTH ?= ../hearth
-HELPERS = %fixture.scm %fixtures.scm %/adapter.scm %/bar_hang.scm %/render-panel.scm
+HELPERS = %fixture.scm %fixtures.scm %-driver.scm %/adapter.scm %/bar_hang.scm %/render-panel.scm
 DESKTOP_TESTS = $(filter-out $(HELPERS),$(wildcard hearth/tests/*.scm))
 
 .PHONY: check check-cli check-hyprland check-desktop

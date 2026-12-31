@@ -2,8 +2,10 @@
   #:pure
   #:use-module (hearth pure)
   #:use-module (hearth view)
-  #:use-module (burl components)
+  #:use-module (hearth components)
   #:export (guix-view))
+
+(define-component (label name) (heading name #:size 'large #:tone 'text-muted))
 
 (define-component (info-row title detail state tone #:key (pad #(6 12 6 12)))
   (card #:pad pad
@@ -32,24 +34,24 @@
           (text status #:size 'larger #:tone 'text-muted))
         (and running? (pill "Cancel" (and (not confirming) 'cancel) #:size 'larger)))
       (scroll #:gap 8 #:max-height 640
-        (heading "Channels")
+        (label "Channels")
         (each (channel channels #:key (first channel))
           (match channel
             ((name state detail label)
              (info-row name detail label (if (eq? state 'behind) 'danger 'text-muted)))))
         (pill (if checking? "Checking…" "Check upstream") (and (not checking?) 'check))
-        (heading "Rebuild")
+        (label "Rebuild")
         (each (action actions #:key (first action))
           (match action
             ((id label confirms?) (action-card id label confirms? (equal? id confirming) idle?))))
-        (heading "Store")
+        (label "Store")
         (card
           (text store #:overflow "wrap" #:grow 1)
           (pill "Collect garbage" (and idle? 'gc) #:tone 'primary-soft))
-        (heading "Output")
+        (label "Output")
         (output lines)
-        (heading "Packages")
-        (card #:edit 'search #:shrink 0
+        (label "Packages")
+        (card #:input 'search #:shrink 0
           (if (string-null? query)
               (text "Search packages" #:size 'larger #:tone 'text-muted)
               (text query #:size 'larger)))

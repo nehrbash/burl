@@ -1,5 +1,6 @@
 (define-module (burl popout-kit)
   #:use-module (burl icons)
+  #:use-module (burl look)
   #:use-module ((burl list-motion) #:select (faded))
   #:use-module (burl motion)
   #:use-module (burl ornament)
@@ -37,16 +38,14 @@
 (define (pk-motion?) (and (ambience? 'grow) (not (motion-paused?))))
 
 ;; A shader node is rejected by a renderer without a shader root, so it is opt-in.
-(define shaders? #f)
-(define (pk-shaders?) shaders?)
-(define (pk-capabilities! capabilities)
-  (set! shaders? (and (member "shader" capabilities) #t)))
+(define pk-shaders? look-shaders?)
+(define pk-capabilities! look-capabilities!)
 
 ;; A turning arc filling its container; a still ring without shaders.
 (define* (pk-spinner key #:optional (color (theme-color 'primary)))
   (let ((place '(layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
     (list
-     (if shaders?
+     (if (pk-shaders?)
          `((key . ,key) (kind . "shader") (order . 3) ,place
            (shader . ((name . "popout-spinner.wgsl") (params . ,color)
                       (fps . ,(if (pk-motion?) 30 0)))))

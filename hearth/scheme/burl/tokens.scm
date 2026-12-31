@@ -1,5 +1,6 @@
 (define-module (burl tokens)
   #:use-module (burl schemes)
+  #:use-module (burl look)
   #:use-module (hearth theme)
   #:export (burl-root install-tokens! refresh-tokens! art-color art-tone bark-tone bark-hues
             pack-color toned wash))
@@ -104,6 +105,7 @@
   (set! installed-colours colours))
 
 (define* (install-tokens! #:optional (dir (burl-root)))
+  (install-look!)
   (load-tokens! dir (or (scheme-colours) '())))
 
 ;; #t when the scheme's colours changed and were installed.  An unreadable state

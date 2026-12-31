@@ -59,7 +59,11 @@
   (guix-ui-update! model '((type . "unavailable")))
   (check (equal? (guix-ui-status model) "Guix service unavailable") "unavailable"))
 
-(let* ((model (make-guix-ui)) (key (key-of model 'search)))
+(let* ((model (make-guix-ui))
+       (key (begin (guix-ui-nodes model)
+                   (any (lambda (node) (and (eq? 'search (panel-view-action (guix-ui-drawing model) (assq-ref node 'key)))
+                                            (assq-ref node 'key)))
+                        (vector->list (guix-ui-nodes model))))))
   (panel-input! model `((event . "text") (text . "emacs") (key . ,key)) "desktop" 0 0 0 (lambda _ #f))
   (check (member "emacs" (texts model)) "typing in the search box shows"))
 
