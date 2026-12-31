@@ -20,8 +20,9 @@
 (define utilities-width 430)
 (define dashboard-width 854)
 (define osd-height 344)
+(define corner-size 48)
+(define corner-height 32)
 (define small-duration-ms 200)
-(define spacing-extra-small 4)
 (define spacing-small 8)
 
 (define (field object key)
@@ -77,12 +78,11 @@
 ;; (NAME X Y W H) in output pixels; later zones lie above earlier ones.
 (define (edges-zones config width height)
   (let* ((insets (edges-insets config))
-         (left (car insets)) (top (cadr insets)) (right (caddr insets)) (bottom (cadddr insets))
+         (left (car insets)) (right (caddr insets))
          (thickness (edges-ref config 'thickness))
          (rounding (edges-ref config 'rounding))
          (strip (max min-thickness thickness))
          (inner-width (max 1 (- width left right)))
-         (inner-height (max 1 (- height top bottom)))
          (centre (+ left (/ inner-width 2))))
     (filter
      identity
@@ -103,13 +103,14 @@
         (list (zone "edge-dashboard" (- centre (/ dashboard-width 2) rounding) 0
                     (+ dashboard-width (* 2 rounding)) strip width height)))
        ((edges-ref config 'dashboard-grow)
-        (let* ((trunk (max 40 (min 88 (round (* inner-height 0.05)))))
-               (halo (max (* 5 trunk) (* 0.05 inner-width)))
-               (core (* 1.6 trunk))
-               (y (- height bottom spacing-extra-small))
-               (h (+ thickness spacing-small)))
-          (list (zone "edge-sprout-halo" (- centre halo) y (* 2 halo) h width height)
-                (zone "edge-sprout-core" (- centre core) y (* 2 core) h width height))))
+        ;; The lower left corner, below the bar's own controls.
+        (let* ((h (+ thickness spacing-small))
+               (core (max corner-size left)))
+          (list (zone "edge-sprout-halo" 0 (- height h) (* 4 core) h width height)
+                (if (>= left corner-size)
+                    (zone "edge-sprout-core" 0 (- height corner-height) core corner-height
+                          width height)
+                    (zone "edge-sprout-core" 0 (- height h) core h width height)))))
        (else '()))))))
 
 (define-record-type <edges>

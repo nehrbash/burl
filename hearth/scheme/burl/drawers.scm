@@ -65,15 +65,15 @@
 
 ;;; The dormant sprout
 
-;; A soft bloom at the bottom edge that brightens as the pointer nears the seed.
+;; A soft bloom in the corner that brightens as the pointer nears the seed.
 (define (sprout-nodes config width height over)
   (match (find (lambda (z) (equal? (car z) "edge-sprout-core"))
                (edges-zones config width height))
     (#f '())
     ((_ x _ w _)
      (let* ((cx (+ x (/ w 2)))
-            (cy (- height (cadddr (edges-insets config))))
-            (radius (* 4 (/ w 3.2)))
+            (cy height)
+            (radius (* 2.4 w))
             (strength (cond ((equal? over "edge-sprout-core") 1.0)
                             ((equal? over "edge-sprout-halo") 0.4)
                             (else 0.0)))

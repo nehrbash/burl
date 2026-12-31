@@ -44,7 +44,7 @@
 (define rebuild-delay 120)
 (define ready-timeout 400)
 (define context-delay 500)
-(define close-ms 300)
+(define close-ms 130)
 (define activation-timeout 2000)
 (define step-timeout 1000)
 (define max-queued-steps 8)

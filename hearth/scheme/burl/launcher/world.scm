@@ -21,9 +21,13 @@
 ;; The launcher's own way up as it opens, and a flight from one room to the other.
 (define open-ms 520)
 (define flight-ms 950)
-;; As long as the launcher takes to leave.
-(define close-pan-ms 300)
-(define closing-fade-ms 260)
+;; The launcher opens with the camera already among the boughs, and closes as it sinks back
+;; towards them; its fade outlasts the panel, and the camera moves on through it.
+(define opens-from 0.42)
+(define closes-at 0.78)
+(define close-pan-ms 480)
+(define closing-fade-ms 130)
+(define night-ms 420)
 (define pan-heights 1.12)
 ;; The search bar and its lists show once this much of the climb is over.
 (define (arrival-ms w) (* (if (get w 'opening?) 0.45 0.66) (get w 'ms)))
@@ -199,11 +203,16 @@
   (let ((ms (get w 'ms)))
     (if (zero? ms) 1 (/ (- (get w 'now) since) ms))))
 
+;; Where a closing camera is bound: never up again.
+(define (shut-level w)
+  (if (world-shaders? w) (min closes-at (get w 'shut)) 0.0))
+
 (define (camera w)
   (let ((to (level (get w 'at))) (from (get w 'from)))
     (cond ((get w 'shut)
            => (lambda (start)
-                (* start (- 1 (pan-curve (get w 'easing) (ratio w (get w 'shut-since)))))))
+                (+ start (* (- (shut-level w) start)
+                            (pan-curve (get w 'easing) (ratio w (get w 'shut-since)))))))
           ((get w 'since)
            (+ from (* (- to from) (pan-curve (get w 'easing) (ratio w (get w 'since))))))
           (else from))))
@@ -219,13 +228,15 @@
 
 (define (start-pan! w)
   (put! w 'since (get w 'now))
+  (when (and (get w 'opening?) (world-shaders? w) (animated?))
+    (put! w 'from (max opens-from (get w 'from))))
   (let ((opening? (get w 'opening?)))
     (aim! w (get w 'from) (level (get w 'at))
           (cond ((not (animated?)) 0) (opening? open-ms) (else flight-ms))
           (easing-for w (if opening? "out_cubic" "in_out_cubic"))))
   (wake-at! w (+ (get w 'now) (arrival-ms w))))
 
-;; A launcher closing from the sky flies back down as it fades, and returns if
+;; A launcher closing from the sky sinks back as it fades, and returns if
 ;; the action it was closing for fails.  #t when that changed the camera.
 (define (shut-sync! w)
   (let ((closing? (and (eq? (get w 'at) 'sky) (call w 'sky 'closing?))))
@@ -236,7 +247,8 @@
              (put! w 'since #f)
              (put! w 'from from)
              (put! w 'opening? #f)
-             (aim! w from 0.0 (if (animated?) close-pan-ms 0) (easing-for w "in_cubic"))
+             (aim! w from (shut-level w) (if (animated?) close-pan-ms 0)
+                   (easing-for w "in_out_cubic"))
              (wake-at! w (+ (get w 'now) 1))
              #t))
           ((and (not closing?) (get w 'shut))
@@ -314,7 +326,7 @@
 
 ;; Where the rooms are being sent.
 (define (shown w)
-  (cond ((get w 'shut) 0.0)
+  (cond ((get w 'shut) (shut-level w))
         ((waiting? w) (get w 'from))
         (else (level (get w 'at)))))
 
@@ -541,14 +553,32 @@
              node))
        nodes))
 
+;; The launcher opens on plain night, which clears once the camera moves: until then the
+;; pictures load, and the renderer has yet to say whether shaders draw the rooms.
+(define (night w)
+  (if (and (get w 'opening?) (not (resting? w)))
+      (rect-node "night" 0 0 (get w 'width) (get w 'height)
+                 (rgba '(17 18 27) (if (waiting? w) 1 0))
+                 #:extra `((order . 9)
+                           (transitions . ((color . ,(if (animated?) night-ms 0))))))
+      '()))
+
+(define (undecided? w)
+  (and (get w 'opening?) (waiting? w) (not (get w 'capabilities))))
+
 (define (panel-nodes w)
   (shut-sync! w)
   (let ((nodes (append
                 (list (room-group w "room-sky" 1 1) (room-group w "room-tree" 2 0))
-                (if (or (world-shaders? w) (visible? w 'tree)) (leaving w (backdrop w)) '())
-                (if (visible? w 'tree) (leaving w (tree-nodes w)) '())
+                (if (and (not (undecided? w)) (or (world-shaders? w) (visible? w 'tree)))
+                    (leaving w (backdrop w))
+                    '())
+                (if (and (visible? w 'tree) (not (undecided? w)))
+                    (leaving w (tree-nodes w))
+                    '())
                 (if (visible? w 'sky) (sky-nodes w) (parked-nodes w))
-                (leaving w (bough-nodes w)))))
+                (leaving w (bough-nodes w))
+                (night w))))
     (list->vector (if (sized? w) nodes (offstage nodes)))))
 
 ;;; Panel hooks
