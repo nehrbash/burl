@@ -1,6 +1,7 @@
-// The world tree: a painting that sways, with light running through its gold lines. As
-// `progress` goes from 0 to 1 the bar's trunk steps out from the screen's edge, widens as
-// the view turns to face it, and becomes the tree.
+// The world tree: a painting that sways, with light running through its gold lines.
+// `progress` is the world's camera. From -1 to 0 the bar's trunk swings in from the screen's
+// edge until it stands close, becoming the tree's, and the camera draws back to show the
+// whole tree. From 0 to 1 the camera flies through the fork of its crown to the sky.
 // image0 is the painting with goldMix and brightness already applied, image1 the arrival
 // map it grows by, image2 its gold lines (red) and the glow round them (green), image3 the
 // bar's trunk.
@@ -21,10 +22,15 @@ const BARK = 0.4;
 // The bar's trunk picture: its width and its trunk's middle, in logical pixels.
 const BAR_WIDTH = 359.0;
 const BAR_AXIS = 95.0;
-// Where the painted trunk stands across the painting, and how wide it is.
+// Where the painted trunk stands across the painting, how wide it is, and its foot, which
+// stays on the ground while the camera comes and goes.
 const AXIS = 0.511;
 const TRUNK = 0.151;
+const FOOT = 0.955;
 const BAR_TRUNK = 60.0;
+// The gap in the crown that the camera flies through, and how much larger it gets.
+const FORK = vec2(0.487, 0.235);
+const FLIGHT = 11.0;
 
 // The orbs, which the wood holds still. Keep in step with the ends in routes.json.
 const ORBS = array<vec2<f32>, 6>(
@@ -45,13 +51,20 @@ fn decode(c: vec3<f32>) -> vec3<f32> {
 
 // How far the trunk has come from the bar; also in tree-scene.wgsl.
 fn travel(q: f32) -> f32 {
-    let t = clamp((q - 0.05) / 0.60, 0.0, 1.0);
+    let t = clamp((q - 0.03) / 0.67, 0.0, 1.0);
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-// How far the tree has grown; `growth-at` in (burl tree).
+// The tree's size, SMALL while it is the bar's trunk; also in tree-scene.wgsl.
+fn nearness(q: f32, small: f32) -> f32 {
+    let rise = smoothstep(0.03, 0.52, q);
+    let back = 1.0 - pow(1.0 - clamp((q - 0.40) / 0.60, 0.0, 1.0), 3.0);
+    return pow(small, 1.0 - rise) * pow(1.75, rise * (1.0 - back));
+}
+
+// How far out from the roots the tree has come out of the dark; `growth-at` in (burl tree).
 fn grown(q: f32) -> f32 {
-    return 1.0 - pow(1.0 - clamp((q - 0.28) / 0.72, 0.0, 1.0), 1.6);
+    return smoothstep(0.14, 0.68, q);
 }
 
 fn hue_of(packed: f32) -> vec3<f32> {
@@ -70,27 +83,32 @@ fn toned(colour: vec3<f32>) -> vec3<f32> {
     return mix(colour, min(luminance * tint, vec3(1.0)), BARK);
 }
 
-// The bar's trunk, its middle at X, WIDER than on the bar, until the growing tree has
-// taken its place at each height.
-fn bar_trunk(p: vec2<f32>, x: f32, wider: f32, threshold: f32) -> vec4<f32> {
-    let art = u.params[4];
-    let high = (p.y - art.y) / art.w;
-    let arrives = select(0.58 + (0.3 - high) * 0.2, max(0.0, (0.92 - high) * 0.93), high > 0.3);
-    let taper = mix(1.0, 0.3, smoothstep(arrives - 0.22, arrives + 0.06, threshold));
-    let at = vec2(((p.x - x) / (wider * taper) + BAR_AXIS) / BAR_WIDTH, p.y / u.params[5].w);
-    if at.x <= 0.0 || at.x >= 1.0 {
+// The bar's trunk, its middle at X and LARGER than on the bar about the height Y.
+fn bar_trunk(p: vec2<f32>, x: f32, y: f32, larger: f32, q: f32) -> vec4<f32> {
+    let slim = mix(1.0, 0.72, smoothstep(0.10, 0.36, q));
+    let at = vec2(((p.x - x) / (larger * slim) + BAR_AXIS) / BAR_WIDTH,
+                  ((p.y - y) / larger + y) / u.params[5].w);
+    if at.x <= 0.0 || at.x >= 1.0 || at.y <= 0.0 || at.y >= 1.0 {
         return vec4(0.0);
     }
     let texel = textureSampleLevel(image3, samp, at, 0.0);
     if texel.a <= 0.001 {
         return vec4(0.0);
     }
-    let near = (threshold - arrives) / 0.09;
     let bark = encode(toned(texel.rgb / texel.a));
-    let lit = exp(-near * near) * smoothstep(0.0, 0.05, threshold);
-    let straight = 1.0 - (1.0 - bark) * exp(-lit * (EMBER * 0.10 + bark * GILT * 2.6));
-    let left = 1.0 - smoothstep(arrives - 0.02, arrives + 0.08, threshold);
-    return vec4(decode(straight), 1.0) * texel.a * left * smoothstep(0.0, 0.05, u.progress);
+    let left = 1.0 - smoothstep(0.25, 0.40, q);
+    return vec4(decode(bark), 1.0) * texel.a * left * smoothstep(0.0, 0.05, q);
+}
+
+// The painting smeared along the line of flight, which is by SPEED. GRAIN, 0..1 and
+// different at each pixel, breaks up the steps between the samples.
+fn rushing(uv: vec2<f32>, speed: f32, grain: f32) -> vec4<f32> {
+    var sum = vec4(0.0);
+    for (var i = 0; i < 9; i++) {
+        let at = FORK + (uv - FORK) * (1.0 - speed * (f32(i) + grain) / 9.0);
+        sum += textureSampleLevel(image0, samp, at, 0.0);
+    }
+    return sum / 9.0;
 }
 
 // The painting is smaller than a scaled output, so it is enlarged with a Catmull-Rom
@@ -152,40 +170,57 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let moving = u.params[0].w;
     let p = u.params[5].yz + input.uv * u.size / u.scale;
     let art = u.params[4];
-    let gone = travel(u.progress);
-    let x = mix(u.params[5].x, art.x + AXIS * art.z, gone);
-    let progress = grown(u.progress);
-    let threshold = progress * 1.04 - 0.02;
-    // Seen from the bar's side the tree is as narrow as the bar's trunk.
-    let narrow = BAR_TRUNK / (TRUNK * art.z);
-    let place = vec2((p.x - x) / (art.z * mix(narrow, 1.0, gone)) + AXIS, (p.y - art.y) / art.w);
+    let entrance = clamp(1.0 + u.progress, 0.0, 1.0);
+    let climb = clamp(u.progress, 0.0, 1.0);
+    let progress = grown(entrance);
+    let threshold = progress * 1.34;
     var under = vec4(0.0);
-    if u.progress < 1.0 {
-        under = bar_trunk(p, x, mix(1.0, 0.9 / narrow, gone), threshold);
+    var place = (p - art.xy) / art.zw;
+    if climb > 0.0 {
+        let output = vec2(u.size.x / u.scale, u.params[5].w);
+        let fork = mix(art.xy + FORK * art.zw, output * vec2(0.5, 0.56), climb);
+        place = (p - fork) / (art.zw * pow(FLIGHT, climb)) + FORK;
+    } else if entrance < 1.0 {
+        let small = BAR_TRUNK / (TRUNK * art.z);
+        let x = mix(u.params[5].x, art.x + AXIS * art.z, travel(entrance));
+        let y = art.y + FOOT * art.w;
+        let size = nearness(entrance, small);
+        place = (p - vec2(x, y)) / (art.zw * size) + vec2(AXIS, FOOT);
+        under = bar_trunk(p, x, y, size / small, entrance);
     }
     if any(place <= vec2(0.0)) || any(place >= vec2(1.0)) {
         return under;
     }
     let uv = place - bend(place, u.age) * moving * smoothstep(0.0, 4.0, u.age);
-    let texel = painting(uv);
+    let speed = 4.0 * climb * (1.0 - climb);
+    var texel: vec4<f32>;
+    if climb > 0.0 {
+        let grain = fract(52.9829189 * fract(dot(input.position.xy, vec2(0.06711056, 0.00583715))));
+        texel = rushing(uv, 0.045 * speed, grain);
+    } else {
+        texel = painting(uv);
+    }
     let alpha = texel.a;
     let arrival = encode(textureSampleLevel(image1, samp, uv, 0.0).rgb).r;
 
-    let reveal = smoothstep(arrival - 0.018, arrival + 0.018, threshold)
-        * smoothstep(0.0, 0.025, progress);
-    let shown = alpha * reveal;
+    // Each limb comes out of the dark before the light reaches it.
+    let dawn = smoothstep(arrival - 0.06, arrival + 0.34, threshold);
+    let reveal = smoothstep(0.0, 0.45, dawn) * smoothstep(0.0, 0.12, progress);
+    let shown = alpha * reveal * (1.0 - smoothstep(0.76, 0.93, climb));
     if shown <= 0.0 {
         return under;
     }
 
     // The arithmetic works on gamma-encoded colour.
-    let bark = encode(texel.rgb / alpha);
+    // Close to the lens it stands dark against the sky.
+    let bark = encode(texel.rgb / alpha) * mix(0.12, 1.0, dawn)
+        * mix(1.0, 0.35, smoothstep(0.35, 0.80, climb));
     let masks = encode(textureSampleLevel(image2, samp, uv, 0.0).rgb);
     let vein = masks.r;
     let glow = masks.g;
 
-    let edge = (arrival - threshold + 0.018) / 0.05;
-    let front = exp(-edge * edge) * (1.0 - smoothstep(0.92, 1.0, progress));
+    let edge = (arrival - threshold + 0.20) / 0.16;
+    let front = exp(-edge * edge) * (1.0 - smoothstep(0.75, 1.0, entrance));
 
     // Sap rising from the roots: a sharp head and a long tail.
     let head = fract(u.age / PULSE_SECONDS) * 1.75 - 0.15;
@@ -195,7 +230,7 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let flow = 0.78 + 0.22 * sin(arrival * 95.0 - u.age * 2.6);
     let rest = 0.03 + 0.03 * sin(u.age * 0.7 - arrival * 5.0) * moving;
 
-    let sap = (rest + rise * 2.0 * flow + front * 1.6);
+    let sap = rest + rise * 2.0 * flow + front * 1.1 + speed * 0.4;
     let sent = u.params[1].w * max(stretch(uv, u.params[2].xy, u.params[2].zw, 1.0, 0.75),
                                    stretch(uv, u.params[2].zw, u.params[3].xy, 0.75, 0.0));
     let hue = encode(u.params[1].rgb);

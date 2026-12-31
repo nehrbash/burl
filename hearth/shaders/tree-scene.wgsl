@@ -1,8 +1,8 @@
 // What lies behind the tree and the launcher's sky: night, stars, drifting clouds and ruins,
 // a warm bloom behind the trunk and the ground it stands on; or, as `veil`, the fog over
-// its roots. The camera climbs with `progress`, every layer sinking by its nearness. While
-// `progress` goes from -1 to 0 the night opens from the bar's edge and the view turns to face
-// the tree.
+// its roots. The camera climbs with `progress`, every layer sinking and growing by its
+// nearness. While `progress` goes from -1 to 0 the trunk brings the night with it from the
+// bar, and the camera then draws back.
 // Composites in sRGB and is converted to linear once at the end.
 // image0 cloud frames (8x4), image1 scenery (two 768px ruins, then a 512px cloud above a
 // 256px planet).
@@ -17,6 +17,8 @@ const TAU: f32 = 6.28318530718;
 const CLIMB: f32 = 1.12;
 // Where the painted trunk stands across the painting, as in tree.wgsl.
 const AXIS: f32 = 0.511;
+const TRUNK: f32 = 0.151;
+const BAR_TRUNK: f32 = 60.0;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -49,17 +51,29 @@ fn sway(t: f32, period: f32) -> f32 {
 
 // How far the trunk has come from the bar; also in tree.wgsl.
 fn travel(q: f32) -> f32 {
-    let t = clamp((q - 0.05) / 0.60, 0.0, 1.0);
+    let t = clamp((q - 0.03) / 0.67, 0.0, 1.0);
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-// How much of the night covers the desktop at P, its edge a drift of cloud.
-fn cover(p: vec2<f32>, screen: vec2<f32>, t: f32, q: f32) -> f32 {
+// The tree's size; also in tree.wgsl.
+fn nearness(q: f32, small: f32) -> f32 {
+    let rise = smoothstep(0.03, 0.52, q);
+    let back = 1.0 - pow(1.0 - clamp((q - 0.40) / 0.60, 0.0, 1.0), 3.0);
+    return pow(small, 1.0 - rise) * pow(1.75, rise * (1.0 - back));
+}
+
+// How much of the night covers the desktop at P: it spreads as smoke from the trunk at X.
+fn cover(p: vec2<f32>, screen: vec2<f32>, t: f32, q: f32, x: f32) -> f32 {
     let mist = clouds(p / screen, t, 1.0).a - 0.5;
     let swirl = 0.03 * sin(p.y / screen.y * 7.0 + q * 5.0) + 0.02 * sin(p.y / screen.y * 17.0 - q * 8.0);
-    let edge = mix(-0.12, 1.45, smoothstep(0.03, 0.72, q));
-    let x = p.x / screen.x + 0.16 * mist + swirl;
-    return 1.0 - smoothstep(edge - 0.26, edge, x);
+    let edge = mix(-0.12, 1.35, smoothstep(0.0, 0.60, q));
+    let off = abs(p.x - x) / screen.x + 0.22 * mist + swirl;
+    return 1.0 - smoothstep(edge - 0.34, edge, off);
+}
+
+// P as a layer of NEARNESS sees it when the camera has come closer by ZOOM.
+fn closer(p: vec2<f32>, eye: vec2<f32>, zoom: f32, nearness: f32) -> vec2<f32> {
+    return eye + (p - eye) / pow(zoom, nearness);
 }
 
 // A square of the scenery sheet, `side` across at `corner`, turned by `degrees` and
@@ -154,12 +168,17 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     var art = art_place();
     var turn = u.params[0].w;
     var covered = 1.0;
+    var zoom = pow(3.2, pan);
+    let eye = screen * vec2(0.5, 0.52);
     if entering {
-        covered = cover(input.uv * screen, screen, t, opening);
+        let axis = art.x + AXIS * art.z;
+        covered = cover(input.uv * screen, screen, t, opening,
+                        mix(u.params[2].x, axis, travel(opening)));
         if covered <= 0.0 {
             return vec4(0.0);
         }
-        let away = (1.0 - travel(opening)) * (art.x + AXIS * art.z - u.params[2].x);
+        zoom = max(1.0, nearness(opening, BAR_TRUNK / (TRUNK * art.z)));
+        let away = (1.0 - travel(opening)) * (axis - u.params[2].x);
         art.x -= away;
         turn += away;
     }
@@ -182,20 +201,23 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
         c = over(c, clouds(uv - vec2(0.0, pan * 0.5), t, 0.65), 0.2 * (1.0 - pan));
         let left = w * 0.68 * (1.0 - 0.035 * sway(t, 52.0));
         let right = w * 0.63 * (1.0 - 0.035 * sway(t, 54.0));
-        c = scenery(c, p, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0) - 0.20 * turn,
+        let ruins = closer(p, eye, zoom, 0.45);
+        let banks = closer(p, eye, zoom, 0.70);
+        c = scenery(c, ruins, screen * vec2(-0.16, 0.28) + vec2(-3.4 * sway(t, 248.0) - 0.20 * turn,
                                                             3.0 * sway(t, 184.0) + climb * 0.78),
                     w * 0.40, -8.0 - 0.4 * sway(t, 214.0), vec3(0.0, 0.0, 768.0), false, 0.6, 1.0);
-        c = scenery(c, p, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0) - 0.20 * turn,
+        c = scenery(c, ruins, screen * vec2(0.84, 0.25) + vec2(3.4 * sway(t, 265.0) - 0.20 * turn,
                                                            3.0 * sway(t, 196.0) + climb * 0.80),
                     w * 0.30, 10.0 - 0.4 * sway(t, 228.0), vec3(768.0, 0.0, 768.0), false, 0.66,
                     1.0);
-        c = scenery(c, p, screen * vec2(-0.26, 0.42) + vec2(-0.32 * turn, climb * 0.88)
+        c = scenery(c, banks, screen * vec2(-0.26, 0.42) + vec2(-0.32 * turn, climb * 0.88)
                         + screen * 0.008 * vec2(-sway(t, 105.0), sway(t, 84.0)),
                     left, -9.0, vec3(1536.0, 0.0, 512.0), false, 0.62, 0.92);
-        c = scenery(c, p, screen * vec2(0.68, 0.40) + vec2(-0.32 * turn, climb * 0.88)
+        c = scenery(c, banks, screen * vec2(0.68, 0.40) + vec2(-0.32 * turn, climb * 0.88)
                         + screen * 0.008 * vec2(sway(t, 108.0), sway(t, 86.0)),
                     right, 12.0, vec3(1536.0, 0.0, 512.0), true, 0.62, 0.92);
-        c = ground(c, p - vec2(0.0, climb), screen, art);
+        let soil = closer(p, vec2(art.x + art.z * 0.5, eye.y), zoom, 1.0);
+        c = ground(c, soil - vec2(0.0, climb), screen, art);
     }
 
     let far = length(p - vec2(art.x + art.z * 0.5, screen.y * 0.574 + climb))

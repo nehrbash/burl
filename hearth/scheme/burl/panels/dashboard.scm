@@ -28,7 +28,8 @@
             dashboard-tick! dashboard-message! dashboard-viewport! dashboard-start!
             dashboard-worker-specs dashboard-closed? dashboard-open-section
             dashboard-focus dashboard-picker-directory session-actions uptime-text
-            dashboard-input-stale? dashboard-arrive! dashboard-leave! dashboard-depart!)
+            dashboard-input-stale? dashboard-arrive! dashboard-leave! dashboard-depart!
+            dashboard-lift! dashboard-land! bare-tree)
   #:re-export (panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
                panel-input! panel-input-stale? panel-tick! panel-closed? panel-start!
                panel-viewport! panel-capabilities! panel-leave!))
@@ -177,8 +178,8 @@
   (%make-dashboard config routes pages size now born open shown flight-start closing?
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
-                   shaders? still? sprout? away? bumps pulses rune loader own drift
-                   sized? waited departing)
+                   shaders? still? lit-from away? bumps pulses rune loader own drift
+                   sized? waited departing veil)
   dashboard?
   (config config)
   (routes routes)
@@ -212,8 +213,8 @@
   (refocus refocus set-refocus!)
   (shaders? shaders? set-shaders!)
   (still? still? set-still!)
-  ;; #f once the tree is grown elsewhere, so the shader does not replay it.
-  (sprout? sprout? set-sprout!)
+  ;; Since when the medallions light one after another, #f while the camera is on its way.
+  (lit-from lit-from set-lit-from!)
   (away? away? set-away!)
   ;; (TARGET FROM TO START) of each hover swell.
   (bumps bumps set-bumps!)
@@ -230,7 +231,9 @@
   (sized? sized? set-sized!)
   (waited waited set-waited!)
   ;; #(START ENTRANCE MS) once the tree is on its way back into the bar.
-  (departing departing set-departing!))
+  (departing departing set-departing!)
+  ;; (SHOWS? . START) as what hangs in the tree goes out before a flight, or comes back.
+  (veil veil set-veil!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -390,8 +393,8 @@
                  page-names)
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
-     #f (and ((assq-ref environment 'still)) #t) #t #f '() '() #f
-     loader #f 0 #f #f #f)))
+     #f (and ((assq-ref environment 'still)) #t) #f #f '() '() #f
+     loader #f 0 #f #f #f #f)))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -648,21 +651,24 @@
         ((still? model) 1.0)
         (else (exact->inexact (clamp (/ (- (now model) (born model)) grow-ms) 0 1)))))
 
-;; The same as a shader's progress, which the renderer runs; #f for a tree grown elsewhere.
+;; The same as the world's camera, which the renderer runs from -1 to 0; #f at rest.
 (define (entrance-spec model)
   (define (spec from to ms) `((from . ,from) (to . ,to) (ms . ,ms) (easing . "linear")))
   (match (departing model)
-    (#(_ from ms) (spec from 0.0 ms))
-    (#f (cond ((or (still? model) (not (sprout? model))) #f)
-              ((born model) (spec 0.0 1.0 grow-ms))
-              (else (spec 0.0 0.0 1))))))
+    (#(_ from ms) (spec (- from 1.0) -1.0 ms))
+    (#f (cond ((still? model) #f)
+              ((not (born model)) (spec -1.0 -1.0 1))
+              ;; The renderer's clock may be a little behind.
+              ((< (- (now model) (born model)) (+ grow-ms 100)) (spec -1.0 0.0 grow-ms))
+              (else #f)))))
 
 ;; 0..1, how far the medallion at the end of a limb reached at ARRIVAL has lit.
 (define (kindled model arrival)
   (cond ((not (born model)) 0.0)
-        ((or (still? model) (not (sprout? model))) 1.0)
+        ((still? model) 1.0)
+        ((not (lit-from model)) 0.0)
         (else (exact->inexact
-               (clamp (/ (- (now model) (born model) (kindle-start arrival)) kindle-ms) 0 1)))))
+               (clamp (/ (- (now model) (lit-from model) (kindle-start arrival)) kindle-ms) 0 1)))))
 
 ;; 0..1, how much of KINDLED from FROM to TO has passed, eased.
 (define (stage kindled from to)
@@ -974,33 +980,45 @@
                         (exact->inexact (clamp (min (* travel 6) (* (- 1.3 travel) 4)) 0 1)))
                   (at 0) (at 0.12) (at 0.28))))))
 
+(define at-rest '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear")))
+
+;; The painted tree at ART, drawn in PLACE of an output HEIGHT tall, both (X Y W H).
+(define* (tree-shader key place height art light moving? fps progress)
+  (let ((accent (color 'primary)))
+    `((key . ,key) (kind . "shader")
+      (bounds . ,(list->vector place))
+      (shader
+       . ((name . "tree.wgsl")
+          (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"
+                      "woodland/tree/veins.png" "woodland/roots.png"))
+          (params . ,(list->vector
+                      (map exact->inexact
+                           (append (list (vector-ref accent 0) (vector-ref accent 1)
+                                         (vector-ref accent 2) (if moving? 1 0))
+                                   light (bark-hues) art
+                                   (list bar-centre (first place) (second place) height)))))
+          (fps . ,fps)
+          (progress . ,progress))))))
+
+;; The tree with nothing in it, which the launcher climbs past.
+(define (bare-tree width height)
+  (tree-shader "tree-tree" (list 0 0 width height) height (art-rect width height)
+               (make-list 10 0.0) #f 0 at-rest))
+
 (define (tree-nodes model ax ay aw ah)
   (if (not (shaders? model))
       (image-node "tree-art" ax ay aw ah "woodland/tree/tree.png"
                   #:alpha (growth model) #:extra '((transitions . ((color . 60)))))
-      (let* ((accent (color 'primary))
-             (height (cdr (size model)))
-             ;; Only on its way out of the bar and back does it need the whole output.
-             (place (if (and (>= (entrance model) 1) (not (departing model)))
-                        (list ax ay aw ah)
-                        (list 0 0 (car (size model)) height))))
-        (list
-         `((key . "tree-growth") (kind . "shader")
-           (bounds . ,(list->vector place))
-           (shader
-            . ((name . "tree.wgsl")
-               (images . #("woodland/tree/tree.png" "woodland/tree/arrival.png"
-                           "woodland/tree/veins.png" "woodland/roots.png"))
-               (params . ,(list->vector
-                           (map exact->inexact
-                                (append (list (vector-ref accent 0) (vector-ref accent 1)
-                                              (vector-ref accent 2) (if (still? model) 0 1))
-                                        (sent-light model) (bark-hues)
-                                        (list ax ay aw ah
-                                              bar-centre (first place) (second place) height)))))
-               (fps . ,(if (or (still? model) (away? model)) 0 tree-fps))
-               (progress . ,(or (entrance-spec model)
-                                '((from . 1.0) (to . 1.0) (ms . 1) (easing . "linear")))))))))))
+      (let* ((height (cdr (size model)))
+             (entering (entrance-spec model))
+             ;; Only while the camera moves does it need the whole output.
+             (place (if (or entering (out-of-sight? model))
+                        (list 0 0 (car (size model)) height)
+                        (list ax ay aw ah))))
+        (list (tree-shader "tree-growth" place height (list ax ay aw ah) (sent-light model)
+                           (not (still? model))
+                           (if (or (still? model) (away? model)) 0 tree-fps)
+                           (or entering at-rest))))))
 
 ;; The alpha and fade time of mote I.
 (define (mote-target model i)
@@ -1161,7 +1179,7 @@
                               (exact->inexact lit) 1.0
                               (exact->inexact flare)))
            (fps . ,(if (or (still? model) (away? model)) 0 pulse-fps))
-           (progress . ((from . ,(if (or (still? model) (not (sprout? model))) 1.0 0.0))
+           (progress . ((from . ,(if (still? model) 1.0 0.0))
                         (to . 1.0) (ms . ,kindle-ms) (easing . "linear")))))))))
 
 (define (orb-nodes model section index ax ay aw ah)
@@ -1698,16 +1716,38 @@
 (define dimmed-by '(("medallion.wgsl" . 7) ("book.wgsl" . 6) ("tree-scene.wgsl" . 3)
                     ("bine.wgsl" . 10)))
 
-;; NODES, put out before the tree goes back into the bar.
+(define veil-out-ms 170)
+(define veil-in-ms 320)
+
+(define (veil-progress model)
+  (match (veil model)
+    (#f 1)
+    ((shows? . start)
+     (clamp (/ (- (now model) start) (if shows? veil-in-ms veil-out-ms)) 0 1))))
+
+;; Whether what hangs in the tree is out, or going out, for a flight.
+(define (out-of-sight? model)
+  (match (veil model) (#f #f) ((shows? . _) (not shows?))))
+
+;; 1..0, how much of what hangs in the tree is left.
+(define (remaining model)
+  (cond ((departing model) (- 1 (clamp (/ (departed model) 0.35) 0 1)))
+        ((out-of-sight? model) (- 1 (veil-progress model)))
+        (else (veil-progress model))))
+
+;; NODES, put out before the camera leaves the tree and back again once it rests.
 (define (withdrawn model nodes)
-  (if (not (departing model))
-      nodes
-      (let ((left (- 1 (clamp (/ (departed model) 0.35) 0 1))))
-        (define (dimmed node shader slot)
-          (let ((params (vector-copy (assq-ref shader 'params))))
-            (vector-set! params slot (exact->inexact (* left (vector-ref params slot))))
-            (acons 'shader (acons 'params params (alist-delete 'params shader))
-                   (alist-delete 'shader node))))
+  (let ((left (remaining model))
+        (out? (or (departing model) (out-of-sight? model))))
+    (define (dimmed node shader slot)
+      (let ((params (vector-copy (assq-ref shader 'params))))
+        (vector-set! params slot (exact->inexact (* left (vector-ref params slot))))
+        (acons 'shader (acons 'params params (alist-delete 'params shader))
+               (alist-delete 'shader node))))
+    (cond
+      ((and (not (departing model)) (not (veil model))) nodes)
+      ((and (<= left 0) (out-of-sight? model)) '())
+      (else
         (filter-map
          (lambda (node)
            (match (assq-ref node 'shader)
@@ -1715,7 +1755,8 @@
              ;; A page's own shaders have no such parameter and go at once.
              (shader (and=> (assoc-ref dimmed-by (assq-ref shader 'name))
                             (lambda (slot) (dimmed node shader slot))))))
-         (dim nodes #t 140)))))
+         ;; A node that has only come back starts clear.
+         (dim nodes (or out? (<= left 0)) (if out? 140 veil-in-ms)))))))
 
 ;;; Input
 
@@ -1921,7 +1962,8 @@
 (define (dashboard-tick! model time)
   (let* ((was-still (still? model))
          (growing? (or (not (born model))
-                       (< (- (now model) (born model)) (+ (kindle-start 1) kindle-ms))))
+                       (and (lit-from model)
+                            (< (- (now model) (lit-from model)) (+ (kindle-start 1) kindle-ms 60)))))
          (before (now model))
          (lit-before (rune-level model))
          (changed? #f))
@@ -1929,7 +1971,6 @@
     (set-still! model (and ((env model 'still)) #t))
     (mark! (not (eq? was-still (still? model))))
     (when (still? model)
-      (set-sprout! model #f)
       (set-ember! model #f)
       (set-pulses! model '()))
     (set-now! model time)
@@ -1937,8 +1978,13 @@
     ;; The entrance waits for the output's real size, but not for ever.
     (when (and (not (born model))
                (or (sized? model) (still? model) (>= (- time (waited model)) 250)))
-      (set-born! model time))
+      (set-born! model time)
+      (set-lit-from! model time))
     (mark! (and growing? (not (still? model))))
+    (when (veil model)
+      (mark! (< (- before (cdr (veil model))) (+ veil-in-ms 40)))
+      (when (and (car (veil model)) (>= (veil-progress model) 1))
+        (set-veil! model #f)))
     (when (departing model)
       (mark! #t)
       (when (>= (departed model) 1) (close! model)))
@@ -2011,12 +2057,28 @@
 
 (export make-panel tree-room scene-nodes)
 
-;; The camera pans to a tree that has already grown.
+;; The camera sets out for a tree that has already grown.
 (define (dashboard-arrive! model time)
   (set-now! model time)
-  (set-born! model (- time grow-ms kindle-ms))
-  (set-sprout! model #f)
+  (set-born! model (- time grow-ms 1000))
+  (set-lit-from! model (and (not (shaders? model)) (- time grow-ms kindle-ms 1000)))
+  (set-veil! model (and (shaders? model) (cons #f (- time 1000))))
   (set-away! model #f))
+
+;; The camera sets out for the sky: what hangs in the tree goes out first.
+(define (dashboard-lift! model time)
+  (when (and (shaders? model) (not (out-of-sight? model)))
+    (set-now! model time)
+    (set-hover! model #f)
+    (set-ember! model #f)
+    (set-veil! model (cons #f time))))
+
+;; The camera has come to rest at the tree, whose medallions light again.
+(define (dashboard-land! model time)
+  (when (and (shaders? model) (out-of-sight? model))
+    (set-now! model time)
+    (set-lit-from! model (- time (kindle-start 0)))
+    (set-veil! model (cons #t time))))
 
 ;; Out of sight the book folds at once and its page stops sampling.
 (define (dashboard-leave! model)
@@ -2068,6 +2130,8 @@
     (tick . ,dashboard-tick!)
     (closed? . ,dashboard-closed?)
     (arrive . ,dashboard-arrive!)
+    (lift . ,dashboard-lift!)
+    (land . ,dashboard-land!)
     (leave . ,dashboard-leave!)
     (viewport . ,dashboard-viewport!)))
 

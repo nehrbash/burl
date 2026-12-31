@@ -13,20 +13,23 @@
   #:use-module (ice-9 threads)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
-  #:export (make-world world-go! world-room world-at world-moving? pan-ms close-pan-ms pan-curve
+  #:export (make-world world-go! world-room world-at world-moving? close-pan-ms pan-curve
             panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
             panel-input! panel-start! panel-tick! panel-closed? panel-viewport!
             panel-input-stale? panel-capabilities! panel-leave!))
 
-(define pan-ms 480)
+;; The launcher's own way up as it opens, and a flight from one room to the other.
+(define open-ms 520)
+(define flight-ms 950)
 ;; As long as the launcher takes to leave.
 (define close-pan-ms 300)
 (define closing-fade-ms 260)
 (define pan-heights 1.12)
-;; The search bar and its lists show once the camera is this far into the climb.
-(define arrival-ms 225)
+;; The search bar and its lists show once this much of the climb is over.
+(define (arrival-ms w) (* (if (get w 'opening?) 0.45 0.66) (get w 'ms)))
 (define chrome-ms 250)
-;; The opening pan waits for the output's real size, but not for ever.
+;; The opening pan waits for the output's real size and what the renderer can do, but not
+;; for ever.
 (define viewport-settle-ms 30)
 (define viewport-patience-ms 250)
 
@@ -64,7 +67,7 @@
   (let ((w (make-hash-table)))
     (for-each (match-lambda ((key . value) (put! w key value)))
               `((home . ,home) (at . ,home) (from . 0.0) (since . #f) (now . 0) (born . #f)
-                (ms . ,pan-ms) (easing . "in_out_cubic") (shut . #f) (shut-since . 0)
+                (ms . ,open-ms) (easing . "in_out_cubic") (shut . #f) (shut-since . 0)
                 ;; The graph's own reveal outlasts the opening pan.
                 (opening? . ,(eq? home 'sky))
                 (width . 1280) (height . 720) (viewport-at . #f) (capabilities . #f)
@@ -216,9 +219,11 @@
 
 (define (start-pan! w)
   (put! w 'since (get w 'now))
-  (aim! w (get w 'from) (level (get w 'at)) (if (animated?) pan-ms 0)
-        (easing-for w "out_cubic"))
-  (wake-at! w (+ (get w 'now) (min arrival-ms (get w 'ms)))))
+  (let ((opening? (get w 'opening?)))
+    (aim! w (get w 'from) (level (get w 'at))
+          (cond ((not (animated?)) 0) (opening? open-ms) (else flight-ms))
+          (easing-for w (if opening? "out_cubic" "in_out_cubic"))))
+  (wake-at! w (+ (get w 'now) (arrival-ms w))))
 
 ;; A launcher closing from the sky flies back down as it fades, and returns if
 ;; the action it was closing for fails.  #t when that changed the camera.
@@ -246,6 +251,9 @@
        (not (call w (get w 'at) 'closing?))
        (let ((from (camera w)))
          (ensure-room! w id)
+         (if (eq? id 'sky)
+             (call w 'tree 'lift (get w 'now))
+             (call w 'tree 'arrive (get w 'now)))
          (put! w 'from from)
          (put! w 'at id)
          (put! w 'hover #f)
@@ -266,13 +274,14 @@
           (filter (lambda (node) (member (assq-ref node 'key) '("gm" "graph")))
                   (room-scene w 'sky)))
     (hash-clear! (get w 'layers)))
-  (call w (other (get w 'at)) 'leave))
+  (call w (other (get w 'at)) 'leave)
+  (when (eq? (get w 'at) 'tree) (call w 'tree 'land (get w 'now))))
 
 (define (camera-tick! w)
   (cond
     ((and (get w 'since) (>= (elapsed w) (+ (get w 'ms) 40))) (settle! w) #t)
     ((and (waiting? w)
-          (if (get w 'viewport-at)
+          (if (and (get w 'viewport-at) (get w 'capabilities))
               (>= (- (get w 'now) (get w 'viewport-at)) viewport-settle-ms)
               (>= (- (get w 'now) (get w 'born)) viewport-patience-ms)))
      (start-pan! w)
@@ -309,10 +318,14 @@
         ((waiting? w) (get w 'from))
         (else (level (get w 'at)))))
 
-;; Both room groups stay in every scene, so a pan always has a place to start from.
+;; Both room groups stay in every scene, so a pan always has a place to start from.  A tree
+;; drawn by shaders stays where it is: they fly the camera past it.
 (define (room-group w key order rest)
-  (let ((y (* pan-heights (get w 'height) (- (shown w) rest)))
-        (moving? (or (get w 'since) (get w 'shut))))
+  (let ((y (if (and (equal? key "room-tree") (world-shaders? w))
+               0
+               (* pan-heights (get w 'height) (- (shown w) rest))))
+        (moving? (and (or (get w 'since) (get w 'shut))
+                      (not (and (equal? key "room-tree") (world-shaders? w))))))
     `((key . ,key) (kind . "group") (order . ,order) (offset . ,(vector 0 y))
       (transitions . ((offset . ,(if moving? (get w 'ms) 0))
                       ,@(if (and moving? (eased? w))
@@ -334,7 +347,7 @@
   (and (eq? (get w 'at) 'sky)
        (not (call w 'sky 'closing?))
        (or (resting? w)
-           (and (get w 'since) (>= (elapsed w) (min arrival-ms (get w 'ms)))))))
+           (and (get w 'since) (>= (elapsed w) (arrival-ms w))))))
 
 ;; NODES of one layer of the sky, fading in when they appear and out when they go.
 ;; A new node starts clear and is coloured by the next scene.
@@ -460,23 +473,32 @@
 (define (world-shaders? w)
   (and (member "shader" (or (get w 'capabilities) '())) #t))
 
-;; The camera's flight, or the tree's way out of the bar, which counts up to 0.
+;; The camera's flight, or the tree's way out of the bar, from -1 to 0.
 (define (camera-spec w)
-  (let ((entrance (and (eq? (get w 'at) 'tree) (resting? w) (call w 'tree 'entrance))))
-    (define (below key) (- (assq-ref entrance key) 1.0))
-    (cond (entrance (with (with entrance 'from (below 'from)) 'to (below 'to)))
-          ((get w 'spec))
-          (else '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear"))))))
+  (or (and (eq? (get w 'at) 'tree) (resting? w) (call w 'tree 'entrance))
+      (get w 'spec)
+      '((from . 0.0) (to . 0.0) (ms . 1) (easing . "linear"))))
+
+(define (filmed w node)
+  (match (assq-ref node 'shader)
+    (#f node)
+    (shader (with node 'shader (with shader 'progress (camera-spec w))))))
+
+;; Boughs that rush past the camera while it flies between the rooms.
+(define (bough-nodes w)
+  (if (and (world-shaders? w) (or (get w 'since) (get w 'shut)))
+      (list (filmed w `((key . "boughs") (kind . "shader") (order . 9)
+                        (bounds . ,(vector 0 0 (get w 'width) (get w 'height)))
+                        (shader . ((name . "boughs.wgsl")
+                                   (images . #("woodland/limb-2.png" "woodland/limb-3.png"))
+                                   (fps . 0))))))
+      '()))
 
 ;; The night both rooms share, whose layers sink by their distance as the camera climbs.
 (define (backdrop w)
   (match (or (call w 'tree 'rect) (art-rect (get w 'width) (get w 'height)))
     ((x y width height)
-     (map (lambda (node)
-            (let ((node (with node 'order -10)) (shader (assq-ref node 'shader)))
-              (if shader
-                  (with node 'shader (with shader 'progress (camera-spec w)))
-                  node)))
+     (map (lambda (node) (filmed w (with node 'order -10)))
           ((module-ref (resolve-interface '(burl panels dashboard)) 'scene-nodes)
            (world-shaders? w) (get w 'width) (get w 'height) x y width height
            (if (animated?) 12 0) #:camera? #t)))))
@@ -488,13 +510,21 @@
                             (room-scene w 'tree))))
         (adopt (append (if rest?
                            scene
-                           (hushed scene (eq? (get w 'at) 'tree)))
+                           (map (lambda (node)
+                                  (if (equal? (assq-ref node 'key) "tree-growth")
+                                      (filmed w node)
+                                      node))
+                                (hushed scene (eq? (get w 'at) 'tree))))
                        (if rest? (ascend-band w) '()))
                "room-tree"))
       ;; The launcher rises past a bare tree; its orbs come with the first visit.
       (match (art-rect (get w 'width) (get w 'height))
         ((x y width height)
-         (adopt (image-node "tree-tree" x y width height "woodland/tree/tree.png")
+         (adopt (if (world-shaders? w)
+                    (list (filmed w ((module-ref (resolve-interface '(burl panels dashboard))
+                                                 'bare-tree)
+                                     (get w 'width) (get w 'height))))
+                    (image-node "tree-tree" x y width height "woodland/tree/tree.png"))
                 "room-tree")))))
 
 ;; Until the output's size is known the pictures only load, out of the frame; a tree that
@@ -517,7 +547,8 @@
                 (list (room-group w "room-sky" 1 1) (room-group w "room-tree" 2 0))
                 (if (or (world-shaders? w) (visible? w 'tree)) (leaving w (backdrop w)) '())
                 (if (visible? w 'tree) (leaving w (tree-nodes w)) '())
-                (if (visible? w 'sky) (sky-nodes w) (parked-nodes w)))))
+                (if (visible? w 'sky) (sky-nodes w) (parked-nodes w))
+                (leaving w (bough-nodes w)))))
     (list->vector (if (sized? w) nodes (offstage nodes)))))
 
 ;;; Panel hooks
@@ -607,7 +638,7 @@
     (put! w 'late? #f)
     (when (get w 'since)
       (put! w 'since time)
-      (wake-at! w (+ time (min arrival-ms (get w 'ms))))))
+      (wake-at! w (+ time (arrival-ms w)))))
   (let ((changed? #f))
     (define (mark! value) (when value (set! changed? #t)))
     (when (and (get w 'wake) (>= time (get w 'wake)))

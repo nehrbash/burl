@@ -117,18 +117,16 @@
                  (mix (lambda (i) (+ (vector-ref a i) (* f (- (vector-ref b i) (vector-ref a i)))))))
             (cons (mix 0) (mix 1)))))))
 
-;; How far the tree has grown at ENTRANCE, 0..1 of the way out of the bar; `grown' in
-;; tree.wgsl.
-(define grows-from 0.28)
+;; How far the tree has come out of the dark at ENTRANCE, 0..1 of the way out of the bar;
+;; `grown' in tree.wgsl.
 (define (growth-at entrance)
-  (- 1 (expt (- 1 (clamp (/ (- entrance grows-from) (- 1 grows-from)) 0 1)) 1.6)))
+  (let ((p (clamp (/ (- entrance 0.14) 0.54) 0 1)))
+    (* p p (- 3 (* 2 p)))))
 
-;; When, in milliseconds, the medallion at a limb's end lights: as the growth ARRIVAL
-;; reaches it, and never before the trunk stands still.
+;; When, in milliseconds, the medallion at the end of a limb reached at ARRIVAL lights:
+;; one after another, once the camera has all but come to rest.
 (define (kindle-start arrival)
-  (* grow-ms
-     (max (+ 0.64 (* 0.12 arrival))
-          (+ grows-from (* (- 1 grows-from) (- 1 (expt (- 1 (min 1 arrival)) (/ 1 1.6))))))))
+  (* grow-ms (+ 0.80 (* 0.20 (min 1 arrival)))))
 
 ;;; Ambient motion, all in milliseconds
 
