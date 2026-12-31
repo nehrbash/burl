@@ -179,7 +179,7 @@
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
                    shaders? still? lit-from away? bumps pulses rune loader own drift
-                   sized? waited departing veil)
+                   sized? waited departing veil grip)
   dashboard?
   (config config)
   (routes routes)
@@ -208,7 +208,8 @@
   (children children set-children!)
   (pending-reboot pending-reboot set-pending-reboot!)
   (environment environment)
-  ;; (SECTION . START) of the book flying home as another opens.
+  ;; #(SECTION START FROM) of the book flying home as another opens, from flight FROM;
+  ;; START is #f until the next tick.
   (leaving leaving set-leaving!)
   (refocus refocus set-refocus!)
   (shaders? shaders? set-shaders!)
@@ -233,7 +234,9 @@
   ;; #(START ENTRANCE MS) once the tree is on its way back into the bar.
   (departing departing set-departing!)
   ;; (SHOWS? . START) as what hangs in the tree goes out before a flight, or comes back.
-  (veil veil set-veil!))
+  (veil veil set-veil!)
+  ;; (SECTION . LEVEL), how far the limbs have grown round SECTION's book, or #f.
+  (grip grip set-grip!))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -394,7 +397,7 @@
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
      #f (and ((assq-ref environment 'still)) #t) #f #f '() '() #f
-     loader #f 0 #f #f #f #f)))
+     loader #f 0 #f #f #f #f #f)))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -605,13 +608,18 @@
      (unless (equal? id (dashboard-open-section model))
        (visibility! model (dashboard-open-section model) #f)
        (set-picker! model #f)
-       (set-leaving! model (and (dashboard-open-section model) (>= (flight model) 1)
-                                (cons (dashboard-open-section model) (now model))))
-       (reclaim-focus! model)
-       (set-open! model id)
-       (set-shown! model id)
-       (set-closing! model #f)
-       (set-flight-start! model #f)
+       (let ((reached (flight-of model id)))
+         ;; One already on its way home goes on when the book after it has yet to appear.
+         (cond ((and (shown model) (not (equal? (shown model) id)) (> (flight model) 0.1))
+                (set-leaving! model (vector (shown model) #f (flight model))))
+               ((match (leaving model) (#(section _ _) (equal? section id)) (_ #f))
+                (set-leaving! model #f)))
+         (reclaim-focus! model)
+         (set-open! model id)
+         (set-shown! model id)
+         (set-closing! model #f)
+         ;; A book on its way home turns round where it is.
+         (set-flight-start! model (and (> reached 0) (- (now model) (* reached flight-ms)))))
        (visibility! model id #t))
      (set-ember! model #f)
      (set-focus! model id))
@@ -624,9 +632,11 @@
     (set-picker! model #f)
     (set-leaving! model #f)
     (reclaim-focus! model)
-    (set-open! model #f)
-    (set-closing! model #t)
-    (set-flight-start! model #f))
+    (let ((reached (flight model)))
+      (set-open! model #f)
+      (set-closing! model #t)
+      ;; A book still on its way out turns round where it is.
+      (set-flight-start! model (and (< reached 1) (- (now model) (* (- 1 reached) flight-ms))))))
   #t)
 
 (define (toggle-section! model id)
@@ -861,8 +871,11 @@
 ;; 0..1, how far the view has turned the tree aside for an open book.
 (define (turn model) (ease-in-out-cubic (/ (drift model) 0.55)))
 
-;; 0..1, how far its limbs have then grown round the book.
-(define (hold-of-book model) (clamp (/ (- (drift model) 0.4) 0.6) 0 1))
+;; 0..1, how far the limbs have grown round SECTION's book.
+(define (hold-of-book model section)
+  (match (grip model)
+    ((held . level) (if (equal? held section) level 0))
+    (#f 0)))
 
 (define (tree-rect model)
   (match (size model) ((width . height) (turned-rect width height (turn model)))))
@@ -1182,6 +1195,19 @@
            (progress . ((from . ,(if (still? model) 1.0 0.0))
                         (to . 1.0) (ms . ,kindle-ms) (easing . "linear")))))))))
 
+;; The key that opens a section, on a coin set in the rim of its orb.
+(define (number-nodes key number cx cy reveal hue lit?)
+  (let* ((d 28) (x (- cx (/ d 2))) (y (- cy (/ d 2)))
+         (gold (rgba '(206 170 104) (* 0.9 reveal))))
+    (append
+     (rect-node (string-append key "-coin") x y d d (rgba '(20 15 18) reveal)
+                #:extra `((radius . ,(/ d 2)) (order . 2)
+                          (border . ((width . 1.5) (color . ,(if lit? (faded hue reveal) gold))))
+                          (transitions . ((color . 180)))))
+     (raise-by 2 (centered-text (string-append key "-number") x y d d (number->string number)
+                                (font 'normal)
+                                (if lit? (faded hue reveal) (parchment reveal)))))))
+
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
          (light (kindled model (car (orb-route (routes model) index))))
@@ -1225,6 +1251,8 @@
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (section-icon section) (* d 0.285) (parchment reveal))
            ;; Keeps the label legible over the bark.
+           (number-nodes key (+ index 1) cx (+ cy (* disc 0.6)) (stage light 0.6 1)
+                         (rgba (section-hue index)) lit)
            (rect-node (string-append key "-plate") (- cx (/ plate 2)) below plate 22
                       (rgba '(14 11 16) (* 0.62 (stage light 0.6 1)))
                       #:extra '((radius . 11) (order . 1)))
@@ -1502,12 +1530,31 @@
   (or (and=> (assoc section (targets model)) (lambda (t) (cons (second t) (third t))))
       (cons (/ width 2) (/ height 2))))
 
-(define leave-ms flight-ms)
+;; A book makes way for the next: its writing goes, its limbs let go, and it shuts on the
+;; way home, so that the next one lands on an empty place.
+(define fade-ms 130)
+(define leave-ms 750)
+(define next-delay-ms 420)
 
-(define (leaving-progress model)
-  (if (leaving model)
-      (clamp (/ (- (now model) (cdr (leaving model))) leave-ms) 0 1)
-      1))
+(define (leaving-ms model)
+  (match (leaving model)
+    (#f leave-ms)
+    (#(_ #f _) 0)
+    (#(_ start _) (clamp (- (now model) start) 0 leave-ms))))
+
+(define (leaving-flight model)
+  (match (leaving model)
+    (#(_ _ from)
+     (let ((ms (leaving-ms model)))
+       (if (< from 1)
+           (* from (- 1 (/ ms leave-ms)))
+           (- 1 (clamp (/ (- ms fade-ms) (- leave-ms fade-ms)) 0 1)))))))
+
+;; 0..1, how far SECTION's book is out, whether it is coming or going.
+(define (flight-of model section)
+  (match (leaving model)
+    (#((? (lambda (id) (equal? id section))) _ _) (leaving-flight model))
+    (_ (if (equal? (shown model) section) (flight model) 0))))
 
 ;; SECTION's book at FLIGHT, 0 at its orb and 1 open.  One node draws it from the first
 ;; frame to rest, so landing swaps nothing.
@@ -1534,7 +1581,7 @@
                                            (flight-tilt flight) (flight-unfurl flight)
                                            alpha (if shadow? 1 0)
                                            (vector-ref accent 0) (vector-ref accent 1)
-                                           (vector-ref accent 2) (hold-of-book model)
+                                           (vector-ref accent 2) (hold-of-book model section)
                                            (if (ambient? model) 1 0) (length letters) 0 0
                                            (append letters
                                                    (make-list (- 12 (length letters)) 0))))))
@@ -1551,10 +1598,28 @@
 
 (define (grimoire-key section) (string-append "grimoire-" section))
 
-;; The limbs that take hold of the open book: a root up its spine, and a bough over the top.
+;; Limbs that can take hold of a book, each as its seed, side and thickness, where it leaves
+;; the tree's painting, the corner it turns and its end, both in fractions of the book, and
+;; the side of it the page is on.
+(define (over-the-top seed end) `(,seed -1 0.25 (0.84 . 0.305) (-0.03 . 0.003) (,end . 0.003) 1))
+(define (up-the-spine seed end) `(,seed 1 0.27 (0.80 . 0.905) (0.002 . 1.088) (0.002 . ,end) 1))
+(define (underneath seed end) `(,seed 1 0.25 (0.86 . 0.53) (-0.03 . 0.997) (,end . 0.997) -1))
+
+;; No two books are held alike, so the limbs move from one to the next.
+(define (limbs-of section)
+  (match section
+    ("media" (list (over-the-top 2 0.92) (underneath 5 0.5)))
+    ("performance" (list (up-the-spine 3 0.35) (over-the-top 6 0.42)))
+    ("weather" (list (underneath 2 0.78) (over-the-top 7 0.34)))
+    ("tasks" (list (underneath 3 0.62)))
+    ("settings" (list (over-the-top 3 0.80) (up-the-spine 6 0.5)))
+    (_ (list (up-the-spine 1 0.06) (over-the-top 4 0.66)))))
+
 (define (bine-nodes model width height)
-  (let ((grown (hold-of-book model)) (accent (color 'primary)))
-    (define (bine key order seed side reach art . points)
+  (let* ((section (and=> (grip model) car))
+         (grown (if section (hold-of-book model section) 0))
+         (accent (color 'primary)))
+    (define (bine key order seed side reach art page . points)
       (match points
         ((from-x from-y corner-x corner-y to-x to-y)
          (let* ((room (* 0.55 art))
@@ -1573,28 +1638,43 @@
                                         (- to-x left) (- to-y top) reach art
                                         seed side grown (if (ambient? model) 1 0)
                                         (vector-ref accent 0) (vector-ref accent 1)
-                                        (vector-ref accent 2) 1))))
+                                        (vector-ref accent 2) page))))
                  (fps . ,(if (ambient? model) tree-fps 0)))))))))
     (if (or (<= grown 0) (not (shaders? model)))
         '()
         (match (append (turned-rect width height 1)
                        (book-ref (book-geometry width height) 'book))
           ((ax ay aw ah x y w h)
-           (let ((spine (+ x (* 0.002 w))) (head (+ y (* 0.003 h))))
-             (list (bine "book-root" 2 1 1 (* 0.09 h) (* 0.27 h)
-                         (+ ax (* 0.80 aw)) (+ ay (* 0.905 ah))
-                         spine (+ ay (* 0.905 ah)) spine (+ y (* 0.06 h)))
-                   (bine "book-bough" 1 4 -1 (* 0.08 h) (* 0.25 h)
-                         (+ ax (* 0.84 aw)) (+ ay (* 0.305 ah))
-                         (- x (* 0.03 w)) head (+ x (* 0.66 w)) head))))))))
+           (map (lambda (limb index)
+                  (match limb
+                    ((seed side art (from-x . from-y) (corner-x . corner-y) (to-x . to-y) page)
+                     (bine (format #f "book-limb-~a" index) (+ index 1) seed side
+                           (* 0.085 h) (* art h) page
+                           (+ ax (* from-x aw)) (+ ay (* from-y ah))
+                           (+ x (* corner-x w)) (+ y (* corner-y h))
+                           (+ x (* to-x w)) (+ y (* to-y h))))))
+                (limbs-of section) '(0 1)))))))
 
-;; The book of the section left behind, flying back into its orb under the new one.
+;; The book of the section left behind, going back into its orb under the new one.
 (define (leaving-nodes model width height)
-  (let ((left (- 1 (leaving-progress model))))
-    (if (<= left 0)
-        '()
-        (let ((section (car (leaving model))))
-          (raise-by 9 (grimoire model (grimoire-key section) section left width height))))))
+  (match (leaving model)
+    (#(section _ from)
+     (let* ((ms (leaving-ms model))
+            (written? (and (>= from 1) (< ms fade-ms))))
+       (raise-by
+        9
+        (append
+         (grimoire model (grimoire-key section) section (leaving-flight model) width height)
+         (if written?
+             (append
+              (map without-input (book-content model section (book-geometry width height)))
+              (raise-by 40 (grimoire model "book-veil" section 1 width height
+                                     #:alpha (/ ms fade-ms) #:shadow? #f)))
+             '())))))
+    (#f '())))
+
+(define (without-input node)
+  (remove (lambda (entry) (memq (car entry) '(input input_role autofocus capture_keys))) node))
 
 ;; How far the writing has come up on the open page.
 (define (page-ink model)
@@ -1989,8 +2069,13 @@
       (mark! #t)
       (when (>= (departed model) 1) (close! model)))
     (when (shown model)
+      (match (leaving model)
+        (#(section #f from) (set-leaving! model (vector section time from)))
+        (_ #f))
       (unless (flight-start model)
-        (set-flight-start! model time)
+        (set-flight-start! model (+ time (if (leaving model)
+                                             (max 0 (- next-delay-ms (leaving-ms model)))
+                                             0)))
         (mark! #t))
       (let ((elapsed (- time (flight-start model))))
         (when (< elapsed (+ flight-ms 60)) (mark! #t))
@@ -2000,7 +2085,8 @@
           (mark! #t))))
     (mark! (hold-tick! model))
     (mark! (drift-tick! model (- time before)))
-    (when (and (leaving model) (>= (leaving-progress model) 1))
+    (mark! (grip-tick! model (- time before)))
+    (when (and (leaving model) (>= (leaving-ms model) leave-ms))
       (set-leaving! model #f)
       (mark! #t))
     (when (ember model)
@@ -2053,6 +2139,25 @@
            (set-drift! model (if (> goal at) (min goal (+ at step)) (max goal (- at step))))
            #t))))
 
+;; The limbs take hold of a book once it has landed beside the turned tree, and let go
+;; before another comes.
+(define grip-in-ms 840)
+(define grip-out-ms 340)
+(define (grip-tick! model elapsed)
+  (let ((open (dashboard-open-section model)) (elapsed (min elapsed 34)))
+    (match (grip model)
+      ((? (lambda (_) (departing model))) #f)
+      (#f (and open (>= (drift model) 0.4) (>= (flight model) 0.5)
+               (begin (set-grip! model (cons open (if (still? model) 1 0))) #t)))
+      ((section . level)
+       (let ((held? (equal? section open)))
+         (cond ((and held? (>= level 1)) #f)
+               (held? (set-grip! model (cons section (if (still? model) 1
+                                                         (min 1 (+ level (/ elapsed grip-in-ms))))))
+                      #t)
+               ((or (still? model) (<= level (/ elapsed grip-out-ms))) (set-grip! model #f) #t)
+               (else (set-grip! model (cons section (- level (/ elapsed grip-out-ms)))) #t)))))))
+
 ;;; The dashboard's room of the world, and the panel that opens in it
 
 (export make-panel tree-room scene-nodes)
@@ -2094,6 +2199,7 @@
   (set-leaving! model #f)
   (set-open! model #f)
   (set-drift! model 0)
+  (set-grip! model #f)
   (set-shown! model #f)
   (set-closing! model #f)
   (set-flight-start! model #f))

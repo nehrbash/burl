@@ -31,8 +31,8 @@
   (dashboard-viewport! model 1920 1080))
 (define (settle! model from)
   (dashboard-tick! model from)
-  (dashboard-tick! model (+ from 1000))
-  (+ from 1000))
+  (dashboard-tick! model (+ from 1300))
+  (+ from 1300))
 (define (input model event . fields)
   (dashboard-input! model `((type . "input") (event . ,event) ,@(car fields))
                     "desktop" 1 1 1))
@@ -317,17 +317,24 @@ printf foo > \"${out#png32:}\"
 
 (dashboard-tick! ambient 60000)
 
-;; One node draws a book from its orb to rest, and the old one's cover closes meanwhile.
+;; One node draws a book from its orb to rest, once the old one's cover has begun to close.
 (dashboard-activate! ambient "orb-dashboard")
 (run! ambient 60016 62000)
 (dashboard-activate! ambient "orb-media")
-(run! ambient 62016 62120)
+(run! ambient 62016 62560)
 (define (book-params key) (vector->list (ui-field (ui-field (node ambient key) "shader") "params")))
 (check (valid-scene? ambient) "shader section switch scene invalid")
 (check (and (negative? (fifth (book-params "grimoire-media")))
             (< (sixth (book-params "grimoire-dashboard")) 1))
        "books neither tilt nor close")
-(run! ambient 62136 64000)
+
+;; Quick changes of mind turn books round, and no book is drawn twice.
+(for-each (lambda (id at)
+            (dashboard-activate! ambient (string-append "orb-" id))
+            (run! ambient at (+ at 200))
+            (check (valid-scene? ambient) (string-append "scene invalid switching to " id)))
+          '("dashboard" "tasks" "dashboard" "media") '(62576 62792 63008 63224))
+(run! ambient 63440 66000)
 (check (= 1 (sixth (book-params "grimoire-media"))) "the book at rest is not the one that flew")
 
 (dashboard-leave! ambient)

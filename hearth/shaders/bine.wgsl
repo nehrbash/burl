@@ -142,11 +142,18 @@ fn sway(x: f32, out: f32) -> f32 {
     return u.params[2].w * gust * 4.0 * smoothstep(0.08, 0.5, abs(out));
 }
 
+// How thick the limb has grown at X of the painting: a thin shoot at its growing end.
+fn girth(x: f32) -> f32 {
+    let behind = 1.12 * u.params[2].z - x;
+    let grown_up = smoothstep(0.85, 1.0, u.params[2].z);
+    return mix(mix(0.10, 1.0, smoothstep(0.0, 0.50, behind)), 1.0, grown_up);
+}
+
 // Where in the painting a point S along and ASIDE from the course is.
 fn painted(c: Course, at: vec2<f32>) -> vec2<f32> {
     let high = u.params[1].w;
     let x = FROM + at.x / total(c) * (1.0 - FROM);
-    return vec2(x, SPINE + u.params[2].y * (at.y - sway(x, at.y / high)) / high);
+    return vec2(x, SPINE + u.params[2].y * (at.y - sway(x, at.y / high)) / (high * girth(x)));
 }
 
 fn inside(uv: vec2<f32>) -> bool {
@@ -191,13 +198,13 @@ fn draw_leaves(c: Course, dst: vec4<f32>, px: vec2<f32>, uv: vec2<f32>, front: f
     let stretch = vec2(total(c) / (1.0 - FROM), u.params[1].w);
     for (var i = 0; i < TWIGS; i += 1) {
         let twig = TWIG[i];
-        let near = abs(twig.xy - uv) * stretch;
+        let near = abs(twig.xy - uv) * stretch * vec2(1.0, girth(twig.x));
         if near.x > 40.0 || near.y > 40.0 {
             continue;
         }
         let open = clamp((front - twig.x - 0.04) / 0.2, 0.0, 1.0);
         let off = u.params[2].y * (twig.y - SPINE);
-        let aside = off * u.params[1].w + sway(twig.x, off);
+        let aside = off * u.params[1].w * girth(twig.x) + sway(twig.x, off);
         let size = open * (1.0 + 0.35 * sin(PI * open)) * clear_of_page(aside + 14.0 * u.params[3].w);
         if size <= 0.0 {
             continue;
