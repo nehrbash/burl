@@ -523,7 +523,7 @@
         (adopt (append (if rest?
                            scene
                            (map (lambda (node)
-                                  (if (equal? (assq-ref node 'key) "tree-growth")
+                                  (if (member (assq-ref node 'key) '("tree-growth" "tree-owl-bird"))
                                       (filmed w node)
                                       node))
                                 (hushed scene (eq? (get w 'at) 'tree))))

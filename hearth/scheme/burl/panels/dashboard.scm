@@ -237,7 +237,7 @@
   (veil veil set-veil!)
   ;; (SECTION . LEVEL), how far the limbs have grown round SECTION's book, or #f.
   (grip grip set-grip!)
-  ;; (FROM . START) of the owl's way to its perch, FROM 'bar or 'sky.
+  ;; When the owl left the bar for its perch, #f once the camera has been away.
   (owl owl set-owl!))
 
 (define (env model key) (assq-ref (environment model) key))
@@ -1784,20 +1784,19 @@
 
 ;;; The owl
 
-;; The bar's owl flies out with the tree and lands on its upper left limb.
+;; The bar's owl flies out with the tree and lands on its upper left limb,
+;; where it stays while the camera is in the sky.
 (define owl-out-ms 1900)
-(define owl-in-ms 1100)
-(define owl-perch '(0.35 . 0.182))
+;; Its middle, with its feet on the bark; also in tree.wgsl.
+(define owl-perch '(0.3734 . 0.2025))
 (define owl-size 116)
 ;; Its box on the bar, as `bar-owl' in (burl bar) draws it.
 (define owl-bar-middle '(30 . 56.5))
 (define owl-bar-size 53.04)
 
-(define (owl-ms model) (match (owl model) (('sky . _) owl-in-ms) (_ owl-out-ms)))
-
 (define (owl-flying? model time)
   (and (owl model) (not (still? model)) (not (away? model))
-       (< (- time (cdr (owl model))) (+ (owl-ms model) 40))))
+       (< (- time (owl model)) (+ owl-out-ms 40))))
 
 (define (bezier p a b c d)
   (let ((q (- 1 p)))
@@ -1807,29 +1806,26 @@
 
 (define (smooth from to value) (stage value from to))
 
-;; #(X Y SIZE LEAN LIFT LAG OPEN SETTLED) of the owl at TIME, had it not been called home.
+;; #(X Y SIZE LEAN LIFT LAG OPEN SETTLED SEATED) of the owl at TIME, had it not been called
+;; home: SETTLED on the bar's twig or SEATED on the limb.
 (define (owl-pose model time width height ax ay aw ah)
   (let* ((perch (cons (+ ax (* (car owl-perch) aw)) (+ ay (* (cdr owl-perch) ah))))
-         (ms (if (owl model) (- time (cdr (owl model))) owl-out-ms))
-         (p (clamp (/ ms (owl-ms model)) 0 1))
-         (from-sky? (and (owl model) (eq? (car (owl model)) 'sky))))
+         (ms (if (owl model) (- time (owl model)) owl-out-ms))
+         (p (clamp (/ ms owl-out-ms) 0 1)))
     (if (or (>= p 1) (still? model))
-        (vector (car perch) (cdr perch) owl-size 0 0 0 0 1)
-        (let* ((route (if from-sky?
-                          (list (cons (* 0.86 width) -140) (cons (* 0.80 width) (* 0.30 height))
-                                (cons (* 0.60 width) (* 0.42 height)) perch)
-                          (list owl-bar-middle (cons (* 0.30 width) (* 0.05 height))
-                                (cons (* 1.12 width) (* 0.42 height)) perch)))
-               (at (lambda (p) (apply bezier (smooth (if from-sky? -0.4 0.05) 0.96 p) route)))
+        (vector (car perch) (cdr perch) owl-size 0 0 0 0 0 1)
+        (let* ((at (lambda (p)
+                     (bezier (smooth 0.05 0.96 p) owl-bar-middle
+                             (cons (* 0.30 width) (* 0.05 height))
+                             (cons (* 1.12 width) (* 0.42 height)) perch)))
                (here (at p)) (soon (at (min 1 (+ p 0.02))))
-               (away (sin (* (acos -1) p)))
-               (start (if from-sky? 150 owl-bar-size)))
+               (away (sin (* (acos -1) p))))
           (vector (car here) (cdr here)
-                  (+ start (* (- owl-size start) (smooth 0 0.9 p)) (* 70 away))
+                  (+ owl-bar-size (* (- owl-size owl-bar-size) (smooth 0 0.9 p)) (* 70 away))
                   (* (clamp (/ (- (car soon) (car here)) 60) -0.5 0.5) (- 1 (smooth 0.75 0.95 p)))
                   (beat ms 'lift) (beat ms 'lag)
-                  (* (if from-sky? 1 (smooth 0 0.08 p)) (- 1 (smooth 0.93 1 p)))
-                  (max (if from-sky? 0 (- 1 (smooth 0 0.05 p))) (smooth 0.95 1 p)))))))
+                  (* (smooth 0 0.08 p) (- 1 (smooth 0.93 1 p)))
+                  (- 1 (smooth 0 0.05 p)) (smooth 0.95 1 p))))))
 
 (define (beat ms part)
   (let ((turn (* 2 (acos -1) (/ ms 230))))
@@ -1840,14 +1836,15 @@
 ;; The way back to the bar, from wherever POSE has the owl.
 (define (owl-homing pose gone ms)
   (match pose
-    (#(x y size lean lift lag open settled)
+    (#(x y size lean lift lag open settled seated)
      (let* ((p (smooth 0 0.92 gone))
             (here (bezier p (cons x y) (cons (* 0.75 x) (- y 160)) (cons (+ 90 (* 0.2 x)) 10)
                           owl-bar-middle)))
        (vector (car here) (cdr here) (+ size (* p (- owl-bar-size size)))
                (* -0.4 (sin (* (acos -1) gone))) (beat ms 'lift) (beat ms 'lag)
                (* (max open (smooth 0 0.12 gone)) (- 1 (smooth 0.85 0.97 gone)))
-               (max (* settled (- 1 (smooth 0 0.12 gone))) (smooth 0.88 0.98 gone)))))))
+               (max (* settled (- 1 (smooth 0 0.12 gone))) (smooth 0.88 0.98 gone))
+               (* seated (- 1 (smooth 0 0.12 gone))))))))
 
 ;; Dark over the bar's own owl, which the scene has yet to cover, while this one is away.
 (define (empty-perch model)
@@ -1864,31 +1861,35 @@
                                                                (dark 1 0))))))))))))
 
 (define (owl-nodes model width height ax ay aw ah)
-  (let ((alpha (if (departing model) 1 (remaining model))))
-    (if (or (not (shaders? model)) (not (born model)) (<= alpha 0))
+  (let ((filmed? (out-of-sight? model)))
+    (if (or (not (shaders? model)) (not (born model)))
         '()
         (match (match (departing model)
                  (#(start _ _)
                   (owl-homing (owl-pose model start width height ax ay aw ah)
                               (departed model) (- (now model) start)))
                  (#f (owl-pose model (now model) width height ax ay aw ah)))
-          (#(x y size lean lift lag open settled)
+          (#(x y size lean lift lag open settled seated)
            (let* ((side (* size (+ 1.1 (* 1.7 open)))) (half (/ side 2)))
              (append
               (if (departing model) '() (empty-perch model))
               (list
                `((key . "tree-owl-bird") (kind . "shader") (order . 4)
-                 (bounds . ,(vector (- x half) (- y half) side side))
+                 (bounds . ,(if filmed?
+                                (vector 0 0 width height)
+                                (vector (- x half) (- y half) side side)))
                  (shader
                   . ((name . "owl.wgsl")
                      (images . #("woodland/companions.png"))
                      (params . ,(list->vector
                                  (map exact->inexact
-                                      (list half half size lean lift lag open settled
-                                            alpha (if (ambient? model) 1 0) 0 0))))
+                                      (list (if filmed? x half) (if filmed? y half) size lean
+                                            lift lag open settled
+                                            1 (if (ambient? model) 1 0) seated (if filmed? 1 0)
+                                            ax ay aw ah))))
                      (fps . ,(if (ambient? model) pulse-fps 0))))))
               ;; As on the bar, it leads to the sky.
-              (if (and (>= settled 1) (not (departing model)))
+              (if (and (>= seated 1) (not (departing model)) (not filmed?))
                   (rect-node "tree-owl" (- x (* 0.33 size)) (- y half) (* 0.66 size) size
                              #(0 0 0 0) #:extra '((input . #t)))
                   '()))))))))
@@ -2180,7 +2181,7 @@
     (when (and (not (born model))
                (or (sized? model) (still? model) (>= (- time (waited model)) 250)))
       (set-born! model time)
-      (set-owl! model (cons 'bar time))
+      (set-owl! model time)
       (set-lit-from! model time))
     (mark! (and growing? (not (still? model))))
     (mark! (owl-flying? model before))
@@ -2306,7 +2307,6 @@
   (when (and (shaders? model) (out-of-sight? model))
     (set-now! model time)
     (set-lit-from! model (- time (kindle-start 0)))
-    (set-owl! model (cons 'sky time))
     (set-veil! model (cons #t time))))
 
 ;; Out of sight the book folds at once and its page stops sampling.
@@ -2316,6 +2316,7 @@
   (set-hold! model #f)
   (set-hover! model #f)
   (set-away! model #t)
+  (set-owl! model #f)
   (set-ember! model #f)
   (set-bumps! model '())
   (set-pulses! model '())

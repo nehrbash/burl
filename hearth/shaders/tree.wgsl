@@ -32,10 +32,12 @@ const BAR_TRUNK = 60.0;
 const FORK = vec2(0.487, 0.235);
 const FLIGHT = 11.0;
 
-// The orbs, which the wood holds still. Keep in step with the ends in routes.json.
-const ORBS = array<vec2<f32>, 6>(
+// What the wood holds still: the orbs, in step with the ends in routes.json, and the owl, in
+// step with `owl-perch' in dashboard.scm.
+const HELD = array<vec2<f32>, 7>(
     vec2(0.2545, 0.2072), vec2(0.6460, 0.2132), vec2(0.6860, 0.3894),
-    vec2(0.1648, 0.4070), vec2(0.8200, 0.5273), vec2(0.2115, 0.5926));
+    vec2(0.1648, 0.4070), vec2(0.8200, 0.5273), vec2(0.2115, 0.5926),
+    vec2(0.3734, 0.2025));
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
     let low = c * 12.92;
@@ -142,8 +144,8 @@ fn bend(p: vec2<f32>, t: f32) -> vec2<f32> {
     let arm = (p - vec2(0.51, 0.60)) * aspect;
     let reach = length(arm);
     var give = pow(smoothstep(0.10, 0.75, reach), 1.3) * (1.0 - smoothstep(0.62, 0.78, p.y));
-    for (var i = 0; i < 6; i++) {
-        let d = (p - ORBS[i]) * aspect;
+    for (var i = 0; i < 7; i++) {
+        let d = (p - HELD[i]) * aspect;
         give *= 1.0 - exp(-dot(d, d) / 0.0036);
     }
     // A gust crosses from the left; each limb answers a little after its neighbour.
