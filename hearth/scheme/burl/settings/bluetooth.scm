@@ -1,15 +1,19 @@
 (define-module (burl settings bluetooth)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
   #:use-module (burl settings store)
   #:use-module (burl icons)
+  #:use-module (hearth components)
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module ((burl panels bluetooth)
-                #:select (make-bluetooth-ui bluetooth-nodes bluetooth-message! bluetooth-activate!
+                #:select (make-bluetooth-ui bluetooth-panel-view bluetooth-message! bluetooth-perform!
                           bluetooth-disconnected! bluetooth-expire! bluetooth-challenge
                           bluetooth-inventory bluetooth-action! bluetooth-pending bluetooth-status
-                          bluetooth-discoverable bluetooth-set-adapter! bluetooth-refresh-adapter!
-                          bluetooth-auto-enable? bluetooth-toggle-auto-enable! bluetooth-poll!))
+                          bluetooth-discoverable bluetooth-refresh-adapter!
+                          bluetooth-auto-enable? bluetooth-poll!))
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
@@ -27,10 +31,11 @@
 ;; page asked for, STOP? that it still has to be stopped.  WAKE is #f or
 ;; (PATH . on|off); JOBS are bluetoothctl runs as (NAME HANDLE . NEXT).
 (define-record-type <page>
-  (%make-page context ui view send refreshed visible? scanning? stop? wake jobs)
+  (%make-page context ui drawing view send refreshed visible? scanning? stop? wake jobs)
   page?
   (context context)
   (ui page-ui)
+  (drawing drawing)
   (view view set-view!)
   (send sender set-sender!)
   (refreshed refreshed set-refreshed!)
@@ -49,7 +54,7 @@
                          (context-run context argv #:timeout-ms timeout-ms))
                #:poll (lambda (handle) (context-poll context handle))
                #:store (delay (context-store context)))
-              'main #f #f #f #f #f #f '()))
+              (make-panel-view) 'main #f #f #f #f #f #f '()))
 
 ;;; What the worker does not cover: blocking and wake-up
 
@@ -154,99 +159,94 @@
           ((integer? battery) (format #f "Connected • ~a%" battery))
           (else "Connected"))))
 
-(define (main-nodes model)
-  (let ((on? (powered? model))
-        (ui (page-ui model))
-        (known (saved model)))
-    (append
-     (cons*
-      (kit-toggle "bluetooth-power" "Bluetooth" on? #:enabled? (and (adapter model) #t))
-      (kit-toggle "bluetooth-autoenable" "Enable Bluetooth at startup" (bluetooth-auto-enable? ui)
-                  #:subtext "Turn on adapters when Burl starts or an adapter is connected. Manual off lasts until the next start.")
-      (cond ((not on?) (list (kit-placeholder "bluetooth-off" "bluetooth_disabled" "Bluetooth disabled")))
-            ((null? known) (list (kit-placeholder "bluetooth-empty" "devices_other" "No saved devices")))
-            (else
-             (append-map
-              (lambda (device index)
-                (list
-                 (kit-item (format #f "bluetooth-device-~a" index) (name-of device)
-                           #:subtext (device-status model device) #:icon (device-icon-name device)
-                           #:selected? (eq? (field device "connected") #t))
-                 (kit-button (format #f "bluetooth-info-~a" index) "Device settings" #:icon "settings")))
-              known (iota (length known))))))
-     (cons*
-      (kit-nav "bluetooth-pair" "add" "Pair new device")
-      (kit-toggle "bluetooth-discoverable" "Discoverable" (eq? (bluetooth-discoverable ui) #t)
-                  #:subtext "Allow nearby devices to find this one" #:enabled? on?)
-      (kit-toggle "bluetooth-pairable" "Pairable" (and on? (eq? (field (adapter model) "pairable") #t))
-                  #:subtext "Allow nearby devices to pair with this one" #:enabled? on?)
-      '()))))
+;; Actions of the panel's own shapes are carried out by it.
+(define (request path verb . value)
+  (list 'action path (cons (cons 'action verb)
+                           (if (null? value) '() `((value . ,(car value)))))))
 
-(define (pairing-nodes model)
+(define (toggle-connection device)
+  (request (field device "path")
+           (if (eq? (field device "connected") #t) "disconnect" "connect")))
+
+(define (main-rows model)
+  (let* ((adapter (adapter model))
+         (on? (powered? model))
+         (ui (page-ui model))
+         (known (saved model))
+         (discoverable? (eq? (bluetooth-discoverable ui) #t))
+         (pairable? (and on? (eq? (field adapter "pairable") #t))))
+    (list
+     (form-toggle "Bluetooth" on? (and adapter (request (field adapter "path") "power" (not on?))))
+     (form-toggle "Enable Bluetooth at startup" (bluetooth-auto-enable? ui) 'autoenable
+                  #:detail "Turn on adapters when Burl starts or an adapter is connected. Manual off lasts until the next start.")
+     (cond ((not on?) (form-placeholder "bluetooth_disabled" "Bluetooth disabled"))
+           ((null? known) (form-placeholder "devices_other" "No saved devices"))
+           (else
+            (map (lambda (device)
+                   (list
+                    (form-item (name-of device) (toggle-connection device)
+                               #:detail (device-status model device) #:glyph (device-icon-name device)
+                               #:selected? (eq? (field device "connected") #t))
+                    (pill "Device settings" (list 'info (field device "path")) #:glyph "settings")))
+                 known)))
+     (form-link "add" "Pair new device" (and on? 'pair-new))
+     (form-toggle "Discoverable" discoverable? (and on? (list 'adapter "discoverable" (not discoverable?)))
+                  #:detail "Allow nearby devices to find this one")
+     (form-toggle "Pairable" pairable? (and on? (list 'adapter "pairable" (not pairable?)))
+                  #:detail "Allow nearby devices to pair with this one"))))
+
+(define (pairing-rows model)
   (let ((adapter (adapter model))
         (found (unpaired model)))
-    (cons*
-     (kit-toggle "bluetooth-scan" "Scan for devices" (and adapter (eq? (field adapter "discovering") #t))
-                 #:enabled? (powered? model))
+    (list
+     (form-toggle "Scan for devices" (and adapter (eq? (field adapter "discovering") #t))
+                  (and (powered? model) 'scan))
      (if (null? found)
-         (list (kit-placeholder "bluetooth-none" "bluetooth_searching" "No new devices found yet"))
-         (map (lambda (device index)
-                (kit-item (format #f "bluetooth-new-~a" index) (name-of device)
-                          #:subtext (field device "address") #:icon (device-icon-name device)))
-              found (iota (length found)))))))
+         (form-placeholder "bluetooth_searching" "No new devices found yet")
+         (map (lambda (device)
+                (form-item (name-of device) (request (field device "path") "pair")
+                           #:detail (field device "address") #:glyph (device-icon-name device)))
+              found)))))
 
-(define (device-nodes model path)
+(define (device-rows model path)
   (let ((device (device-at model path)))
     (if (not device)
-        (list (kit-placeholder "bluetooth-gone" "bluetooth_disabled" "Device no longer observed"))
+        (form-placeholder "bluetooth_disabled" "Device no longer observed")
         (let ((battery (field device "battery_percentage"))
               (connected? (eq? (field device "connected") #t))
+              (trusted? (eq? (field device "trusted") #t))
+              (blocked? (eq? (field device "blocked") #t))
               (progress (progress-of model path))
               (wake (wake-of model path)))
-          (cons*
-           (kit-info "bluetooth-address" "Address" (field device "address"))
-           (and (integer? battery) (kit-info "bluetooth-battery" "Battery" (format #f "~a%" battery)))
-           (kit-toggle "bluetooth-connected" "Connected" connected?
-                       #:subtext progress #:enabled? (not progress))
-           (kit-toggle "bluetooth-trusted" "Trusted" (eq? (field device "trusted") #t)
-                       #:subtext "Allow this device to connect automatically")
-           (kit-toggle "bluetooth-blocked" "Blocked" (eq? (field device "blocked") #t)
-                       #:subtext "Prevent this device from connecting")
-           (kit-toggle "bluetooth-wake" "Wake allowed" (eq? wake 'on)
-                       #:subtext "Allow this device to wake the system" #:enabled? (and wake #t))
-           (list (kit-button-row "bluetooth-device-actions"
-                                 (and (not (eq? (field device "paired") #t))
-                                      (kit-button "bluetooth-do-pair" "Pair"))
-                                 (kit-button "bluetooth-remove" "Forget device" #:style 'danger))))))))
-
-(define prompt-prefix "bluetooth-prompt/")
-
-(define (prefixed node)
-  (map (lambda (entry)
-         (case (car entry)
-           ((key parent) (cons (car entry) (string-append prompt-prefix (cdr entry))))
-           ((children) (cons 'children
-                             (list->vector (map (lambda (key) (string-append prompt-prefix key))
-                                                (vector->list (cdr entry))))))
-           (else entry)))
-       node))
-
-;; The pairing prompt is the panel's own, keypad and all.
-(define (prompt-nodes model)
-  (list (map prefixed
-             (remove (lambda (node) (equal? (assq-ref node 'key) "bluetooth-focus"))
-                     (vector->list (bluetooth-nodes (page-ui model)))))))
+          (list
+           (form-info "Address" (field device "address"))
+           (and (integer? battery) (form-info "Battery" (format #f "~a%" battery)))
+           (form-toggle "Connected" connected? (and (not progress) (toggle-connection device))
+                        #:detail progress)
+           (form-toggle "Trusted" trusted? (request path "trust" (not trusted?))
+                        #:detail "Allow this device to connect automatically")
+           (form-toggle "Blocked" blocked? (list 'block (not blocked?))
+                        #:detail "Prevent this device from connecting")
+           (form-toggle "Wake allowed" (eq? wake 'on) (and wake (list 'wake (eq? wake 'off)))
+                        #:detail "Allow this device to wake the system")
+           (button-row
+             (and (not (eq? (field device "paired") #t))
+                  (form-button "Pair" (request path "pair")))
+             (form-button "Forget device" 'remove #:tone 'danger)))))))
 
 (define (page-nodes model)
   (let ((ui (page-ui model)))
-    (if (bluetooth-challenge ui)
-        (apply kit-column "bluetooth" `((width . ,(kit-width))) (prompt-nodes model))
-        (apply kit-column "bluetooth" `((width . ,(kit-width)) (gap . 2))
-               (cons (kit-note "bluetooth-status" (bluetooth-status ui))
-                     (case (view model)
-                       ((main) (main-nodes model))
-                       ((pairing) (pairing-nodes model))
-                       (else (device-nodes model (view model)))))))))
+    (page-view-nodes!
+     (drawing model) page-id
+     ;; The pairing prompt is the panel's own, keypad and all.
+     (if (bluetooth-challenge ui)
+         (column (bluetooth-panel-view ui))
+         (form
+          (note (bluetooth-status ui))
+          (case (view model)
+            ((main) (main-rows model))
+            ((pairing) (pairing-rows model))
+            (else (device-rows model (view model)))))))))
 
 (define (page-subtitle model)
   (case (view model)
@@ -280,70 +280,35 @@
   (stop-scan! model send!)
   (set-view! model 'main))
 
-(define (toggle-connection! model send! device)
-  (send-action! model send! (field device "path")
-                `((action . ,(if (eq? (field device "connected") #t) "disconnect" "connect")))))
+(define (perform model action send!)
+  (let ((ui (page-ui model))
+        (path (view model)))
+    (define (device) (and (string? path) (device-at model path)))
+    (match action
+      ('pair-new
+       (and (powered? model)
+            (begin (set-stop! model #f) (set-view! model 'pairing) (scan! model send! #t) #t)))
+      ('scan
+       (let ((adapter (adapter model)))
+         (scan! model send! (not (and adapter (eq? (field adapter "discovering") #t))))))
+      (('info path)
+       (and=> (device-at model path)
+              (lambda (device)
+                (set-view! model path)
+                (read-wake! model device)
+                #t)))
+      (('block blocked?) (and (device) (set-blocked! model (device) blocked?)))
+      (('wake allowed?) (and (device) (set-wake-allowed! model (device) allowed?)))
+      ('remove
+       (and (device)
+            (send-action! model send! path '((action . "remove")))
+            (begin (set-view! model 'main) #t)))
+      (_ (bluetooth-perform! ui action (panel-send-to send! "bluetooth"))))))
 
 (define (page-activate! model key send!)
   (set-sender! model send!)
-  (let ((ui (page-ui model))
-        (adapter (adapter model)))
-    (cond
-      ((bluetooth-challenge ui)
-       (and (string-prefix? prompt-prefix key)
-            (begin (bluetooth-activate! ui (substring key (string-length prompt-prefix))
-                                        (panel-send-to send! "bluetooth"))
-                   #t)))
-      ((equal? key "bluetooth-power")
-       (and adapter (send-action! model send! (field adapter "path")
-                                  `((action . "power") (value . ,(not (powered? model)))))))
-      ((equal? key "bluetooth-autoenable") (bluetooth-toggle-auto-enable! ui))
-      ((equal? key "bluetooth-discoverable")
-       (bluetooth-set-adapter! ui "discoverable" (not (eq? (bluetooth-discoverable ui) #t))))
-      ((equal? key "bluetooth-pairable")
-       (and adapter
-            (bluetooth-set-adapter! ui "pairable" (not (eq? (field adapter "pairable") #t)))))
-      ((equal? key "bluetooth-pair")
-       (and (powered? model)
-            (begin (set-stop! model #f) (set-view! model 'pairing) (scan! model send! #t) #t)))
-      ((equal? key "bluetooth-scan")
-       (scan! model send! (not (and adapter (eq? (field adapter "discovering") #t)))))
-      ((kit-suffix key "bluetooth-device-")
-       => (lambda (index)
-            (and (< index (length (saved model)))
-                 (toggle-connection! model send! (list-ref (saved model) index)))))
-      ((kit-suffix key "bluetooth-info-")
-       => (lambda (index)
-            (and (< index (length (saved model)))
-                 (let ((device (list-ref (saved model) index)))
-                   (set-view! model (field device "path"))
-                   (read-wake! model device)
-                   #t))))
-      ((kit-suffix key "bluetooth-new-")
-       => (lambda (index)
-            (and (< index (length (unpaired model)))
-                 (send-action! model send! (field (list-ref (unpaired model) index) "path")
-                               '((action . "pair"))))))
-      ((string? (view model))
-       (let ((device (device-at model (view model))))
-         (and device
-              (cond
-                ((equal? key "bluetooth-connected") (toggle-connection! model send! device))
-                ((equal? key "bluetooth-trusted")
-                 (send-action! model send! (view model)
-                               `((action . "trust") (value . ,(not (eq? (field device "trusted") #t))))))
-                ((equal? key "bluetooth-blocked")
-                 (set-blocked! model device (not (eq? (field device "blocked") #t))))
-                ((equal? key "bluetooth-wake")
-                 (let ((state (wake-of model (view model))))
-                   (and state (set-wake-allowed! model device (eq? state 'off)))))
-                ((equal? key "bluetooth-do-pair")
-                 (send-action! model send! (view model) '((action . "pair"))))
-                ((equal? key "bluetooth-remove")
-                 (and (send-action! model send! (view model) '((action . "remove")))
-                      (begin (set-view! model 'main) #t)))
-                (else #f)))))
-      (else #f))))
+  (panel-view-event! (drawing model) key
+                     (lambda (action _message) (perform model action send!))))
 
 (define (page-input! model message send!)
   (set-sender! model send!)

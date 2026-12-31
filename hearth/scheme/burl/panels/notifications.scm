@@ -1,15 +1,17 @@
 (define-module (burl panels notifications)
   #:declarative? #f
   #:use-module (burl job)
-  #:use-module (burl list-motion)
+  #:use-module ((burl list-motion) #:select (text-lines))
   #:use-module (burl notification-markup)
   #:use-module (burl osd)
   #:use-module (burl panel-kit)
-  #:use-module ((burl popout-kit) #:select (with-tip))
+  #:use-module (burl panel-view)
+  #:use-module (burl panels notifications-view)
   #:use-module (hearth ui)
   #:use-module (hearth controls)
   #:use-module (hearth links)
-  #:use-module (hearth theme)
+  #:use-module ((hearth theme) #:select (theme-color))
+  #:use-module ((hearth view) #:select (row column scroll text divider embed each tint))
   #:use-module (json)
   #:use-module (services)
   #:use-module (ice-9 match)
@@ -23,10 +25,10 @@
             notifications-tick! notifications-observation notifications-publish!
             notification-reader run-notifications-ui notifications-snapshot notifications-open-control
             make-commander commander-add! commander-next! commander-reply! commander-reset!
-            gesture-start gesture-move gesture-dx gesture-dy gesture-moved? gesture-end
-            fold-duplicates time-text notification-glyph-name
-            note-card note-height make-art art-poll! notification-copier notification-icon-lookup
-            copy-text! reap-copies! body-node))
+            gesture-start gesture-move gesture-dx gesture-dy gesture-end
+            fold-duplicates record-note note-height drag-nodes
+            make-art art-poll! notification-copier notification-icon-lookup
+            copy-text! reap-copies!))
 
 ;;; Snapshot
 
@@ -296,117 +298,8 @@
 
 ;;; Cards
 
-(define (ink) (theme-color 'text))
-(define (ink-soft) (theme-color 'text-muted))
-(define* (brass #:optional (alpha 1))
-  (let ((color (theme-color 'primary)))
-    (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha)))
-(define clear (vector 0.0 0.0 0.0 0.0))
-
-(define (absolute key color radius . insets)
-  `((key . ,key) (kind . "rect") (order . -10) (color . ,color)
-    ,@(if (zero? radius) '() `((radius . ,radius)))
-    (layout . ((position . "absolute") ,@insets))))
-
-;; A rounded fill, and optionally a hairline, behind a group whose size only the
-;; renderer knows.
-(define* (rounded-back key color radius #:key edge)
-  (list (append (absolute (string-append key "-bg") color radius
-                          '(left . 0) '(top . 0) '(right . 0) '(bottom . 0))
-                (if edge `((border . ((width . 1) (color . ,edge)))) '()))))
-
-(define (circle key x y size color parent)
-  `((key . ,key) (kind . "rect") (parent . ,parent) (bounds . ,(vector x y size size))
-    (radius . ,(/ size 2)) (color . ,color)))
-
-(define (image-node key image x y w h parent)
-  `((key . ,key) (kind . "image") (parent . ,parent) (order . 1) (bounds . ,(vector x y w h))
-    (image . ,image)))
-
-;; The round picture slot: the notification's image with its app icon as a badge,
-;; else the icon, else a glyph.
-(define (art-nodes key art record size images?)
-  (let* ((urgent? (eqv? 2 (field record "urgency")))
-         (low? (eqv? 0 (field record "urgency")))
-         (back (theme-color (cond (urgent? 'danger) (low? 'surface-raised) (else 'primary-soft))))
-         (front (theme-color (if urgent? 'on-danger 'text)))
-         (picture (and images? (art-picture art record)))
-         (icon (and images? (art-icon art record)))
-         (inner (quotient (* 3 size) 5))
-         (inset (quotient (- size inner) 2)))
-    (cons
-     `((key . ,key) (kind . "group") (layout . ((width . ,size) (height . ,size) (shrink . 0) (self . "start"))))
-     (cond
-      (picture
-       (cons (image-node (string-append key "-image") picture 0 0 size size key)
-             (if icon
-                 (list (circle (string-append key "-badge") (- size 20) (- size 20) 20 back key)
-                       (image-node (string-append key "-badge-icon") icon (- size 16) (- size 16) 12 12 key))
-                 '())))
-      (icon
-       (list (circle (string-append key "-disc") 0 0 size back key)
-             (image-node (string-append key "-icon") icon inset inset inner inner key)))
-      (else
-       (let* ((found (glyph (notification-glyph-name (field record "summary") (field record "urgency"))))
-              (name (string-trim-both (field record "app_name")))
-              (letter (if (string-null? name) "!" (string-upcase (substring name 0 1)))))
-         (cons (circle (string-append key "-disc") 0 0 size back key)
-               (label-nodes (string-append key "-glyph") (or found letter) 0 0 size size 20 front
-                            #:parent key #:family (if found "Burl Icons" "Iosevka Aile")))))))))
-
-(define (text key value size color . options)
-  (apply layout-text key value #:size size #:color color options))
-
-;; A small button showing the icon NAME, or FALLBACK while the font lacks it.
-(define* (icon-button key name fallback label #:key (style 'primary-soft))
-  (let ((found (glyph name)))
-    (with-tip key label
-     (map (lambda (node)
-           (if (and found (equal? (assq-ref node 'key) (string-append key "-text")))
-               (acons 'font_family "Burl Icons" node)
-               node))
-         (layout-button key (or found fallback) #t style #:layout '((padding . #(4 10 4 10))))))))
-
-(define (action-label action)
-  (let ((label (field action "label")))
-    (if (and (string? label) (not (string-null? label))) (short label 24) "Open")))
-
-;; The close, the application's and the copy buttons of RECORD, keyed under KEY.
-(define (action-row key record actionable? copied?)
-  (let* ((actions (if actionable? (vector->list (field record "actions")) '()))
-         (actions (take actions (min 4 (length actions)))))
-    ;; An urgent card is itself primary-soft.
-    (define style (if (eqv? 2 (field record "urgency")) 'surface 'primary-soft))
-    (define table
-      (append (list (list (string-append key "-close") 'close)
-                    (list (string-append key "-copy") 'copy))
-              (map (lambda (action k)
-                     (list (format #f "~a-act-~a" key k) 'invoke (field action "key")))
-                   actions (iota (length actions)))))
-    (cons (apply layout-row (string-append key "-actions") '((gap . 4) (wrap . #t))
-                 (append
-                  (list (icon-button (string-append key "-close") "close" "×" "Dismiss" #:style style))
-                  (map (lambda (action k)
-                         (layout-button (format #f "~a-act-~a" key k) (action-label action) #t style
-                                        #:layout '((grow . 1) (padding . #(4 10 4 10)))))
-                       actions (iota (length actions)))
-                  (list (icon-button (string-append key "-copy")
-                                     (if copied? "inventory" "content_copy")
-                                     (if copied? "Copied" "Copy")
-                                     (if copied? "Copied" "Copy text") #:style style))))
-          table)))
-
-(define (hit key)
-  (layout-fill (string-append key "-hit") clear #:input? #t))
-
-(define (body-node key body size color)
-  (layout-document key "notification" (substring body 0 (min 4096 (string-length body)))
-                   #:size size #:color color #:links? #t))
-
-(define card-width 400)
-
-;; About how tall `note-card` comes out, for closing a list up.
-(define (note-height record expanded? count)
+;; About how tall a popup card comes out, for the space a closed one keeps.
+(define (note-height record expanded?)
   (let* ((body (markup-plain (field record "body") 1024))
          (summary (short (field record "summary") 160))
          (lines (lambda (text width size line) (* line (text-lines text width size))))
@@ -419,59 +312,49 @@
               (+ 26 (if (string-null? body) 0 (+ 4 17))))))
     (+ 24 (max 42 content))))
 
-;; One popup card. Returns (NODES . TABLE), TABLE listing (KEY VERB . ARGS).
-;; An AWAY? card is faded out; LIFT holds it where it was before the list moved.
-(define* (note-card key record art #:key expanded? (count 1) (offset 0) (lift 0) away?
-                    (ease 270) copied? (images? #t) (now (now-ms)))
-  (let* ((urgent? (eqv? 2 (field record "urgency")))
-         (summary (short (if (> count 1)
-                             (format #f "~a  ×~a" (field record "summary") count)
-                             (field record "summary"))
-                         160))
-         (preview (markup-plain (field record "body") 1024))
-         (when-text (string-append "• " (time-text (field record "created_at_ms") now)))
-         (row (and expanded? (action-row key record (field record "actionable") copied?)))
-         (body (cond ((string-null? preview) #f)
-                     (expanded? (body-node (string-append key "-body") (field record "body")
-                                           12 (ink-soft)))
-                     (else (text (string-append key "-body") (short preview 160) 12 (ink-soft)))))
-         (chevron (string-append key "-chevron"))
-         (nodes
-          (layout-column key `((padding . #(12 12 12 20)))
-                  (rounded-back key (theme-color (if urgent? 'primary-soft 'surface)) 17
-                                #:edge (brass 0.45))
-                  (list (absolute (string-append key "-mark")
-                                  (if urgent? (theme-color 'danger) (brass)) 1
-                                  '(left . 12) '(top . 12) '(bottom . 12) '(width . 2)))
-                  (hit key)
-                  (layout-row
-                   (string-append key "-row") '((gap . 12))
-                   (art-nodes (string-append key "-art") art record 42 images?)
-                   (layout-column
-                    (string-append key "-content") '((grow . 1) (shrink . 1) (min_width . 0) (gap . 4))
-                    (and expanded?
-                         (text (string-append key "-app") (short (field record "app_name") 64) 12 (ink-soft)))
-                    (layout-row
-                     (string-append key "-head") '((gap . 8) (align . "center"))
-                     (text (string-append key "-summary") summary 14 (ink)
-                           #:overflow (if expanded? "wrap" "ellipsis")
-                           #:style '((shrink . 1) (min_width . 0)))
-                     (text (string-append key "-time") when-text 12 (ink-soft) #:style '((shrink . 0)))
-                     (list `((key . ,(string-append key "-gap")) (kind . "group") (layout . ((grow . 1)))))
-                     (icon-button chevron (if expanded? "expand_less" "expand_more") (if expanded? "▴" "▾")
-                                  (if expanded? "Show less" "Show more")
-                                  #:style (if urgent? 'surface 'primary-soft)))
-                    body
-                    (and row (car row))))))
-         (nodes (faded nodes away? ease))
-         (root (car nodes)))
-    (cons (cons (append `((offset . ,(vector offset lift))
-                          (transitions . ((offset . ,(if (zero? lift) ease 0)))))
-                        root)
-                (cdr nodes))
-          (append (list (list (string-append key "-hit") 'card)
-                        (list chevron 'toggle))
-                  (if row (cdr row) '())))))
+(define (action-label action)
+  (let ((label (field action "label")))
+    (if (and (string? label) (not (string-null? label))) (short label 24) "Open")))
+
+;; (PICTURE ICON GLYPH FAMILY) of RECORD's round picture.
+(define (art-spec art record images?)
+  (let ((found (glyph (notification-glyph-name (field record "summary") (field record "urgency"))))
+        (name (string-trim-both (field record "app_name"))))
+    (list (and images? (art-picture art record))
+          (and images? (art-icon art record))
+          (or found (if (string-null? name) "!" (string-upcase (substring name 0 1))))
+          (if found "Burl Icons" "Iosevka Aile"))))
+
+;; The note (burl panels notifications-view) draws of RECORD.
+(define* (record-note art record #:key (count 1) (actionable? (field record "actionable"))
+                      (images? #t))
+  (let* ((preview (markup-plain (field record "body") 1024))
+         (actions (if actionable? (vector->list (field record "actions")) '())))
+    (list (short (field record "app_name") 64)
+          (short (if (> count 1)
+                     (format #f "~a  ×~a" (field record "summary") count)
+                     (field record "summary"))
+                 160)
+          (time-text (field record "created_at_ms") (now-ms))
+          (short preview 160)
+          (field record "body")
+          (map (lambda (action) (cons (field action "key") (action-label action)))
+               (take actions (min 4 (length actions))))
+          (field record "urgency")
+          (art-spec art record images?))))
+
+;; NODES with each card shifted by what OFFSET-OF says of its action: a number, or #f for no card.
+(define (drag-nodes nodes drawing offset-of ms)
+  (list->vector
+   (map (lambda (node)
+          (let* ((action (panel-view-action drawing (assq-ref node 'key)))
+                 (dx (and action (offset-of action))))
+            (if dx
+                (cons* `(offset . ,(vector dx 0))
+                       `(transitions . ((offset . ,ms) ,@(or (assq-ref node 'transitions) '())))
+                       (alist-delete 'transitions (alist-delete 'offset node)))
+                node)))
+        (vector->list nodes))))
 
 ;;; Notification centre
 
@@ -481,11 +364,10 @@
 (define max-groups 30)
 (define max-expanded-items 40)
 (define copied-ms 3000)
-(define group-slide-ms 220)
 
 (define-record-type <notifications-ui>
-  (%make-model settings snapshot connected commander art expanded hidden gesture copied
-               status buttons view-version apps minute motion)
+  (%make-model settings snapshot connected commander art expanded hidden gesture swiped copied
+               status minute drawing)
   notifications-ui?
   (settings settings)
   (snapshot snapshot set-snapshot!) (connected connected? set-connected!)
@@ -495,27 +377,25 @@
   (expanded expanded set-expanded!)
   ;; ids swiped away here; the server cannot forget a single past notification
   (hidden hidden set-hidden!)
-  ;; (KEY TARGET . GESTURE) or #f
+  ;; (TARGET . GESTURE) or #f, TARGET being (group APP) or (item ID)
   (gesture gesture set-gesture!)
+  ;; (TARGET . DX) let go past the threshold, held there until the server answers
+  (swiped swiped set-swiped!)
   ;; (ID . UNTIL) or #f
   (copied copied set-copied!)
   (status status set-status!)
-  (buttons buttons set-buttons!)
-  (view-version view-version set-view-version!)
-  ;; application name -> serial, for keys within the protocol's bound
-  (apps apps)
   (minute minute set-minute!)
-  (motion group-motion set-group-motion!))
+  (drawing drawing))
 
 (define* (make-notifications-ui #:key (settings (read-shell-settings)))
-  (%make-model settings #f #f (make-commander) (make-art) '() '() #f #f
-               "Waiting for notification server" '() 0 (make-hash-table) 0
-               (make-motion group-slide-ms)))
+  (%make-model settings #f #f (make-commander) (make-art) '() '() #f #f #f
+               "Waiting for notification server" 0 (make-panel-view)))
 
 (define (notifications-snapshot model) (and (connected? model) (snapshot model)))
 (define (notifications-data model) `((sensitive . #t) (service . "notifications") (connected . ,(connected? model))))
 (define (notifications-disconnected! model)
   (set-connected! model #f) (commander-reset! (commander model)) (set-gesture! model #f)
+  (set-swiped! model #f)
   (set-status! model "Server disconnected; pending action outcome unknown"))
 
 (define (flush! model send)
@@ -530,20 +410,18 @@
                               (equal? (field next "epoch") (field (snapshot model) "epoch")))))
         (when same-epoch?
           (require (>= (field next "revision") (field (snapshot model) "revision")) "Stale notification snapshot"))
-        (unless (and (connected? model) same-epoch?
-                     (equal? (field next "revision") (field (snapshot model) "revision")))
-          (set-view-version! model (+ 1 (view-version model)))
-          (set-buttons! model '()))
         (unless (and (connected? model) same-epoch?)
           (commander-reset! (commander model))
           (set-hidden! model '())
           (set-status! model "")))
-      (set-snapshot! model next) (set-connected! model #t))
+      (set-snapshot! model next) (set-connected! model #t)
+      (set-swiped! model #f))
     (case (commander-reply! (commander model) message)
       ((ok) (set-status! model ""))
       ((rejected)
        ;; Whatever was hidden ahead of the answer is still there.
        (set-hidden! model '())
+       (set-swiped! model #f)
        (set-status! model "Action rejected; try again")))
     (flush! model send)))
 
@@ -565,112 +443,18 @@
          (cons app (filter (lambda (r) (equal? app (field r "app_name"))) records)))
        (delete-duplicates (map (lambda (r) (field r "app_name")) records))))
 
-(define (app-key model app)
-  (format #f "g~a" (or (hash-ref (apps model) app)
-                       (let ((n (hash-count (const #t) (apps model))))
-                         (hash-set! (apps model) app n)
-                         n))))
-
-(define (dragged model key)
-  (match (gesture model)
-    ((k _ . g) (if (equal? k key) (gesture-dx g) 0))
-    (#f 0)))
-
-(define (slide model key)
-  `((offset . ,(vector (dragged model key) 0))
-    (transitions . ((offset . ,(if (gesture model) 0 200))))))
-
-(define (with-root nodes extra)
-  (cons (append extra (car nodes)) (cdr nodes)))
-
-(define (item-block model record open?)
-  (let* ((id (field record "id"))
-         (key (format #f "i~ar~a" id (field record "revision")))
-         (urgent? (eqv? 2 (field record "urgency")))
-         (summary (short (field record "summary") 160))
-         (active? (any (lambda (r) (eqv? id (field r "id"))) (records model "active")))
-         (row (and open? (action-row key record (and active? (field record "actionable"))
-                                     (eqv? id (and=> (copied model) car)))))
-         (body (and open?
-                    (body-node (string-append key "-body")
-                               (if (string-null? (markup-plain (field record "body") 1024))
-                                   "No body here! :/"
-                                   (field record "body"))
-                               12 (ink-soft))))
-         (nodes
-          (if open?
-              (layout-column
-               key '((padding . 12) (gap . 6))
-               (rounded-back key (theme-color (if urgent? 'primary-soft 'surface)) 12)
-               (hit key)
-               (layout-row
-                (string-append key "-head") '((gap . 8) (align . "start"))
-                (text (string-append key "-summary") summary 13 (ink) #:overflow "wrap"
-                      #:style '((grow . 1) (shrink . 1) (min_width . 0)))
-                (text (string-append key "-time") (time-text (field record "created_at_ms") (now-ms)) 12 (ink-soft)
-                      #:style '((shrink . 0))))
-               body
-               (car row))
-              (layout-row
-               key '((gap . 8))
-               (hit key)
-               (text (string-append key "-summary") (short summary 60) 13
-                     (if urgent? (theme-color 'danger) (ink))
-                     #:style '((shrink . 0) (max_width . "60%")))
-               (text (string-append key "-body") (short (markup-plain (field record "body") 200) 120) 13 (ink-soft)
-                     #:style '((grow . 1) (shrink . 1) (min_width . 0)))))))
-    (cons (with-root nodes (slide model key))
-          (cons (list (string-append key "-hit") 'item id)
-                (if row
-                    (map (match-lambda
-                           ((button 'close) (list button 'dismiss id))
-                           ((button 'copy) (list button 'copy id))
-                           ((button 'invoke action) (list button 'invoke id action)))
-                         (cdr row))
-                    '())))))
-
-(define (group-block model app items open? shown images?)
-  (let* ((key (app-key model app))
-         (urgent? (any (lambda (r) (eqv? 2 (field r "urgency"))) items))
-         (lead (or (find (lambda (r) (list? (field r "image"))) items) (car items)))
-         (visible (take items (min shown (length items))))
-         (blocks (map (lambda (record) (item-block model record open?)) visible))
-         (chevron (string-append key "-toggle"))
-         (count (format #f "~a ~a" (length items) (if open? "▴" "▾")))
-         (nodes
-          (layout-column
-           key '((padding . 12))
-           (rounded-back key (theme-color 'surface-raised) 16)
-           (hit key)
-           (layout-row
-            (string-append key "-row") '((gap . 12))
-            (art-nodes (string-append key "-art") (art model) lead 42 images?)
-            (apply layout-column (string-append key "-column")
-                   `((grow . 1) (shrink . 1) (min_width . 0) (gap . ,(if open? 6 2)))
-                   (layout-row
-                    (string-append key "-head") '((gap . 8) (align . "center"))
-                    (text (string-append key "-app") (short app 64) 12 (ink-soft)
-                          #:style '((grow . 1) (shrink . 1) (min_width . 0)))
-                    (text (string-append key "-time")
-                          (time-text (field (car items) "created_at_ms") (now-ms)) 12 (ink-soft))
-                    (layout-button chevron count #t (if urgent? 'danger 'primary-soft)
-                                   #:text-size 12 #:layout '((padding . #(2 10 2 10)))))
-                   (map car blocks))))))
-    (cons (with-root nodes (slide model key))
-          (append (list (list (string-append key "-hit") 'group app)
-                        (list chevron 'toggle app))
-                  (append-map cdr blocks)))))
-
 (define (seal key)
   (define (at angle r)
     (list (+ 42 (* r (cos angle))) (+ 42 (* r (sin angle)))))
   (define (ring suffix size width)
     (line suffix (vector (- 42 (/ size 2)) (- 42 (/ size 2)) size size) (circle-commands size) width))
+  (define brass
+    (match (theme-color 'primary) (#(r g b _) (vector r g b 0.6))))
   ;; `path-node` converts from sRGB, and theme colours are linear already.
   (define (line suffix bounds commands width)
-    (acons 'color (brass 0.6)
-           (path-node (string-append key suffix) bounds commands #(0 0 0 0)
-                      #:stroke width #:extra `((parent . ,key)))))
+    (let ((node (path-node (string-append key suffix) bounds commands #(0 0 0 0)
+                           #:stroke width #:extra `((parent . ,key)))))
+      (acons 'color brass (alist-delete 'color node))))
   (cons `((key . ,key) (kind . "group") (layout . ((width . 84) (height . 84) (self . "center") (shrink . 0))))
         (append
          (list (ring "-outer" 80 1.5) (ring "-middle" 56 1) (ring "-inner" 18 1.5))
@@ -681,118 +465,95 @@
                         1)))
               (iota 12)))))
 
-;; About how tall a group comes out, for closing the list up.
-(define (group-height records open?)
-  (define (item-height record)
-    (if open?
-        (let ((body (markup-plain (field record "body") 1024)))
-          (+ 6 24 (* 18 (text-lines (short (field record "summary") 160) 260 13)) 6
-             (* 17 (text-lines (if (string-null? body) "-" body) 312 12)) 6 28))
-        (+ 2 18)))
-  (+ 24 (max 42 (fold (lambda (record sum) (+ sum (item-height record))) 22 records))))
-
-;; The nodes of GROUPS, closing up over those that left, and their table.
-(define (group-list model groups preview)
-  (if (not (snapshot model))
-      (begin (set-group-motion! model (make-motion group-slide-ms))
-             (values '() '()))
-      (let ((motion (group-motion model))
-            (table '())
-            (budget max-expanded-items)
-            (images 0))
-        (motion-sync! motion groups (panel-monotonic-ms))
-        (let* ((blocks
-                (map (lambda (entry)
-                       (match (cons (motion-key entry) (motion-value entry))
-                         ((app . records)
-                          (let* ((open? (and (member app (expanded model)) #t))
-                                 (shown (min (if open? budget preview) (length records))))
-                            (when open? (set! budget (- budget shown)))
-                            (set! images (+ images 1))
-                            (let ((block (group-block model app records open? shown
-                                                      (<= images max-scene-images))))
-                              (set! table (append table (cdr block)))
-                              (cons (group-height (take records shown) open?) (car block)))))))
-                     (motion-list motion)))
-               (lifts (motion-lifts! motion (map car blocks) 8)))
-          (values (map (lambda (entry block lift)
-                         (placed model (app-key model (motion-key entry)) (cdr block)
-                                 (motion-phase entry) lift))
-                       (motion-list motion) blocks lifts)
-                  table)))))
-
-(define (placed model key nodes phase lift)
-  (let* ((x (case phase
-              ((leaving entering) group-width)
-              (else (dragged model key))))
-         (ease (if (or (gesture model) (not (zero? lift))) 0 group-slide-ms))
-         (nodes (faded nodes (not (eq? phase 'shown)) group-slide-ms))
-         (root (alist-delete 'offset (alist-delete 'transitions (car nodes)))))
-    (cons (append `((offset . ,(vector x lift)) (transitions . ((offset . ,ease)))) root)
-          (cdr nodes))))
+(define (group-views model groups preview)
+  (let ((budget max-expanded-items) (images 0)
+        (active (map (lambda (r) (field r "id")) (records model "active"))))
+    (map (match-lambda
+           ((app . records)
+            (let* ((open? (and (member app (expanded model)) #t))
+                   (shown (take records (min (if open? budget preview) (length records))))
+                   (lead (or (find (lambda (r) (list? (field r "image"))) records) (car records))))
+              (when open? (set! budget (- budget (length shown))))
+              (set! images (+ images 1))
+              (list app (length records)
+                    (any (lambda (r) (eqv? 2 (field r "urgency"))) records)
+                    (time-text (field (car records) "created_at_ms") (now-ms))
+                    (list (art-spec (art model) lead (<= images max-scene-images))
+                          (field lead "urgency"))
+                    open?
+                    (map (lambda (record)
+                           (let ((id (field record "id")))
+                             ;; A new revision is a new item, so a press on the old one is lost.
+                             (list (format #f "~a-~a" id (field record "revision"))
+                                   id
+                                   (record-note (art model) record #:images? #f
+                                                #:actionable? (and (memv id active)
+                                                                   (field record "actionable")))
+                                   (eqv? id (and=> (copied model) car)))))
+                         shown)))))
+         groups)))
 
 (define (notifications-nodes model)
   (let* ((state (snapshot model))
          (items (listed model))
          (count (length items))
          (groups (grouped items))
-         (groups (take groups (min max-groups (length groups))))
-         (preview (setting (settings model) 3 "notifs" "groupPreviewNum"))
-         (table '())
-         (blocks (call-with-values (lambda () (group-list model groups preview))
-                   (lambda (blocks entries)
-                     (set! table entries)
-                     blocks))))
-    (define (command key caption action style)
-      ;; A change of state must cancel a press captured on an old command.
-      (let ((key (format #f "v~a-~a" (view-version model) key)))
-        (set! table (cons (cons key action) table))
-        (layout-button key caption (connected? model) style #:layout '((padding . #(4 10 4 10))))))
-    (let ((nodes
-           (cons
-            `((key . "notifications-focus") (parent . "notifications-panel") (kind . "rect")
-              (bounds . #(0 0 1 1)) (color . ,clear) (input . #t) (autofocus . #t))
-            (layout-column
-             "notifications-panel" `((width . ,center-width) (max_height . 760) (padding . 24) (gap . 8))
-             (layout-row
-              "title" '((gap . 6) (align . "center"))
-              (and (> count 0) (text "title-count" (number->string count) 15 (brass)))
-              (text "title-text"
-                    (cond ((zero? count) "Notifications") ((= count 1) "notification") (else "notifications"))
-                    15 (brass) #:style '((grow . 1)))
-              (command "dnd" (if (and state (field state "dnd")) "DND on" "DND off")
-                       (list 'dnd (not (and state (field state "dnd"))))
-                       (if (and state (field state "dnd")) 'primary 'primary-soft))
-              (command "pause" (if (and state (field state "fullscreen_manual")) "Paused" "Pause")
-                       (list 'pause (not (and state (field state "fullscreen_manual"))))
-                       (if (and state (field state "fullscreen_manual")) 'primary 'primary-soft)))
-             (list `((key . "groove") (kind . "rect") (color . ,(brass 0.3))
-                     (layout . ((height . 1) (shrink . 0)))))
-             (and (not (string-null? (status model)))
-                  (text "status" (status model) 12 (ink-soft)))
-             ;; The same rule the toasts follow.
-             (and state
-                  (or (field state "fullscreen_manual")
-                      (and (field state "fullscreen")
-                           (equal? "off" (setting (settings model) "on" "notifs" "fullscreen"))))
-                  (text "suppressed"
-                        (if (equal? (field state "fullscreen_source") "unavailable")
-                            "Popups paused (safe fallback: compositor unavailable)"
-                            "Popups paused")
-                        12 (ink-soft)))
-             (if (null? blocks)
-                 (layout-column
-                  "empty" '((gap . 24) (padding . 40) (align . "center"))
-                  (seal "seal")
-                  (text "empty-text" "All up to date!" 18 (ink-soft)))
-                 (apply layout-scroll "notifications-list" '((gap . 8) (shrink . 1) (min_height . 0))
-                        blocks))
-             (and (> count 0)
-                  (layout-row
-                   "footer" '((justify . "end"))
-                   (command "clear-all" "Clear all" '(clear-all) 'primary-soft)))))))
-      (set-buttons! model table)
-      (list->vector nodes))))
+         (groups (group-views model (take groups (min max-groups (length groups)))
+                              (setting (settings model) 3 "notifs" "groupPreviewNum")))
+         (dnd? (and state (field state "dnd")))
+         (paused? (and state (field state "fullscreen_manual")))
+         ;; Commands are keyed by it: a change of state cancels a press on an old one.
+         (stamp (if state (format #f "~a ~a" (field state "epoch") (field state "revision")) ""))
+         (command (lambda (label action tone)
+                    (chip (and (connected? model) action) #:label label #:tone tone))))
+    (drag-nodes
+     (panel-view-nodes!
+      (drawing model) "notifications-panel"
+      (column #:width center-width #:max-height 760 #:pad 24 #:gap 8
+        (row #:gap 6 #:align "center"
+          (and (> count 0) (text count #:size 'larger #:tone 'primary))
+          (text (cond ((zero? count) "Notifications") ((= count 1) "notification") (else "notifications"))
+                #:size 'larger #:tone 'primary #:grow 1)
+          (each (at (list stamp) #:key at)
+            (row #:gap 6
+              (command (if dnd? "DND on" "DND off") (list 'dnd (not dnd?))
+                       (if dnd? 'primary 'primary-soft))
+              (command (if paused? "Paused" "Pause") (list 'pause (not paused?))
+                       (if paused? 'primary 'primary-soft)))))
+        (divider (tint 'primary 0.3))
+        (and (not (string-null? (status model)))
+             (text (status model) #:size 'smaller #:tone 'text-muted))
+        ;; The same rule the toasts follow.
+        (and state
+             (or paused?
+                 (and (field state "fullscreen")
+                      (equal? "off" (setting (settings model) "on" "notifs" "fullscreen"))))
+             (text (if (equal? (field state "fullscreen_source") "unavailable")
+                       "Popups paused (safe fallback: compositor unavailable)"
+                       "Popups paused")
+                   #:size 'smaller #:tone 'text-muted))
+        ;; Always there, so that the last group can fade out of it.
+        (scroll #:gap 8 #:shrink 1 #:min-height 0
+          (each (group groups #:key (car group))
+            (apply group-card group))
+          (and (null? groups)
+               (column #:gap 24 #:pad 40 #:align "center"
+                 (embed (seal "seal") #:width 84 #:height 84 #:self "center" #:shrink 0)
+                 (text "All up to date!" #:size 'large #:tone 'text-muted))))
+        (and (> count 0)
+             (each (at (list stamp) #:key at)
+               (row #:justify "end" (command "Clear all" '(clear-all) 'primary-soft))))))
+     (drawing model)
+     (lambda (action)
+       (match action
+         (((or 'group 'item) _)
+          (cond ((gesture model)
+                 => (match-lambda ((target . g) (if (equal? target action) (gesture-dx g) 0))))
+                ((swiped model)
+                 => (match-lambda ((target . dx) (if (equal? target action) dx 0))))
+                (else 0)))
+         (_ #f)))
+     (if (gesture model) 0 200))))
 
 ;;; Panel input
 
@@ -815,44 +576,49 @@
     (set-hidden! model (cons id (hidden model))))
   (request! model `((type . "dismiss") (id . ,id)) send))
 
+(define (perform! model action send)
+  (and (connected? model)
+       (match action
+         (('toggle app) (set-open! model app (not (member app (expanded model)))) #t)
+         (('close id) (dismiss! model id send) #t)
+         (('invoke id key) (request! model `((type . "invoke") (id . ,id) (key . ,key)) send) #t)
+         (('copy id)
+          (let ((record (record-of model id)))
+            (when (and record (copy-text! (field record "body")))
+              (set-copied! model (cons id (+ (panel-monotonic-ms) copied-ms))))
+            #t))
+         (('dnd value) (request! model `((type . "set_dnd") (value . ,value)) send) #t)
+         (('pause value) (request! model `((type . "set_fullscreen") (value . ,value)) send) #t)
+         (('clear-all) (request! model '((type . "clear_all")) send) #t)
+         (_ #f))))
+
+;; KEY is a node that was pressed.
 (define (notifications-activate! model key send)
-  (match (and (connected? model) (assoc-ref (buttons model) key))
-    (('toggle app) (set-open! model app (not (member app (expanded model)))))
-    (('dismiss id) (dismiss! model id send))
-    (('invoke id action) (request! model `((type . "invoke") (id . ,id) (key . ,action)) send))
-    (('copy id)
-     (let ((record (record-of model id)))
-       (when (and record (copy-text! (field record "body")))
-         (set-copied! model (cons id (+ (panel-monotonic-ms) copied-ms))))))
-    (('dnd value) (request! model `((type . "set_dnd") (value . ,value)) send))
-    (('pause value) (request! model `((type . "set_fullscreen") (value . ,value)) send))
-    (('clear-all) (request! model '((type . "clear_all")) send))
-    (_ #f)))
+  (panel-view-event! (drawing model) key (lambda (action _) (perform! model action send))))
 
 (define (target-app model target)
   (match target
     (('group app) app)
     (('item id) (and=> (record-of model id) (lambda (r) (field r "app_name"))))))
 
-(define (gesture-event! model key event x y send)
-  (let ((target (assoc-ref (buttons model) key))
-        (root (and (string-suffix? "-hit" key) (string-drop-right key 4))))
+(define (gesture-event! model target message send)
+  (let ((event (field message "event")) (x (field message "x")) (y (field message "y")))
     (match (list event target)
       (("press" ((or 'group 'item) _))
-       (set-gesture! model (cons* root target (gesture-start x y)))
+       (set-gesture! model (cons target (gesture-start x y)))
        #t)
       (("context" ((or 'group 'item) _))
        (let ((app (target-app model target)))
          (and app (begin (set-open! model app (not (member app (expanded model)))) #t))))
       (((or "drag" "release" "cancel") _)
        (match (gesture model)
-         ((k held . g)
-          (and (equal? k root)
+         ((held . g)
+          (and (equal? held target)
                (let ((g (if (equal? event "cancel") g (gesture-move g x y)))
                      (app (target-app model held)))
                  (cond
                   ((equal? event "drag")
-                   (set-gesture! model (cons* k held g))
+                   (set-gesture! model (cons held g))
                    (when (and app (> (abs (gesture-dy g))
                                      (setting (settings model) 20 "notifs" "expandThreshold")))
                      (set-open! model app (positive? (gesture-dy g)))))
@@ -862,6 +628,7 @@
                               (memq (gesture-end g (if (eq? (car held) 'group) group-width item-width)
                                                  (setting (settings model) 0.3 "notifs" "clearThreshold"))
                                     '(left right)))
+                     (set-swiped! model (cons held (gesture-dx g)))
                      (match held
                        (('group app) (request! model `((type . "clear_group") (app_name . ,app)) send))
                        (('item id) (dismiss! model id send))))))
@@ -883,20 +650,21 @@
                            (open-link! link)
                            (notifications-activate! model key send))
                        #t)))
-               (else (gesture-event! model key event (field message "x") (field message "y") send))))))
+               (else (panel-view-event! (drawing model) message
+                                        (lambda (target message)
+                                          (gesture-event! model target message send))))))))
 
 ;; #t when the view changed with time.
 (define (notifications-tick! model now)
   (reap-copies!)
   (reap-links!)
   (let ((icon? (art-poll! (art model)))
-        (moved? (motion-step! (group-motion model) now))
         (expired? (and (copied model) (>= now (cdr (copied model)))))
         (minute-now (quotient (now-ms) 60000)))
     (when expired? (set-copied! model #f))
     (let ((turned? (not (= minute-now (minute model)))))
       (set-minute! model minute-now)
-      (or icon? moved? expired? turned?))))
+      (or icon? expired? turned?))))
 
 ;;; Published observation
 

@@ -1,19 +1,19 @@
 (define-module (burl panels display)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
-  #:use-module (hearth ui)
-  #:use-module (json)
-  #:use-module (hearth theme)
-  #:use-module (hearth controls)
+  #:use-module (burl panel-view)
+  #:use-module (burl panels display-view)
+  #:use-module ((hearth ui) #:select (ui-field))
+  #:use-module (hearth view)
+  #:use-module (hearth components)
   #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (make-display-ui display-ui-update! display-ui-nodes display-ui-data
-            display-ui-activate! display-ui-input! display-ui-tick! display-ui-disconnected!
-            display-ui-status display-ui-selected
-            display-canvas-width canvas-fit snap-position quantise-scale next-scale))
+  #:export (make-display-ui display-ui-update! display-ui-nodes display-ui-view display-ui-drawing
+            display-ui-data display-ui-activate! display-ui-input! display-ui-dismiss!
+            display-ui-tick! display-ui-status display-ui-selected
+            canvas-fit snap-position quantise-scale next-scale))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (items value key) (let ((result (field value key))) (if (vector? result) (vector->list result) '())))
@@ -26,54 +26,45 @@
   (find (lambda (monitor) (equal? identity (field monitor "identity")))
         (items snapshot "monitors")))
 
-(define display-canvas-width (make-parameter 372))
 (define canvas-height 180)
 (define canvas-pad 16)
 (define snap-pixels 16)
 (define max-mode-rows 64)
 
-;; DRAG is (INDEX IDENTITY PRESS-X PRESS-Y START-X START-Y X Y), or #f.
+;; DRAG is (IDENTITY PRESS-X PRESS-Y START-X START-Y X Y), or #f.
 (define-record-type <display-ui>
-  (%make-ui envelope staged selected status serial view buttons pending deadline drag modes-open
-            seconds)
+  (%make-ui envelope staged selected status serial width pending deadline drag modes-open seconds
+            drawing)
   display-ui?
   (envelope envelope set-envelope!)
   (staged staged set-staged!)
   (selected display-ui-selected set-selected!)
   (status display-ui-status set-status!)
   (serial serial set-serial!)
-  (view view set-view!)
-  (buttons buttons set-buttons!)
+  (width width set-width!)
   (pending pending set-pending!)
   (deadline deadline set-deadline!)
   (drag drag set-drag!)
   (modes-open modes-open? set-modes-open!)
-  (seconds seconds set-seconds!))
+  (seconds seconds set-seconds!)
+  (drawing display-ui-drawing))
 
 (define (make-display-ui)
-  (%make-ui #f #f #f "Waiting for compositor" 0 0 '() #f #f #f #f #f))
+  (%make-ui #f #f #f "Waiting for compositor" 0 372 #f #f #f #f #f (make-panel-view)))
 
 (define (display-ui-data model)
   `((service . "display") (selected . ,(or (display-ui-selected model) ""))
     (preview_deadline_ms . ,(or (deadline model) 'null))))
 
 (define (invalidate! model)
-  (set-view! model (+ 1 (view model)))
   (set-drag! model #f)
-  (set-modes-open! model #f)
-  (set-buttons! model '()))
+  (set-modes-open! model #f))
 
 (define (clear-preview! model)
   (set-deadline! model #f)
   (set-seconds! model #f)
   (set-pending! model #f)
   (set-staged! model #f))
-
-(define (display-ui-disconnected! model)
-  (clear-preview! model)
-  (invalidate! model)
-  (set-envelope! model #f)
-  (set-status! model "Worker disconnected; display preview rollback is handled by the service"))
 
 (define (validate-mode mode)
   (require (and (integer? (field mode "width")) (<= 1 (field mode "width") 32768)
@@ -239,15 +230,16 @@
     (if (odd? (field config "transform")) (cons h w) (cons w h))))
 
 ;; (X Y W H) of every enabled monitor, keyed by its snapshot index.
+;; (IDENTITY X Y W H) of every enabled monitor.
 (define (enabled-rects model)
   (filter-map
-    (lambda (monitor index)
-      (let ((config (config-for model (field monitor "identity"))))
+    (lambda (monitor)
+      (let* ((identity (field monitor "identity"))
+             (config (config-for model identity)))
         (and (field config "enabled")
              (let ((size (logical-size model config)))
-               (list index (field config "x") (field config "y") (car size) (cdr size))))))
-    (items (snapshot model) "monitors")
-    (iota (length (items (snapshot model) "monitors")))))
+               (list identity (field config "x") (field config "y") (car size) (cdr size))))))
+    (items (snapshot model) "monitors")))
 
 ;; (FIT ORIGIN-X ORIGIN-Y) mapping logical positions into a WIDTH by HEIGHT canvas.
 (define (canvas-fit rects width height pad)
@@ -323,36 +315,28 @@
 
 ;;; Input
 
-(define (tile-index key)
-  (and (string? key) (string-prefix? "display-tile-" key)
-       (let ((n (string->number (substring key (string-length "display-tile-")))))
-         (and (exact-integer? n) (>= n 0) n))))
-
 (define (idle? model)
   (and (snapshot model) (editable? model) (not (pending model)) (not (deadline model))))
 
-(define (drag-start! model index x y)
-  (let ((monitors (items (snapshot model) "monitors")))
-    (and (< index (length monitors))
-         (let* ((identity (field (list-ref monitors index) "identity"))
-                (config (config-for model identity)))
-           (and (field config "enabled")
-                (begin
-                  (set-drag! model (list index identity x y (field config "x") (field config "y")
-                                         (field config "x") (field config "y")))
-                  #t))))))
+(define (drag-start! model identity x y)
+  (let ((config (config-for model identity)))
+    (and config (field config "enabled")
+         (begin
+           (set-drag! model (list identity x y (field config "x") (field config "y")
+                                  (field config "x") (field config "y")))
+           #t))))
 
 (define (drag-move! model x y)
   (match (drag model)
-    ((index identity px py sx sy _ _)
+    ((identity px py sx sy _ _)
      (let* ((rects (enabled-rects model))
-            (fit (car (canvas-fit rects (display-canvas-width) canvas-height canvas-pad)))
+            (fit (car (canvas-fit rects (width model) canvas-height canvas-pad)))
             (size (logical-size model (config-for model identity)))
             (position (snap-position (+ sx (/ (- x px) fit)) (+ sy (/ (- y py) fit))
                                      (car size) (cdr size)
-                                     (remove (lambda (r) (= (car r) index)) rects)
+                                     (remove (lambda (r) (equal? (car r) identity)) rects)
                                      (/ snap-pixels fit))))
-       (set-drag! model (list index identity px py sx sy
+       (set-drag! model (list identity px py sx sy
                               (inexact->exact (round (car position)))
                               (inexact->exact (round (cdr position)))))
        #t))
@@ -360,7 +344,7 @@
 
 (define (drag-end! model send)
   (match (drag model)
-    ((_ identity _ _ sx sy x y)
+    ((identity _ _ sx sy x y)
      (set-drag! model #f)
      (cond ((and (= sx x) (= sy y)) #t)
            (else
@@ -370,17 +354,14 @@
             #t)))
     (_ #f)))
 
-(define (display-ui-input! model message send)
+(define (tile-input! model identity message send)
   (let ((event (field message "event"))
-        (index (tile-index (field message "key")))
         (x (field message "x"))
         (y (field message "y")))
     (cond
-      ((and (equal? event "press") index (number? x) (number? y) (idle? model))
-       (set-selected! model (field (list-ref (items (snapshot model) "monitors")
-                                             (min index (- (length (items (snapshot model) "monitors")) 1)))
-                                   "identity"))
-       (drag-start! model index x y))
+      ((and (equal? event "press") (number? x) (number? y) (idle? model))
+       (set-selected! model identity)
+       (drag-start! model identity x y))
       ((and (equal? event "drag") (drag model) (number? x) (number? y) (idle? model))
        (drag-move! model x y))
       ((and (equal? event "release") (drag model)) (drag-end! model send))
@@ -412,61 +393,70 @@
                        (next-scale (field value "scale") direction
                                    (field mode "width") (field mode "height")))))))
 
-(define (mode-action-index action)
-  (and (string-prefix? "display-mode-" action)
-       (string->number (substring action (string-length "display-mode-")))))
+(define (act! model action send)
+  (match action
+    (('select-step step) (cycle-selection! model step))
+    ('modes (set-modes-open! model (not (modes-open? model))))
+    (('mode index)
+     (let ((modes (items (find-monitor (snapshot model) (display-ui-selected model)) "available_modes")))
+       (when (< index (length modes))
+         (stage-selected! model
+           (lambda (value) (replace-assoc value "mode" (list-ref modes index)))))))
+    (('scale direction) (step-scale! model direction))
+    ('rotate
+     (stage-selected! model
+       (lambda (value)
+         (let ((t (field value "transform")))
+           (replace-assoc value "transform" (+ (* 4 (quotient t 4)) (modulo (+ t 1) 4)))))))
+    (('move axis delta)
+     (stage-selected! model
+       (lambda (value) (replace-assoc value axis (+ (field value axis) delta)))))
+    ('bit-depth
+     (stage-selected! model
+       (lambda (value)
+         (replace-assoc value "bit_depth" (if (= 10 (field value "bit_depth")) 8 10)))))
+    ('vrr
+     (stage-selected! model
+       (lambda (value)
+         (let ((policy (field value "vrr")))
+           (replace-assoc value "vrr" (if (integer? policy) (modulo (+ policy 1) 4) 0))))))
+    ('enable (toggle-enabled! model send))
+    (('brightness step) (adjust-brightness! model step send))
+    ('reset
+     (set-staged! model #f)
+     (invalidate! model)
+     (set-status! model "Staged edits discarded"))
+    ('preview (preview! model send))
+    ('keep (send-action! model '((action . "keep")) send))
+    ('revert (send-action! model '((action . "revert")) send))))
+
+(define (perform model send)
+  (lambda (action message)
+    (match action
+      (('tile identity) (tile-input! model identity message send))
+      (('select identity)
+       (and (find-monitor (snapshot model) identity)
+            (begin
+              (unless (equal? identity (display-ui-selected model))
+                (set-selected! model identity)
+                (invalidate! model))
+              #t)))
+      (_ (and (snapshot model) (not (pending model))
+              (or (not (deadline model)) (memq action '(keep revert)))
+              (begin (act! model action send) #t))))))
+
+(define (display-ui-input! model message send)
+  (panel-view-event! (display-ui-drawing model) message (perform model send)))
 
 (define (display-ui-activate! model key send)
-  (let ((action (assoc-ref (buttons model) key))
-        (tile (tile-index key)))
-    (cond
-      ((and tile (snapshot model) (< tile (length (items (snapshot model) "monitors"))))
-       (let ((identity (field (list-ref (items (snapshot model) "monitors") tile) "identity")))
-         (unless (equal? identity (display-ui-selected model))
-           (set-selected! model identity)
-           (invalidate! model))))
-      ((and (snapshot model) action (not (pending model))
-            (or (not (deadline model)) (member action '("display-keep" "display-revert"))))
-       (cond
-         ((mode-action-index action)
-          => (lambda (index)
-               (let ((modes (items (find-monitor (snapshot model) (display-ui-selected model))
-                                   "available_modes")))
-                 (when (< index (length modes))
-                   (stage-selected! model
-                     (lambda (value) (replace-assoc value "mode" (list-ref modes index))))))))
-         (else
-          (match action
-            ("display-select-prev" (cycle-selection! model -1))
-            ("display-select-next" (cycle-selection! model 1))
-            ("display-mode" (set-modes-open! model (not (modes-open? model))))
-            ("display-scale-down" (step-scale! model -1))
-            ("display-scale-up" (step-scale! model 1))
-            ("display-rotate"
-             (stage-selected! model
-               (lambda (value)
-                 (let ((t (field value "transform")))
-                   (replace-assoc value "transform" (+ (* 4 (quotient t 4)) (modulo (+ t 1) 4)))))))
-            ((or "display-left" "display-right" "display-up" "display-down")
-             (let ((axis (if (member action '("display-left" "display-right")) "x" "y"))
-                   (delta (if (member action '("display-left" "display-up")) -100 100)))
-               (stage-selected! model
-                 (lambda (value) (replace-assoc value axis (+ (field value axis) delta))))))
-            ("display-bit-depth"
-             (stage-selected! model
-               (lambda (value)
-                 (replace-assoc value "bit_depth" (if (= 10 (field value "bit_depth")) 8 10)))))
-            ("display-enable" (toggle-enabled! model send))
-            ("display-brightness-down" (adjust-brightness! model -10 send))
-            ("display-brightness-up" (adjust-brightness! model 10 send))
-            ("display-reset"
-             (set-staged! model #f)
-             (invalidate! model)
-             (set-status! model "Staged edits discarded"))
-            ("display-preview" (preview! model send))
-            ("display-keep" (send-action! model '((action . "keep")) send))
-            ("display-revert" (send-action! model '((action . "revert")) send))
-            (_ #f))))))))
+  (panel-view-event! (display-ui-drawing model) key (perform model send)))
+
+;; Whether there was a preview to revert or an open mode list to close.
+(define (display-ui-dismiss! model send)
+  (cond ((not (snapshot model)) #f)
+        ((deadline model) ((perform model send) 'revert #f) #t)
+        ((and (modes-open? model) (editable? model)) ((perform model send) 'modes #f) #t)
+        (else #f)))
 
 (define (seconds-left model now-ms)
   (and (deadline model) (max 0 (quotient (+ (- (deadline model) now-ms) 999) 1000))))
@@ -495,136 +485,113 @@
               (inexact->exact (round (field mode "refresh_hz"))))
       "Preferred"))
 
-(define (canvas-nodes model)
+(define (canvas-view model)
   (let* ((rects (enabled-rects model))
-         (frame (canvas-fit rects (display-canvas-width) canvas-height canvas-pad))
-         (fit (first frame))
-         (monitors (items (snapshot model) "monitors")))
-    (apply append
-      (list `((key . "display-canvas") (kind . "group")
-              (layout . ((width . ,(display-canvas-width)) (height . ,canvas-height)
-                         (self . "center"))))
-            `((key . "display-canvas-bg") (parent . "display-canvas") (kind . "rect") (order . -1)
-              (color . ,(theme-color 'surface-raised)) (radius . 12)
-              (bounds . ,(vector 0 0 (display-canvas-width) canvas-height))))
-      (map (lambda (rect)
-             (match rect
-               ((index x y w h)
-                (let* ((dragged (and (drag model) (= index (car (drag model))) (drag model)))
-                       (lx (if dragged (list-ref dragged 6) x))
-                       (ly (if dragged (list-ref dragged 7) y))
-                       (cx (+ canvas-pad (* (- lx (second frame)) fit) 2))
-                       (cy (+ canvas-pad (* (- ly (third frame)) fit) 2))
-                       (cw (max 1 (- (* w fit) 4)))
-                       (ch (max 1 (- (* h fit) 4)))
-                       (monitor (list-ref monitors index))
-                       (picked? (equal? (field monitor "identity") (display-ui-selected model)))
-                       (key (format #f "display-tile-~a" index)))
-                  (list `((key . ,key) (parent . "display-canvas") (kind . "rect") (input . #t) (radius . 8)
-                          (color . ,(theme-color (cond (dragged 'primary) (picked? 'primary-soft)
-                                                       (else 'surface))))
-                          (bounds . ,(vector cx cy cw ch)))
-                        `((key . ,(string-append key "-name")) (parent . "display-canvas")
-                          (kind . "text") (order . 1) (text . ,(field monitor "name"))
-                          (font_size . ,(theme-font-size 'normal)) (color . ,(theme-color 'text))
-                          (overflow . "ellipsis")
-                          (bounds . ,(vector (+ cx 8) (+ cy (/ ch 2) -10) (max 1 (- cw 16)) 20))))))))
-           rects))))
+         (frame (canvas-fit rects (width model) canvas-height canvas-pad))
+         (fit (first frame)))
+    (display-canvas
+     (width model) canvas-height
+     (map (match-lambda
+            ((identity x y w h)
+             (let* ((dragged (and (drag model) (equal? identity (car (drag model))) (drag model)))
+                    (lx (if dragged (list-ref dragged 5) x))
+                    (ly (if dragged (list-ref dragged 6) y)))
+               (list identity (field (find-monitor (snapshot model) identity) "name")
+                     (+ canvas-pad (* (- lx (second frame)) fit) 2)
+                     (+ canvas-pad (* (- ly (third frame)) fit) 2)
+                     (max 1 (- (* w fit) 4))
+                     (max 1 (- (* h fit) 4))
+                     (cond (dragged 'dragged)
+                           ((equal? identity (display-ui-selected model)) 'picked)
+                           (else #f))))))
+          rects))))
+
+(define (small-button glyph label action)
+  (icon-button glyph label action #:fill 'surface-raised #:size 30))
+
+(define (controls-view model page?)
+  (let* ((monitor (find-monitor (snapshot model) (display-ui-selected model)))
+         (config (selected-config model))
+         (modes (items monitor "available_modes"))
+         (vrr (vrr-label config)))
+    (column #:gap 6
+      (setting-line (mode-label (field config "mode"))
+        (pill (if (modes-open? model) "Close" "Choose") 'modes #:pad #(5 14 5 14)
+              #:glyph (if (modes-open? model) "expand_less" "expand_more")))
+      (and (modes-open? model)
+           (scroll #:gap 2 #:max-height 180
+             (map (lambda (mode index)
+                    (radio-row (mode-label mode) (equal? mode (field config "mode")) (list 'mode index)))
+                  (take modes (min max-mode-rows (length modes)))
+                  (iota (min max-mode-rows (length modes))))))
+      (setting-line (format #f "Scale: ~,3f×" (field config "scale"))
+        (small-button "remove" "Smaller" '(scale -1))
+        (small-button "add" "Larger" '(scale 1)))
+      (setting-line (format #f "Transform: ~a" (transform-label (field config "transform")))
+        (small-button "cached" "Rotate" 'rotate))
+      (setting-line "10-bit colour" (switch (= 10 (field config "bit_depth")) 'bit-depth))
+      (setting-line "Output enabled" (switch (eq? (field config "enabled") #t) 'enable))
+      (setting-line (format #f "Position: ~a, ~a" (field config "x") (field config "y"))
+        ;; The icon subset has no four-way arrows.
+        (small-pill "←" '(move "x" -100))
+        (small-pill "→" '(move "x" 100))
+        (small-pill "↑" '(move "y" -100))
+        (small-pill "↓" '(move "y" 100)))
+      (if page?
+          (pill (format #f "VRR: ~a" vrr) 'vrr #:glyph "cached" #:pad #(5 14 5 14))
+          (caption (format #f "VRR policy: ~a" vrr)))
+      (and (staged model)
+           (row #:gap 8
+             (small-pill "Reset" 'reset #:grow 1)
+             (small-pill "Apply" 'preview #:tone 'primary #:grow 1))))))
+
+(define (detail-view model page?)
+  (let* ((monitor (find-monitor (snapshot model) (display-ui-selected model)))
+         (percent (field (field monitor "brightness") "percent"))
+         (error-text (field (snapshot model) "config_error"))
+         (live? (not (deadline model))))
+    (column #:gap 8
+      (and (deadline model)
+           (column #:gap 8 #:pad 12 #:fill 'primary-soft #:radius 12
+             (text (format #f "Keep these display changes? Reverting in ~as" (or (seconds model) 15))
+                   #:overflow "wrap")
+             (row #:gap 8
+               (small-pill "Revert" 'revert #:grow 1)
+               (small-pill "Keep" 'keep #:tone 'primary #:grow 1))))
+      (row #:align "center" #:gap 8
+        (small-button "chevron_left" "Previous monitor" (and live? '(select-step -1)))
+        (column #:grow 1 #:basis 0 #:min-width 0 #:align "center"
+          (heading (field monitor "name"))
+          (caption (field monitor "description") #:max-width "100%"))
+        (small-button "chevron_right" "Next monitor" (and live? '(select-step 1))))
+      (setting-line (if (integer? percent)
+                        (format #f "Brightness: ~a%" percent)
+                        "Brightness: unsupported")
+        (small-button "remove" "Dimmer" (and live? '(brightness -10)))
+        (small-button "add" "Brighter" (and live? '(brightness 10))))
+      (cond ((string? error-text) (caption error-text #:tone 'danger #:overflow "wrap"))
+            (live? (controls-view model page?))
+            (else #f)))))
+
+;; On the settings page the shell has the title, and VRR can be changed.
+(define (display-ui-view model canvas-width page?)
+  (set-width! model canvas-width)
+  (let ((state (snapshot model)))
+    (panel-body (+ canvas-width 48)
+      (and (not page?) (title "Monitors"))
+      (and (not (equal? (display-ui-status model) "Display settings"))
+           (caption (display-ui-status model) #:overflow "wrap"))
+      (and state (not (string? (field state "config_error"))) (canvas-view model))
+      ;; Keyed so that a press held while the display under it changes is dropped.
+      (if state
+          (each (target (list (format #f "~a ~a ~a" (field state "owner") (field state "generation")
+                                      (display-ui-selected model)))
+                        #:key target)
+            (detail-view model page?))
+          (caption "Display inventory is unavailable")))))
 
 (define (display-ui-nodes model)
-  (set-buttons! model '())
-  (let ((snapshot (snapshot model)))
-    (define (act action)
-      (let ((key (format #f "display-v~a-g~a-~a-~a" (view model) (field snapshot "generation")
-                         (display-ui-selected model) action)))
-        (set-buttons! model (acons key action (buttons model)))
-        key))
-    (define* (button action label #:key (style 'plain) (enabled? #t) (layout '()) (icon #f))
-      (pk-button (act action) label #:style style #:enabled? enabled? #:layout layout #:icon icon))
-    (define* (icon-button action icon label #:key (enabled? #t))
-      (pk-icon-button (act action) icon label #:enabled? enabled? #:tonal? #t #:size 30))
-    (define (switch action on?)
-      (pk-switch (act action) on?))
-    (define (value-row key text . controls)
-      (apply layout-row key '((align . "center") (gap . 6) (min_height . 32))
-        (layout-text (string-append key "-value") text #:style '((grow . 1) (shrink . 1)))
-        controls))
-    (define (banner)
-      (layout-column "preview-actions" '((gap . 8) (padding . 12))
-        (layout-fill "preview-bg" (theme-color 'primary-soft) #:radius 12)
-        (layout-text "preview-text"
-                     (format #f "Keep these display changes? Reverting in ~as"
-                             (or (seconds model) 15))
-                     #:overflow "wrap")
-        (layout-row "preview-buttons" '((gap . 8))
-          (button "display-revert" "Revert" #:layout '((grow . 1)))
-          (button "display-keep" "Keep" #:style 'primary #:layout '((grow . 1))))))
-    (define (mode-list monitor config)
-      (let ((modes (items monitor "available_modes")))
-        (apply layout-scroll "mode-list" '((gap . 2) (max_height . 180))
-               (map (lambda (mode index)
-                      (pk-radio-row (act (format #f "display-mode-~a" index)) (mode-label mode)
-                                    (equal? mode (field config "mode"))))
-                    (take modes (min max-mode-rows (length modes)))
-                    (iota (min max-mode-rows (length modes)))))))
-    (define (detail-nodes)
-      (let* ((monitor (find-monitor snapshot (display-ui-selected model)))
-             (config (selected-config model))
-             (percent (field (field monitor "brightness") "percent"))
-             (error-text (field snapshot "config_error"))
-             (live? (not (deadline model))))
-        (list
-          (and (not (string? error-text)) (canvas-nodes model))
-          (and (deadline model) (banner))
-          (layout-row "select-row" '((align . "center") (gap . 8))
-            (icon-button "display-select-prev" "chevron_left" "Previous monitor" #:enabled? live?)
-            (layout-column "output-names" '((grow . 1) (shrink . 1) (align . "center"))
-              (pk-heading "output" (field monitor "name"))
-              (pk-caption "output-description" (field monitor "description")))
-            (icon-button "display-select-next" "chevron_right" "Next monitor" #:enabled? live?))
-          (value-row "brightness"
-                     (if (integer? percent) (format #f "Brightness: ~a%" percent) "Brightness: unsupported")
-                     (icon-button "display-brightness-down" "remove" "Dimmer" #:enabled? live?)
-                     (icon-button "display-brightness-up" "add" "Brighter" #:enabled? live?))
-          (cond
-            ((string? error-text)
-             (pk-caption "config-error" error-text #:overflow "wrap" #:color (theme-color 'danger)))
-            ((deadline model) #f)
-            (else
-             (apply layout-column "display-controls" '((gap . 6))
-               (list
-                 (value-row "mode" (mode-label (field config "mode"))
-                            (button "display-mode" (if (modes-open? model) "Close" "Choose")
-                                    #:icon (if (modes-open? model) "expand_less" "expand_more")))
-                 (and (modes-open? model) (mode-list monitor config))
-                 (value-row "scale" (format #f "Scale: ~,3f×" (field config "scale"))
-                            (icon-button "display-scale-down" "remove" "Smaller")
-                            (icon-button "display-scale-up" "add" "Larger"))
-                 (value-row "transform" (format #f "Transform: ~a" (transform-label (field config "transform")))
-                            (icon-button "display-rotate" "cached" "Rotate"))
-                 (value-row "depth" "10-bit colour"
-                            (switch "display-bit-depth" (= 10 (field config "bit_depth"))))
-                 (value-row "enabled" "Output enabled"
-                            (switch "display-enable" (eq? (field config "enabled") #t)))
-                 (value-row "position" (format #f "Position: ~a, ~a" (field config "x") (field config "y"))
-                            ;; The icon subset has no four-way arrows.
-                            (button "display-left" "←")
-                            (button "display-right" "→")
-                            (button "display-up" "↑")
-                            (button "display-down" "↓"))
-                 (pk-caption "vrr-policy" (format #f "VRR policy: ~a" (vrr-label config)))
-                 (and (staged model)
-                      (layout-row "apply-row" '((gap . 8))
-                        (button "display-reset" "Reset" #:layout '((grow . 1)))
-                        (button "display-preview" "Apply" #:style 'primary
-                                #:layout '((grow . 1)))))))))))) 
-    (pk-popout "display" (+ (display-canvas-width) 48)
-      (cons* (pk-title "title" "Monitors")
-             (and (not (equal? (display-ui-status model) "Display settings"))
-                  (pk-caption "status" (display-ui-status model) #:overflow "wrap"))
-             (if snapshot
-                 (detail-nodes)
-                 (list (pk-caption "unavailable" "Display inventory is unavailable")))))))
+  (panel-view-nodes! (display-ui-drawing model) "display-panel" (display-ui-view model 372 #f)))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -646,9 +613,7 @@
   (and (panel-desktop-input? message channel)
        (display-ui-input! model message (panel-send-to send! "display"))))
 ;; A drag outruns the scene it causes.
-(define (panel-input-stale? _model message)
-  (and (member (panel-field message "event") '("drag" "release" "cancel"))
-       (tile-index (panel-field message "key"))
-       #t))
+(define (panel-input-stale? model message)
+  (panel-view-stale? (display-ui-drawing model) message))
 (define (panel-tick! model _now)
   (display-ui-tick! model (panel-wall-ms)))

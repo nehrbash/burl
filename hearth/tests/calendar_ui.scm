@@ -1,8 +1,7 @@
 (setenv "TZ" "UTC0")
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl agenda-worker) (burl panels calendar) (hearth ui) (json) (srfi srfi-1))
-(use-modules (srfi srfi-13))
-(define (check value message) (unless value (error message)))
+(use-modules (srfi srfi-13) (view-driver))
 (define (wire value) (json-string->scm (scm->json-string value)))
 
 ;; 2026-12-22 is a Tuesday.
@@ -58,25 +57,24 @@
   (check (string-contains scene "December 2026") "month title")
   (check (string-contains scene "in 30 min") "next event countdown"))
 
-(define (join-next-key)
-  (find (lambda (key) (string-prefix? "calendar-join-next-" key))
-        (keys (calendar-ui-nodes model))))
-(define stale-join (join-next-key))
+(define (control label) (key-of (calendar-ui-nodes model) label))
+(define (press label) (calendar-ui-activate! model (control label) send))
+(define stale-join (control "Join"))
 (check (calendar-ui-activate! model stale-join send) "join did not activate")
 (check (equal? meet (field-of (field-of (car sent) 'request) "link")) "join sends the link")
 (check (not (calendar-ui-activate! model stale-join send)) "join sent twice while pending")
 
-(calendar-ui-activate! model "calendar-month-next" send)
+(press "Next month")
 (check (string-contains (text (calendar-ui-nodes model)) "January 2027") "next month")
-(calendar-ui-activate! model "calendar-month-today" send)
-(calendar-ui-activate! model "calendar-open" send)
+(press "January 2027")
+(press "Open calendar")
 (let ((scene (text (check-tree (calendar-ui-nodes model)))))
   (check (string-contains scene "Next seven days") "week view"))
 (check (not (calendar-ui-tick! model (+ now 1000))) "a second forced a redraw")
 (check (calendar-ui-tick! model (+ now 60000)) "a minute did not redraw")
 
 ;; A join button drawn for one meeting never opens another.
-(calendar-ui-activate! model "calendar-back" send)
+(press "Back to month")
 (calendar-ui-message! model (envelope (list (event "Other" "2026-12-22T09:30:00Z"
                                                    "2026-12-22T09:45:00Z"
                                                    #:link "https://meet.google.com/xyz"))))

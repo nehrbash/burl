@@ -1,15 +1,18 @@
 (define-module (burl settings about)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
+  #:use-module (hearth components)
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 regex)
   #:use-module (json)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
-  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show!
+  #:export (page-id page-title page-icon make-page page-nodes page-tick! page-show!
             sanitise-dmi os-release-name cli-version hearth-version))
 
 (define page-id "about")
@@ -76,9 +79,10 @@
       ("Firmware" . ,(dmi "bios_version")))))
 
 (define-record-type <about-page>
-  (%make-about context facts jobs cli hearth plugins asked?)
+  (%make-about context drawing facts jobs cli hearth plugins asked?)
   about-page?
   (context context)
+  (drawing drawing)
   (facts facts)
   (jobs jobs set-jobs!)
   (cli cli set-cli!)
@@ -87,9 +91,7 @@
   (asked? asked? set-asked!))
 
 (define (make-page context)
-  (%make-about context (system-facts) '() #f (installed-hearth) #f #f))
-
-(define (page-worker-specs _model) '())
+  (%make-about context (make-panel-view) (system-facts) '() #f (installed-hearth) #f #f))
 
 (define (page-show! model _send!)
   (unless (asked? model)
@@ -123,46 +125,39 @@
                      done)
            #t))))
 
-(define (page-activate! _model _key _send!) #f)
-(define (page-input! _model _message _send!) #f)
-(define (page-message! _model _worker _message _send!) #f)
-
 ;; The config root holds the logo when its asset has been rendered there.
 (define (logo)
   (let ((module (search-path %load-path "burl/settings/about.scm")))
     (and module
          (let ((root (dirname (dirname (dirname (dirname module))))))
            (and (file-exists? (string-append root "/assets/woodland/settings-logo.png"))
-                (kit-image "about-logo" '((asset . "woodland/settings-logo.png"))
-                           #:style '((width . 128) (height . 128))))))))
+                (image '((asset . "woodland/settings-logo.png")) #:width 128 #:height 128))))))
 
-(define (info-rows prefix entries)
-  (map (lambda (entry index)
-         (kit-info (format #f "~a-~a" prefix index) (car entry)
-                   (if (and (cdr entry) (not (string-null? (cdr entry)))) (cdr entry) "…")))
-       entries (iota (length entries))))
+(define (info-rows entries)
+  (map (match-lambda
+         ((label . value)
+          (form-info label (if (and value (not (string-null? value))) value "…"))))
+       entries))
 
 (define (page-nodes model)
   (let* ((env (context-env (context model)))
          (shell (or (env "BURL_SHELL_VERSION") "Development checkout")))
-    (apply
-     kit-column "about-page-body" `((width . ,(kit-width)) (gap . 4) (shrink . 0))
-     (kit-row "about-hero"
-              (list (kit-column
-                     "about-hero-body" '((grow . 1) (align . "center") (gap . 8) (padding . 28))
-                     (logo)
-                     (kit-text "about-name" "Burl" #:size 'extra-large)
-                     (kit-text "about-version" shell #:color (kit-color "onSurfaceVariant")))))
-     (kit-section "about-system" "System")
-     (append
-      (info-rows "about-fact" (facts model))
-      (list (kit-section "about-software" "Software"))
-      (info-rows "about-tool"
-                 `(("Shell" . ,shell)
+    (page-view-nodes!
+     (drawing model) page-id
+     (form
+      #:gap 4
+      (form-row
+       (column #:grow 1 #:align "center" #:gap 8 #:pad 28
+         (logo)
+         (text "Burl" #:size 'extra-large)
+         (text shell #:tone 'text-muted)))
+      (section "System")
+      (info-rows (facts model))
+      (section "Software")
+      (info-rows `(("Shell" . ,shell)
                    ("Plugin" . ,(env "BURL_PLUGIN_VERSION"))
                    ("CLI" . ,(cli model))
                    ("Hearth" . ,(about-hearth model))))
-      (list (kit-section "about-plugins-heading" "Plugins"))
-      (info-rows "about-plugins"
-                 `(("Loaded plugins"
+      (section "Plugins")
+      (info-rows `(("Loaded plugins"
                     . ,(and (plugins model) (number->string (plugins model))))))))))

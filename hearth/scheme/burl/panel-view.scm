@@ -5,7 +5,15 @@
                                               panel-view-actions (panel-view-nodes! . draw!)))
   #:use-module ((hearth view-host) #:select (current-tones))
   #:re-export (make-panel-view panel-view-event! panel-view-stale? panel-view-action panel-view-actions)
-  #:export (panel-view-nodes! page-view-nodes!))
+  #:export (panel-view-nodes! page-view-nodes! capture-escape))
+
+(define (capture-escape nodes)
+  "NODES, whose controls get Escape before it closes the surface: a page may use it to go back."
+  (map (lambda (node)
+         (if (and (eq? #t (assq-ref node 'input)) (not (assq 'capture_keys node)))
+             (acons 'capture_keys #("Escape") node)
+             node))
+       nodes))
 
 (define* (panel-view-nodes! panel key view #:key (focus? #t) art?)
   "As in (hearth panel-view), standing still when the desktop's motion is paused. With ART? it lies

@@ -1,12 +1,12 @@
 (define-module (burl settings mouse)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
+  #:use-module (hearth components)
   #:use-module (json)
   #:use-module (ice-9 match)
-  #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show!
+  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-tick! page-show!
             eval-command option-value))
 
 (define page-id "mouse")
@@ -47,15 +47,16 @@
         (equal? got value))))
 
 (define-record-type <page>
-  (%make-page context actual ready? error job)
+  (%make-page context drawing actual ready? error job)
   page?
   (context context)
+  (drawing drawing)
   (actual actual set-actual!)
   (ready? ready? set-ready!)
   (error page-error set-error!)
   (job job set-job!))
 
-(define (make-page context) (%make-page context '() #f #f #f))
+(define (make-page context) (%make-page context (make-panel-view) '() #f #f #f))
 
 (define (run! model argv next)
   (let ((handle (false-if-exception
@@ -103,51 +104,36 @@
   (let ((entry (assoc key (actual model))))
     (if entry (cdr entry) default)))
 
-(define (sensitivity model)
-  (inexact->exact (round (* 100 (value model "sensitivity" 0)))))
+(define (page-view model)
+  (define enabled? (and (ready? model) (not (job model))))
+  (define accelerating? (equal? (value model "accel_profile" "") "adaptive"))
+  (define* (toggle key label #:optional detail (on? (value model key #f)) (to (not on?)))
+    (form-toggle label on? (and enabled? `(set ,key ,to)) #:detail detail))
+  (form
+   (section "Mouse & trackball" #:first? #t)
+   (toggle "accel_profile" "Pointer acceleration"
+           "Adaptive speed for trackballs; turn off for consistent gaming movement"
+           accelerating? (if accelerating? "flat" "adaptive"))
+   (form-stepper "Sensitivity" (inexact->exact (round (* 100 (value model "sensitivity" 0))))
+                 (and enabled? 'speed) #:detail "Pointer speed" #:from -100 #:to 100 #:step 5)
+   (toggle "natural_scroll" "Natural scrolling")
+   (toggle "left_handed" "Left-handed buttons" "Swap the primary and secondary mouse buttons")
+   (and (page-error model) (note (page-error model) #:tone 'danger))
+   (form-link "refresh" "Refresh mouse settings" 'refresh)))
 
-(define (acceleration? model)
-  (equal? (value model "accel_profile" "") "adaptive"))
-
-(define (page-nodes model)
-  (let ((enabled? (and (ready? model) (not (job model))))
-        (percent (sensitivity model)))
-    (kit-column
-     "mouse" `((width . ,(kit-width)) (gap . 2) (shrink . 0))
-     (kit-section "mouse-pointer" "Mouse & trackball" #:first? #t)
-     (kit-toggle "mouse-acceleration" "Pointer acceleration" (acceleration? model)
-                 #:subtext "Adaptive speed for trackballs; turn off for consistent gaming movement"
-                 #:enabled? enabled?)
-     (kit-stepper "mouse-sensitivity" "Sensitivity" percent #:subtext "Pointer speed"
-                  #:from (if enabled? -100 percent) #:to (if enabled? 100 percent) #:step 5)
-     (kit-toggle "mouse-natural" "Natural scrolling" (value model "natural_scroll" #f)
-                 #:enabled? enabled?)
-     (kit-toggle "mouse-left" "Left-handed buttons" (value model "left_handed" #f)
-                 #:subtext "Swap the primary and secondary mouse buttons" #:enabled? enabled?)
-     (and (page-error model)
-          (kit-note "mouse-error" (page-error model) #:color (kit-color "error")))
-     (kit-nav "mouse-refresh" "refresh" "Refresh mouse settings"))))
+(define (page-nodes model) (page-view-nodes! (drawing model) page-id (page-view model)))
 
 (define (page-show! model _send!) (refresh! model))
 
 (define (page-activate! model key _send!)
-  (cond
-   ((equal? key "mouse-acceleration")
-    (set-value! model "accel_profile" (if (acceleration? model) "flat" "adaptive"))
-    #t)
-   ((equal? key "mouse-natural")
-    (set-value! model "natural_scroll" (not (value model "natural_scroll" #f)))
-    #t)
-   ((equal? key "mouse-left")
-    (set-value! model "left_handed" (not (value model "left_handed" #f)))
-    #t)
-   ((equal? key "mouse-refresh") (refresh! model) #t)
-   ((kit-stepper-direction "mouse-sensitivity" key)
-    => (lambda (direction)
-         (set-value! model "sensitivity"
-                     (/ (kit-step (sensitivity model) direction -100 100 5) 100))
-         #t))
-   (else #f)))
+  (panel-view-event!
+   (drawing model) key
+   (lambda (action _message)
+     (match action
+       ('refresh (refresh! model))
+       (('set name to) (set-value! model name to))
+       (('speed percent) (set-value! model "sensitivity" (/ percent 100))))
+     #t)))
 
 (define (page-tick! model _now)
   (match (job model)
@@ -159,7 +145,3 @@
               (next (car result) (cadr result))
               #t))))
     (_ #f)))
-
-(define (page-input! _model _message _send!) #f)
-(define (page-message! _model _worker _message _send!) #f)
-(define (page-worker-specs _model) '())

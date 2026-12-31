@@ -1,13 +1,13 @@
 (define-module (burl toasts)
   #:use-module (burl hypr-ipc)
   #:use-module (burl icons)
-  #:use-module (burl list-motion)
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl scheme-watch)
   #:use-module (burl tokens)
   #:use-module (hearth hub-client)
-  #:use-module (hearth theme)
   #:use-module (hearth ui)
+  #:use-module ((hearth view) #:select (row column text each))
   #:use-module (ice-9 match)
   #:use-module (ice-9 regex)
   #:use-module (srfi srfi-1)
@@ -15,7 +15,7 @@
   #:export (make-toast keyboard-toasts device-toast dnd-toast game-mode-toast focus-toast
             keep-awake-toast charger-toast battery-toast countdown-toast
             make-toast-queue toast-queue-ingest! toast-queue-tick! toast-queue-dismiss!
-            toast-queue-visible toast-queue-ids toast-nodes hit-rect run-toasts))
+            toast-queue-visible toast-queue-ids toast-nodes run-toasts))
 
 ;; System toasts: what each event says, the on-screen queue, its woodland cards
 ;; and the layer controller that draws them.  `(burl session-worker)` produces
@@ -113,12 +113,10 @@
 (define max-entries 16)
 
 (define-record-type <entry>
-  (make-entry toast phase since)
+  (make-entry toast since)
   entry?
   (toast entry-toast)
-  ;; entering, shown or closing
-  (phase entry-phase set-entry-phase!)
-  (since entry-since set-entry-since!))
+  (since entry-since))
 
 (define-record-type <queue>
   (%make-queue entries seen)
@@ -131,10 +129,11 @@
 (define (entry-id entry) (field (entry-toast entry) "id"))
 (define (toast-queue-ids queue) (map entry-id (queue-entries queue)))
 
-(define (close-entry! entry now)
-  (unless (eq? 'closing (entry-phase entry))
-    (set-entry-phase! entry 'closing)
-    (set-entry-since! entry now)))
+;; Removes the entries DONE? picks; #t when there was one.
+(define (drop-entries! queue done?)
+  (let ((kept (remove done? (queue-entries queue))))
+    (and (< (length kept) (length (queue-entries queue)))
+         (begin (set-queue-entries! queue kept) #t))))
 
 ;; STATE is the burl-session state: "toasts" oldest first and the ids of the
 ;; "sticky" ones still open.  WALL is epoch ms, NOW monotonic.  Returns #t when
@@ -155,57 +154,31 @@
                           (member id open)
                           (and (real? created) (< (- wall created) timeout))))
              (set! changed #t)
-             (let ((entries (cons (make-entry toast 'entering now) (queue-entries queue))))
+             (let ((entries (cons (make-entry toast now) (queue-entries queue))))
                (set-queue-entries! queue (take entries (min max-entries (length entries)))))))))
      (items (field state "toasts")))
-    (for-each (lambda (entry)
-                (when (and (negative? (field (entry-toast entry) "timeout_ms"))
-                           (not (member (entry-id entry) open))
-                           (not (eq? 'closing (entry-phase entry))))
-                  (set! changed #t)
-                  (close-entry! entry now)))
-              (queue-entries queue))
-    changed))
+    (let ((closed? (drop-entries! queue (lambda (entry)
+                                          (and (negative? (field (entry-toast entry) "timeout_ms"))
+                                               (not (member (entry-id entry) open)))))))
+      (or changed closed?))))
 
 (define (toast-queue-tick! queue now)
-  (let ((changed #f))
-    (for-each
-     (lambda (entry)
-       (let ((timeout (field (entry-toast entry) "timeout_ms")))
-         (case (entry-phase entry)
-           ((entering) (set-entry-phase! entry 'shown) (set! changed #t))
-           ((shown) (when (and (positive? timeout) (>= (- now (entry-since entry)) timeout))
-                      (close-entry! entry now)
-                      (set! changed #t))))))
-     (queue-entries queue))
-    (let ((kept (remove (lambda (entry)
-                          (and (eq? 'closing (entry-phase entry))
-                               (>= (- now (entry-since entry)) exit-ms)))
-                        (queue-entries queue))))
-      (unless (= (length kept) (length (queue-entries queue)))
-        (set-queue-entries! queue kept)
-        (set! changed #t)))
-    changed))
+  (drop-entries! queue (lambda (entry)
+                         (let ((timeout (field (entry-toast entry) "timeout_ms")))
+                           (and (positive? timeout) (>= (- now (entry-since entry)) timeout))))))
 
-(define (toast-queue-dismiss! queue id now)
-  (let ((entry (find (lambda (e) (equal? id (entry-id e))) (queue-entries queue))))
-    (and entry (begin (close-entry! entry now) #t))))
+(define (toast-queue-dismiss! queue id)
+  (drop-entries! queue (lambda (entry) (equal? id (entry-id entry)))))
 
-;; (TOAST . PHASE) newest first.  MODE is the toasts.fullscreen setting.
+;; The toasts to show, newest first.  MODE is the toasts.fullscreen setting.
 (define (toast-queue-visible queue fullscreen? mode maximum)
-  (let ((allowed (filter (lambda (entry)
+  (let ((allowed (filter (lambda (toast)
                            (or (not fullscreen?)
                                (equal? mode "all")
                                (and (equal? mode "important")
-                                    (member (field (entry-toast entry) "type") '("warning" "error")))))
-                         (queue-entries queue))))
-    (let loop ((rest allowed) (open 0) (kept '()))
-      (cond ((null? rest) (reverse kept))
-            ((eq? 'closing (entry-phase (car rest)))
-             (loop (cdr rest) open (cons (cons (entry-toast (car rest)) 'closing) kept)))
-            ((>= open maximum) (loop (cdr rest) open kept))
-            (else (loop (cdr rest) (+ open 1)
-                        (cons (cons (entry-toast (car rest)) (entry-phase (car rest))) kept)))))))
+                                    (member (field toast "type") '("warning" "error")))))
+                         (map entry-toast (queue-entries queue)))))
+    (take allowed (max 0 (min maximum (length allowed))))))
 
 ;;; Cards
 
@@ -213,7 +186,6 @@
 (define card-height 68)
 (define card-gap 8)
 (define margin 12)
-(define slide (vector (+ card-width margin) 0))
 
 (define (glyph name) (or (false-if-exception (icon-text name)) ""))
 
@@ -226,64 +198,31 @@
         ((equal? type "error") '(danger danger on-danger danger on-danger))
         (else '(surface text-muted surface-raised text-muted text))))
 
-(define (box key parent x y w h radius color . extra)
-  `((key . ,key) (parent . ,parent) (kind . "rect") (bounds . ,(vector x y w h))
-    (radius . ,radius) (color . ,color) ,@extra))
-
-;; Path nodes cannot take input, so a clear rectangle above one does.
-(define (hit-rect key parent x y w h . extra)
-  `((key . ,key) (parent . ,parent) (kind . "rect") (bounds . ,(vector x y w h))
-    (color . #(0 0 0 0)) (input . #t) ,@extra))
-
-(define (label key parent text x y w h size color . extra)
-  `((key . ,key) (parent . ,parent) (kind . "text") (order . 3) (bounds . ,(vector x y w h))
-    (text . ,text) (font_size . ,size) (color . ,color) (overflow . "ellipsis") ,@extra))
-
-(define (card-nodes toast phase x y lift)
+(define (toast-card toast)
   (match (palette (field toast "type"))
     ((background border disc disc-ink ink)
-     (let* ((key (string-append "toast-" (field toast "id")))
-            (part (lambda (suffix) (string-append key suffix)))
-            (rest (vector 0 lift))
-            (away `((offset . ,(vector (vector-ref slide 0) lift)))))
-       (cons
-        `((key . ,key) (kind . "group") (bounds . ,(vector x y card-width card-height))
-          ;; A group moves its children only when it is laid out.
-          (layout . ((width . ,card-width) (height . ,card-height)))
-          (offset . ,rest)
-          (state . ,(case phase ((entering) "enter") ((closing) "exit") (else "")))
-          (states . ((enter . ,away) (exit . ,away)))
-          (transition_ms . ,exit-ms))
-        (faded
-         (list
-          (box (part "-face") key 0 0 card-width card-height 17 (theme-color background)
-               '(order . 1) `(border . ((width . 1) (color . ,(theme-color border)))))
-          (hit-rect (part "-hit") key 0 0 card-width card-height '(order . 4))
-          (box (part "-disc") key 12 12 44 44 16 (theme-color disc) '(order . 2))
-          (label (part "-icon") key (glyph (field toast "icon")) 23 19 26 30 22
-                 (theme-color disc-ink) `(font_family . ,(icon-family #f)))
-          (label (part "-title") key (field toast "title") 68 13 (- card-width 84) 22 15
-                 (theme-color ink))
-          (label (part "-message") key (plain (field toast "message")) 68 36 (- card-width 84) 20 13
-                 (theme-color ink)))
-         (memq phase '(entering closing))
-         exit-ms))))))
+     (row #:press (list 'dismiss (field toast "id")) #:fill background #:hover background
+          #:border border #:radius 17 #:height card-height #:shrink 0 #:pad #(12 16 12 12) #:gap 12
+          #:align "center" #:enter exit-ms #:leave exit-ms #:glide exit-ms
+       (row #:width 44 #:height 44 #:radius 16 #:fill disc #:shrink 0 #:align "center" #:justify "center"
+         (text (glyph (field toast "icon")) #:size 22 #:tone disc-ink #:family (icon-family #f)))
+       (column #:grow 1 #:min-width 0 #:gap 1
+         (text (field toast "title") #:size 'larger #:tone ink)
+         (text (plain (field toast "message")) #:tone ink))))))
 
 ;; VISIBLE is what `toast-queue-visible` returned; newest sits at the bottom.
-;; Cards keep one origin and stack by offset, so the list closes up smoothly.
-(define (toast-nodes visible width height)
-  (let ((x (max 0 (- width card-width margin)))
-        (y (- height margin card-height)))
-    (list->vector
-     (let loop ((rest visible) (lift 0))
-       (if (or (null? rest) (< (+ y lift) 0))
-           '()
-           (append (card-nodes (caar rest) (cdar rest) x y lift)
-                   (loop (cdr rest) (- lift card-height card-gap))))))))
-
-(define (toast-key-id key)
-  (and (string-prefix? "toast-" key) (string-suffix? "-hit" key)
-       (substring key 6 (- (string-length key) 4))))
+(define (toast-nodes drawing visible width height)
+  (let* ((inner (max 0 (- height (* 2 margin))))
+         (fitting (min (length visible) (quotient (+ inner card-gap) (+ card-height card-gap))))
+         (nodes (panel-view-nodes!
+                 drawing "toasts"
+                 (column #:width card-width #:height inner #:gap card-gap #:justify "end"
+                   (each (toast (reverse (take visible fitting)) #:key (field toast "id"))
+                     (toast-card toast)))
+                 #:focus? #f)))
+    (vector-set! nodes 0 (acons 'bounds (vector (max 0 (- width card-width margin)) margin card-width inner)
+                                (vector-ref nodes 0)))
+    nodes))
 
 ;;; Controller
 
@@ -308,10 +247,11 @@
         (queue (make-toast-queue))
         (watch (make-scheme-watch))
         (session #f) (connection #f) (dirty? #t) (pinged-at 0) (retry-at 0)
-        (size (cons width 1080)) (sized-at #f))
+        (size (cons width 1080)) (sized-at #f) (drawing (make-panel-view)))
     (define (now) (panel-monotonic-ms))
     (define (scene)
       (toast-nodes
+       drawing
        (toast-queue-visible queue (eq? #t (field session "fullscreen"))
                             (or (field session "toast_fullscreen") "off")
                             (or (field session "max_toasts") 4))
@@ -325,13 +265,17 @@
             (toast-queue-ingest! queue state (panel-wall-ms) (now))
             (set! dirty? #t)))))
     (define (handle-message! message)
-      (when (and (equal? "input" (field message "type")) (equal? "activate" (field message "event")))
-        (let ((id (toast-key-id (field message "key"))))
-          (when (and id (toast-queue-dismiss! queue id (now))) (set! dirty? #t)))))
+      (when (and (equal? "input" (field message "type"))
+                 (panel-view-event! drawing message
+                                    (lambda (action _)
+                                      (match action
+                                        (('dismiss id) (toast-queue-dismiss! queue id))))))
+        (set! dirty? #t)))
     (hub-client-subscribe! hub "burl-session")
     (let loop ()
       (for-each handle-event! (hub-client-poll! hub))
       (when (scheme-watch-poll! watch (now)) (set! dirty? #t))
+      (when (toast-queue-tick! queue (now)) (set! dirty? #t))
       (when (or (not sized-at) (>= (- (now) sized-at) 5000))
         (let ((next (layer-size monitor width)))
           (unless (equal? next size) (set! size next) (set! dirty? #t)))
@@ -347,10 +291,9 @@
                 (when message (handle-message! message) (drain))))
             (when (>= (- (now) pinged-at) ping-interval-ms)
               (ui-send! connection '((type . "ping"))) (set! pinged-at (now)))
-            (when (= (ui-applied-seq connection) (ui-seq connection))
-              ;; An entering card must reach the screen before it moves again.
-              (cond (dirty? (ui-sync! connection (scene)) (set! dirty? #f))
-                    ((toast-queue-tick! queue (now)) (set! dirty? #t))))))
+            (when (and dirty? (= (ui-applied-seq connection) (ui-seq connection)))
+              (ui-sync! connection (scene))
+              (set! dirty? #f))))
         (lambda (key . args)
           (when (memq key '(quit interrupt)) (apply throw key args))
           (when connection (ui-close! connection))

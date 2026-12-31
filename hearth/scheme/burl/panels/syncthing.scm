@@ -1,11 +1,12 @@
 (define-module (burl panels syncthing)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl tabs)
+  #:use-module ((hearth components) #:select (panel-body title caption icon-button progress))
+  #:use-module (hearth view)
   #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
+  #:use-module (ice-9 match)
   #:use-module (burl settings store)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -52,7 +53,7 @@
 
 (define-record-type <syncthing-ui>
   (%make-syncthing-ui folders devices available error action-error busy summary updated status
-                      tab pending url launch jobs)
+                      tab pending url launch jobs drawing)
   syncthing-ui?
   (folders folders set-folders!)
   (devices devices set-devices!)
@@ -67,10 +68,12 @@
   (pending pending? set-pending!)
   (url web-url)
   (launch launcher)
-  (jobs jobs set-jobs!))
+  (jobs jobs set-jobs!)
+  (drawing drawing))
 
 (define* (make-syncthing-ui #:key (url (configured-url)) (launch run-detached))
-  (%make-syncthing-ui '() '() #f #f #f #f "" 0 "Loading Syncthing…" "folders" #f url launch '()))
+  (%make-syncthing-ui '() '() #f #f #f #f "" 0 "Loading Syncthing…" "folders" #f url launch '()
+                      (make-panel-view)))
 
 (define (open-web! model)
   (let ((url (and (available? model) (local-web-url (web-url model)))))
@@ -115,53 +118,48 @@
        #t)
       (else #f))))
 
-(define (indexed key prefix)
-  (and (string? key) (string-prefix? prefix key)
-       (let ((index (string->number (substring key (string-length prefix)))))
-         (and (exact-integer? index) (>= index 0) index))))
-
 (define (blocked? model) (or (pending? model) (busy? model)))
 
 (define (select-tab! model tab)
   (and (not (equal? (syncthing-ui-tab model) tab))
        (begin (set-tab! model tab) #t)))
 
-(define (request! model send type entry)
-  (send `((type . ,type) (id . ,(field entry "id"))))
-  (set-pending! model #t)
-  #t)
+;; The entry may have left the list since it was drawn.
+(define (request! model send type entries id)
+  (let ((entry (find (lambda (entry) (equal? id (field entry "id"))) entries)))
+    (and entry
+         (not (and (equal? type "scan_folder") (eq? (field entry "paused") #t)))
+         (begin (send `((type . ,type) (id . ,id)))
+                (set-pending! model #t)
+                #t))))
 
-(define (syncthing-ui-activate! model key send)
-  (let ((scan (indexed key "syncthing-scan-"))
-        (pause-folder (indexed key "syncthing-pause-folder-"))
-        (pause-device (indexed key "syncthing-pause-device-")))
-    (define (entry list index) (and index (< index (length list)) (list-ref list index)))
-    (cond
-      ((equal? key "syncthing-tab-folders") (select-tab! model "folders"))
-      ((equal? key "syncthing-tab-devices") (select-tab! model "devices"))
-      ((equal? key "syncthing-web") (open-web! model))
-      ((blocked? model) #f)
-      ((equal? key "syncthing-refresh")
-       (send '((type . "refresh")))
-       (set-pending! model #t)
-       #t)
-      ((and scan (entry (folders model) scan))
-       => (lambda (folder)
-            (and (not (eq? (field folder "paused") #t))
-                 (request! model send "scan_folder" folder))))
-      ((and pause-folder (entry (folders model) pause-folder))
-       => (lambda (folder) (request! model send "pause_folder" folder)))
-      ((and pause-device (entry (devices model) pause-device))
-       => (lambda (device) (request! model send "pause_device" device)))
-      (else #f))))
+(define (perform! model action send)
+  (cond
+   ((eq? action 'web) (open-web! model))
+   ((blocked? model) #f)
+   (else
+    (match action
+      ('refresh (send '((type . "refresh"))) (set-pending! model #t) #t)
+      (('scan id) (request! model send "scan_folder" (folders model) id))
+      (('pause-folder id) (request! model send "pause_folder" (folders model) id))
+      (('pause-device id) (request! model send "pause_device" (devices model) id))
+      (_ #f)))))
+
+;; EVENT is the key of a pressed node, or an input event.
+(define (syncthing-ui-activate! model event send)
+  (match (if (string? event)
+             event
+             (and (equal? (field event "event") "activate") (field event "key")))
+    ("syncthing-tab-folders" (select-tab! model "folders"))
+    ("syncthing-tab-devices" (select-tab! model "devices"))
+    (_ (panel-view-event! (drawing model) event
+                          (lambda (action _) (perform! model action send))))))
 
 (define (syncthing-ui-input! model message send)
-  (let ((event (field message "event")) (name (field message "name")))
-    (cond
-      ((equal? event "activate") (syncthing-ui-activate! model (field message "key") send))
-      ((and (equal? event "keypress") (equal? name "Left")) (select-tab! model "folders"))
-      ((and (equal? event "keypress") (equal? name "Right")) (select-tab! model "devices"))
-      (else #f))))
+  (match (list (field message "event") (field message "name"))
+    (("keypress" "Left") (select-tab! model "folders"))
+    (("keypress" "Right") (select-tab! model "devices"))
+    (_ (syncthing-ui-activate! model message send))))
 
 (define (syncthing-ui-data model) '((surface . "syncthing")))
 
@@ -211,82 +209,64 @@
 (define (take-up-to items count)
   (if (> (length items) count) (take items count) items))
 
-(define (more-line key total shown muted)
-  (and (> total shown)
-       (layout-text key (format #f "and ~a more" (- total shown)) #:color muted)))
+(define* (entry name details buttons #:optional fraction)
+  (row #:align "center" #:gap 4 #:pad #(4 0 4 0)
+    (column #:grow 1 #:min-width 0 #:gap 2
+      (text name)
+      (map (lambda (detail) (caption detail)) details)
+      (and fraction (progress fraction #:height 4)))
+    (row #:gap 2 #:shrink 0 buttons)))
 
-(define (progress-bar key fraction color)
-  (layout-row key '((height . 4))
-    (layout-fill (string-append key "-track") (theme-color 'surface-raised) #:radius 2)
-    (list `((key . ,(string-append key "-fill")) (kind . "rect") (color . ,(theme-color color))
-            (radius . 2)
-            (layout . ((height . 4)
-                       (width . ,(format #f "~a%" (whole (* 100 (max 0 (min 1 fraction))))))))))))
+(define (name-of item) (or (text-field item "name") (field item "id")))
 
-(define (entry-row key title details buttons . more)
-  (layout-row key '((align . "center") (gap . 4) (padding . #(4 0 4 0)))
-    (apply layout-column (string-append key "-body") '((grow . 1) (shrink . 1) (gap . 2))
-           (layout-text (string-append key "-title") title)
-           (append details more))
-    (apply layout-row (string-append key "-buttons") '((gap . 2) (shrink . 0)) buttons)))
+(define (pause-button model item verb)
+  (let ((paused? (eq? (field item "paused") #t)))
+    (icon-button (if paused? "play_arrow" "pause") (if paused? "Resume" "Pause")
+                 (and (not (blocked? model)) (list verb (field item "id"))) #:size 30)))
 
-(define (folder-row model folder index)
-  (let* ((suffix (number->string index)) (paused? (eq? (field folder "paused") #t))
-         (blocked (blocked? model)))
-    (entry-row
-     (string-append "syncthing-folder-" suffix)
-     (or (text-field folder "name") (field folder "id"))
-     (list (pk-caption (string-append "syncthing-folder-state-" suffix) (folder-detail folder))
-           (pk-caption (string-append "syncthing-folder-path-" suffix)
-                       (or (text-field folder "path") "")))
-     (list (pk-icon-button (string-append "syncthing-scan-" suffix) "refresh" "Rescan" #:size 30
-                           #:enabled? (and (not blocked) (not paused?)))
-           (pk-icon-button (string-append "syncthing-pause-folder-" suffix)
-                           (if paused? "play_arrow" "pause") (if paused? "Resume" "Pause")
-                           #:size 30 #:enabled? (not blocked)))
-     (and (not paused?) (member (text-field folder "state") '("Syncing" "Out of sync"))
-          (progress-bar (string-append "syncthing-progress-" suffix)
-                        (num (field folder "progress")) 'primary)))))
+(define (folder-entry model folder)
+  (let ((paused? (eq? (field folder "paused") #t)))
+    (entry (name-of folder)
+           (list (folder-detail folder) (or (text-field folder "path") ""))
+           (list (icon-button "refresh" "Rescan"
+                              (and (not (blocked? model)) (not paused?)
+                                   (list 'scan (field folder "id")))
+                              #:size 30)
+                 (pause-button model folder 'pause-folder))
+           (and (not paused?) (member (text-field folder "state") '("Syncing" "Out of sync"))
+                (num (field folder "progress"))))))
 
-(define (device-row model device index)
-  (let ((suffix (number->string index)))
-    (entry-row
-     (string-append "syncthing-device-" suffix)
-     (or (text-field device "name") (field device "id"))
-     (list (pk-caption (string-append "syncthing-device-state-" suffix)
-                       (device-detail device (updated model))))
-     (list (pk-icon-button (string-append "syncthing-pause-device-" suffix)
-                           (if (eq? (field device "paused") #t) "play_arrow" "pause")
-                           (if (eq? (field device "paused") #t) "Resume" "Pause") #:size 30
-                           #:enabled? (not (blocked? model)))))))
+(define (device-entry model device)
+  (entry (name-of device)
+         (list (device-detail device (updated model)))
+         (list (pause-button model device 'pause-device))))
 
-(define (syncthing-ui-nodes model)
-  (let* ((muted (theme-color 'text-muted))
-         (folders? (equal? (syncthing-ui-tab model) "folders"))
-         (problem (or (error-text model) (action-error model)))
-         (rows (if folders?
-                   (map (lambda (folder index) (folder-row model folder index))
-                        (take-up-to (folders model) folder-rows) (iota folder-rows))
-                   (map (lambda (device index) (device-row model device index))
-                        (take-up-to (devices model) device-rows) (iota device-rows)))))
-    (pk-popout "syncthing" 380
-      (list
-       (layout-row "syncthing-header" '((align . "center") (gap . 4))
-         (pk-title "syncthing-title" "Syncthing" #:style '((grow . 1)))
-         (pk-icon-button "syncthing-refresh" "sync" "Refresh" #:enabled? (not (blocked? model)))
-         (pk-icon-button "syncthing-web" "open_in_new" "Open web interface"
-                         #:enabled? (and (available? model) (local-web-url (web-url model)) #t)))
-       (pk-caption "syncthing-status" (header-status model) #:overflow "wrap")
-       (tab-strip "syncthing-tabs"
-                  '(("syncthing-tab-folders" "Folders" "folder")
-                    ("syncthing-tab-devices" "Devices" "devices"))
-                  (string-append "syncthing-tab-" (syncthing-ui-tab model)) 332)
-       (and problem
-            (pk-caption "syncthing-error" problem #:overflow "wrap" #:color (theme-color 'danger)))
-       (apply layout-column "syncthing-items" '((gap . 8)) rows)
-       (if folders?
-           (more-line "syncthing-folders-more" (length (folders model)) folder-rows muted)
-           (more-line "syncthing-devices-more" (length (devices model)) device-rows muted))))))
+;; HEADING is #f inside a page that has its own.
+(define* (syncthing-ui-nodes model #:key (heading "Syncthing"))
+  (let* ((folders? (equal? (syncthing-ui-tab model) "folders"))
+         (listed (if folders? (folders model) (devices model)))
+         (shown (take-up-to listed (if folders? folder-rows device-rows)))
+         (problem (or (error-text model) (action-error model))))
+    (panel-view-nodes!
+     (drawing model) "syncthing-panel"
+     (panel-body 380
+       (row #:align "center" #:gap 4
+         (and heading (title heading #:grow 1))
+         (icon-button "sync" "Refresh" (and (not (blocked? model)) 'refresh))
+         (icon-button "open_in_new" "Open web interface"
+                      (and (available? model) (local-web-url (web-url model)) 'web)))
+       (caption (header-status model) #:overflow "wrap")
+       (embed (tab-strip "syncthing-tabs"
+                         '(("syncthing-tab-folders" "Folders" "folder")
+                           ("syncthing-tab-devices" "Devices" "devices"))
+                         (string-append "syncthing-tab-" (syncthing-ui-tab model)) 332))
+       (and problem (caption problem #:tone 'danger #:overflow "wrap"))
+       (column #:gap 8
+         (each (item shown #:key (field item "id"))
+           ((if folders? folder-entry device-entry) model item)))
+       (and (> (length listed) (length shown))
+            (text (format #f "and ~a more" (- (length listed) (length shown)))
+                  #:tone 'text-muted))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

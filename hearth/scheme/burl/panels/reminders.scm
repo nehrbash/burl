@@ -1,12 +1,13 @@
 (define-module (burl panels reminders)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl task-nudge)
   #:use-module (burl tasks-worker)
-  #:use-module (hearth controls)
+  #:use-module (hearth components)
   #:use-module (hearth theme)
+  #:use-module (hearth view)
   #:use-module (ice-9 match)
-  #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (make-timer-ui timer-message! timer-activate! timer-nodes
             make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs
@@ -16,7 +17,7 @@
 ;; `focustimer`, its standalone focus timer (FocusTimerPanel).
 
 (define-record-type <timer-ui>
-  (%make-timer-ui mode state error sequence pending closed shown focus-path request-path)
+  (%make-timer-ui mode state error sequence pending closed shown focus-path request-path drawing)
   timer-ui?
   (mode mode)
   (state state set-state!)
@@ -26,11 +27,12 @@
   (closed closed? set-closed!)
   (shown shown set-shown!)
   (focus-path focus-path)
-  (request-path request-path))
+  (request-path request-path)
+  (drawing drawing))
 
 (define* (make-timer-ui #:optional (mode 'task)
                         #:key (focus-path (focus-file)) (request-path (request-file)))
-  (%make-timer-ui mode #f #f 0 #f #f #f focus-path request-path))
+  (%make-timer-ui mode #f #f 0 #f #f #f focus-path request-path (make-panel-view)))
 
 ;;; Standalone timer
 
@@ -73,99 +75,87 @@
              (lambda _ (set-error! model "Emacs task integration is unavailable.")))
            #t))))
 
+(define (perform model send!)
+  (lambda (action _message)
+    (let ((now (panel-wall-ms)))
+      (match action
+        ('break
+         (if (snapshot-on-break? (state model))
+             (begin (request-write! (request-path model) "close")
+                    (request! model send! "end-break"))
+             (request! model send! "start-break")))
+        ('tasks
+         (request-write! (request-path model) "open")
+         (set-closed! model #t)
+         #t)
+        ('toggle
+         (focus-save! (focus-path model) (focus-toggle (current-focus model now) now))
+         #t)
+        ('reset
+         (and (focus-field (current-focus model now) "active")
+              (begin (focus-save! (focus-path model) focus-idle) #t)))))))
+
 (define (timer-activate! model key send!)
-  (let ((now (panel-wall-ms)))
-    (cond
-     ((equal? key "timer-break")
-      (if (snapshot-on-break? (state model))
-          (begin (request-write! (request-path model) "close")
-                 (request! model send! "end-break"))
-          (request! model send! "start-break")))
-     ((equal? key "timer-tasks")
-      (request-write! (request-path model) "open")
-      (set-closed! model #t)
-      #t)
-     ((equal? key "focusTimerToggle")
-      (focus-save! (focus-path model) (focus-toggle (current-focus model now) now))
-      #t)
-     ((equal? key "focusTimerReset")
-      (and (focus-field (current-focus model now) "active")
-           (begin (focus-save! (focus-path model) focus-idle) #t)))
-     (else #f))))
+  (panel-view-event! (drawing model) key (perform model send!)))
 
 ;;; Scene
 
 (define (with-alpha color alpha)
   (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
 
-(define* (label key text #:key (size 13) (color (theme-color 'text)) (style '())
-                (overflow "ellipsis") (family #f) (spacing #f))
-  (let ((node (car (layout-text key text #:size size #:color color #:style style
-                                #:overflow overflow))))
-    (list (append node
-                  (if family `((font_family . ,family)) '())
-                  (if spacing `((letter_spacing . ,spacing)) '())))))
-
 (define (dial size margin ink opacity value foreground track time caption gap)
-  (apply layout-column "timer-dial"
-         `((width . ,size) (height . ,size) (self . "center") (justify . "center")
-           (align . "center") (gap . ,gap) (shrink . 0))
-         (append
-          (map list (seal-nodes "timer-seal" 0 0 size ink opacity))
-          (map list (progress-nodes "timer-progress" 0 0 size margin 3 value foreground track))
-          (list (label "timer-time" time #:size 30 #:family "Iosevka")
-                (label "timer-caption" caption #:size 10 #:spacing 2 #:color ink)))))
+  (column #:width size #:height size #:self "center" #:justify "center" #:align "center"
+          #:gap gap #:shrink 0
+    (embed (append (seal-nodes "timer-seal" 0 0 size (theme-color ink) opacity)
+                   (progress-nodes "timer-progress" 0 0 size margin 3 value (theme-color foreground) track))
+           #:at #(0 0) #:width size #:height size)
+    (text time #:size 30 #:family "Iosevka")
+    (text caption #:size 10 #:spacing 2 #:tone ink)))
 
-(define (heading text)
-  (label "timer-heading" text #:size 12 #:spacing 2 #:color (theme-color 'primary)))
+(define (heading-line label)
+  (text label #:size 'smaller #:spacing 2 #:tone 'primary))
 
-(define (task-nodes model now)
+(define (task-view model now)
   (let* ((snapshot (state model))
          (pomodoro (task-field snapshot "pomodoro"))
          (enabled? (eq? #t (task-field pomodoro "enabled")))
-         (break? (snapshot-on-break? snapshot))
-         (brass (theme-color 'primary)))
-    (layout-column "timer-panel" '((width . 412) (padding . 26) (gap . 12))
-      (heading "FOCUS & REST")
-      (dial 170 14 brass 0.5 (ring-value snapshot now)
-            (if break? (theme-color 'accent) brass) (with-alpha brass 0.12)
+         (break? (snapshot-on-break? snapshot)))
+    (column #:width 412 #:pad 26 #:gap 12
+      (heading-line "FOCUS & REST")
+      (dial 170 14 'primary 0.5 (ring-value snapshot now) (if break? 'accent 'primary)
+            (with-alpha (theme-color 'primary) 0.12)
             (if enabled? (countdown-text (live-remaining snapshot now)) "OFF")
             (cond (break? "REST") (enabled? "FOCUS") (else "REMINDERS")) 6)
-      (label "timer-task" (or (task-field pomodoro "task") "No active task") #:overflow "wrap")
-      (layout-row "timer-actions" '((gap . 8))
-        (layout-button "timer-break" (if break? "End break" "Take a break")
-                       (not (pending model)) 'primary)
-        (layout-button "timer-tasks" "Open tasks" #t 'surface-raised))
+      (text (or (task-field pomodoro "task") "No active task") #:overflow "wrap")
+      (row #:gap 8
+        (pill (if break? "End break" "Take a break") (and (not (pending model)) 'break)
+              #:tone 'primary)
+        (pill "Open tasks" 'tasks))
       (and (action-error model)
-           (label "timer-error" (action-error model) #:color (theme-color 'danger)
-                  #:overflow "wrap")))))
+           (text (action-error model) #:tone 'danger #:overflow "wrap")))))
 
-(define (focus-nodes model now)
+(define (focus-view model now)
   (let* ((f (current-focus model now))
          (active? (focus-field f "active"))
-         (running? (focus-field f "running"))
-         (brass (theme-color 'primary))
-         (muted (theme-color 'text-muted)))
-    (layout-column "timer-panel" '((width . 392) (padding . 26) (gap . 14))
-      (heading "FOCUS TIMER")
-      (dial 150 12 brass 0.45 (if active? (- 1 (focus-progress f now)) 1)
-            (if (focus-field f "on-break") (theme-color 'accent) brass)
+         (running? (focus-field f "running")))
+    (column #:width 392 #:pad 26 #:gap 14
+      (heading-line "FOCUS TIMER")
+      (dial 150 12 'primary 0.45 (if active? (- 1 (focus-progress f now)) 1)
+            (if (focus-field f "on-break") 'accent 'primary)
             (theme-color 'surface-raised)
             (focus-text (focus-remaining f now))
             (cond ((not active?) "READY") ((not running?) "PAUSED")
                   ((focus-field f "on-break") "BREAK") (else "FOCUS"))
             4)
-      (layout-row "timer-actions" '((gap . 10) (justify . "center"))
-        (layout-button "focusTimerToggle"
-                       (cond (running? "Pause") (active? "Resume") (else "Start focus")) #t 'primary)
-        (layout-button "focusTimerReset" "Reset" active? 'surface-raised))
-      (label "timer-sessions" (format #f "~a focus sessions completed" (focus-field f "sessions"))
-             #:size 12 #:color muted #:style '((self . "center")))
-      (label "timer-about"
-             "25 minutes of focus, then a 5-minute break. Repeats until paused or reset."
-             #:size 12 #:color muted #:overflow "wrap")
-      (label "timer-separate" "Task clocking and its break reminders are separate."
-             #:size 11 #:color muted #:overflow "wrap"))))
+      (row #:gap 10 #:justify "center"
+        (pill (cond (running? "Pause") (active? "Resume") (else "Start focus")) 'toggle #:tone 'primary)
+        (pill "Reset" (and active? 'reset)))
+      (text (format #f "~a focus sessions completed" (focus-field f "sessions"))
+            #:size 'smaller #:tone 'text-muted #:self "center")
+      (text "25 minutes of focus, then a 5-minute break. Repeats until paused or reset."
+            #:size 'smaller #:tone 'text-muted #:overflow "wrap")
+      (text "Task clocking and its break reminders are separate."
+            #:size 'small #:tone 'text-muted #:overflow "wrap"))))
 
 (define (shown-value model now)
   (if (eq? (mode model) 'focus)
@@ -175,7 +165,9 @@
 (define (timer-nodes model)
   (let ((now (panel-wall-ms)))
     (set-shown! model (shown-value model now))
-    (list->vector (if (eq? (mode model) 'focus) (focus-nodes model now) (task-nodes model now)))))
+    (panel-view-nodes! (drawing model) "timer-panel"
+      (if (eq? (mode model) 'focus) (focus-view model now) (task-view model now))
+      #:focus? #f)))
 
 ;;; Panel hooks for (hearth panel-host)
 

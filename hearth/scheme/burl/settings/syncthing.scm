@@ -1,10 +1,14 @@
 (define-module (burl settings syncthing)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
   #:use-module (burl panel-kit)
   #:use-module ((burl panels syncthing)
                 #:select (make-syncthing-ui syncthing-ui-update! syncthing-ui-nodes
                           syncthing-ui-activate! syncthing-ui-input! syncthing-ui-tick!))
+  #:use-module (hearth components)
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (text-editor)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -16,24 +20,26 @@
 (define page-title "Syncthing")
 (define page-icon "sync")
 
-(define prefix "syncthing/")
+;; Marks the embedded panel's keys; the page's own view keys start "syncthing/".
+(define prefix "syncthing-embed/")
 (define default-url "http://127.0.0.1:8384")
 
-;; (NAME KEY SETTING PLACEHOLDER SUPPORTING)
+;; (NAME SETTING PLACEHOLDER SUPPORTING)
 (define fields
-  '((url "syncthing-url" "syncthingUrl" "Local API address"
+  '((url "syncthingUrl" "Local API address"
          "Local HTTP endpoint; default http://127.0.0.1:8384")
-    (config "syncthing-config" "syncthingConfigPath" "~/.local/state/syncthing/config.xml"
+    (config "syncthingConfigPath" "~/.local/state/syncthing/config.xml"
             "Configuration file containing the API key; blank uses the default path")))
 
 (define-record-type <page>
-  (%make-page context ui editors focused changed?)
+  (%make-page context ui editors focused changed? drawing)
   page?
   (context context)
-  (ui page-ui set-ui!)
+  (ui page-ui)
   (editors editors)
   (focused focused set-focused!)
-  (changed? changed? set-changed!))
+  (changed? changed? set-changed!)
+  (drawing drawing))
 
 (define (saved model setting)
   (let ((value (context-setting (context model) (list "services" setting)
@@ -46,32 +52,31 @@
 
 (define (make-page context)
   (let ((model (%make-page context (make-ui context)
-                           (map (lambda (field) (cons (cadr field) (make-text-editor))) fields)
-                           #f #f)))
-    (for-each (lambda (field) (restore! model field)) fields)
+                           (map (lambda (field) (cons (car field) (make-text-editor))) fields)
+                           #f #f (make-panel-view))))
+    (for-each (lambda (field) (restore! model (car field))) fields)
     model))
 
-(define (editor model field) (assoc-ref (editors model) (cadr field)))
+(define (editor model name) (assq-ref (editors model) name))
+(define (setting-of name) (car (assq-ref fields name)))
 
-(define (restore! model field)
-  (editor-set-text! (editor model field) (saved model (caddr field))))
-
-(define (field-of key) (find (lambda (field) (equal? (cadr field) key)) fields))
+(define (restore! model name)
+  (editor-set-text! (editor model name) (saved model (setting-of name))))
 
 (define (save! model)
-  (let ((field (and (focused model) (field-of (focused model)))))
-    (when field
+  (let ((name (focused model)))
+    (when name
       (set-focused! model #f)
-      (let ((text (string-trim-both (editor-text (editor model field)))))
-        (unless (equal? text (saved model (caddr field)))
-          (when (context-set! (context model) (list "services" (caddr field)) text)
+      (let ((text (string-trim-both (editor-text (editor model name)))))
+        (unless (equal? text (saved model (setting-of name)))
+          (when (context-set! (context model) (list "services" (setting-of name)) text)
             (set-changed! model #t)))))))
 
-(define (focus! model key)
-  (unless (equal? key (focused model))
+(define (focus! model name)
+  (unless (eq? name (focused model))
     (save! model)
-    (restore! model (field-of key))
-    (set-focused! model key)))
+    (restore! model name)
+    (set-focused! model name)))
 
 (define (enabled? model)
   (eq? #t (context-setting (context model) '("services" "syncthingEnabled") #f)))
@@ -97,53 +102,71 @@
                              (list (string-append (panel-bin-directory)
                                                   "/hearth-syncthing"))))))))))
 
-(define (page-nodes model)
-  (apply
-   kit-column "syncthing" `((width . ,(kit-width)) (gap . 4) (shrink . 0))
-   (append
-    (list (kit-toggle "syncthing-enabled" "Show Syncthing in the bar" (enabled? model)
-                      #:subtext "Monitor the local service"))
-    (map (lambda (field)
-           (kit-field (cadr field) (editor model field) (equal? (focused model) (cadr field))
-                      (cadddr field) #:supporting (car (cddddr field))))
-         fields)
-    (list (and (changed? model)
-               (kit-note "syncthing-restart"
-                         "The connection uses the new values when Settings is reopened."))
-          (kit-embed (vector->list (syncthing-ui-nodes (page-ui model))) prefix
-                     '("syncthing-focus" "syncthing-title"))))))
+(define (field-row model field)
+  (match field
+    ((name _ placeholder supporting)
+     (let ((text (editor model name)))
+       (form-field placeholder (editor-text text)
+                   (and (eq? (focused model) name) (editor-cursor text))
+                   (list 'field name) #:detail supporting)))))
+
+(define (page-view model)
+  (form
+   #:gap 4
+   (form-toggle "Show Syncthing in the bar" (enabled? model) 'toggle
+                #:detail "Monitor the local service")
+   (map (lambda (field) (field-row model field)) fields)
+   (and (changed? model)
+        (note "The connection uses the new values when Settings is reopened."))
+   (embed (kit-embed (vector->list (syncthing-ui-nodes (page-ui model) #:heading #f)) prefix
+                     '("syncthing-panel-focus")))))
+
+(define (page-nodes model) (page-view-nodes! (drawing model) page-id (page-view model)))
+
+(define (field-event! model name message)
+  (let* ((event (kit-field-of message "event"))
+         (key (and (equal? event "keypress") (kit-field-of message "name"))))
+    ;; Tab moves the renderer's focus without pressing the field.
+    (and (member event '("press" "text" "keypress"))
+         (not (equal? key "Escape"))
+         (begin
+           (focus! model name)
+           (cond ((equal? event "press") #t)
+                 ((equal? key "Return") (save! model) #t)
+                 (else (kit-editor-message! (editor model name) message)))))))
+
+(define (perform model)
+  (lambda (action message)
+    (match action
+      ('toggle
+       (save! model)
+       (context-set! (context model) '("services" "syncthingEnabled") (not (enabled? model)))
+       #t)
+      (('field name) (field-event! model name message)))))
 
 (define (page-activate! model key send!)
   (cond
-   ((field-of key) (focus! model key) #t)
+   ((kit-unprefixed key prefix)
+    => (lambda (inner)
+         (save! model)
+         (syncthing-ui-activate! (page-ui model) inner (panel-send-to send! "syncthing"))))
    (else
-    (save! model)
-    (cond
-     ((equal? key "syncthing-enabled")
-      (context-set! (context model) '("services" "syncthingEnabled") (not (enabled? model)))
-      #t)
-     ((kit-unprefixed key prefix)
-      => (lambda (inner)
-           (syncthing-ui-activate! (page-ui model) inner (panel-send-to send! "syncthing"))))
-     (else #f)))))
+    (match (panel-view-action (drawing model) key)
+      (('field name) (focus! model name) #t)
+      (_ (panel-view-event! (drawing model) key (perform model)))))))
 
 (define (page-input! model message send!)
-  (let* ((event (kit-field-of message "event"))
-         (name (kit-field-of message "name"))
-         (key (kit-field-of message "key"))
-         (escape? (and (equal? event "keypress") (equal? name "Escape"))))
-    ;; Tab moves the renderer's focus without activating the field.
-    (when (and (field-of key) (member event '("text" "keypress")) (not escape?))
-      (focus! model key))
+  (let ((name (focused model)))
     (cond
-     ((focused model)
-      (let ((field (field-of (focused model))))
-        (cond (escape? (restore! model field) (set-focused! model #f) #t)
-              ((and (equal? event "keypress") (equal? name "Return")) (save! model) #t)
-              (else (kit-editor-message! (editor model field) message)))))
-     ((kit-unprefixed key prefix)
+     ((and name
+           (equal? (kit-field-of message "event") "keypress")
+           (equal? (kit-field-of message "name") "Escape"))
+      (restore! model name)
+      (set-focused! model #f)
+      #t)
+     ((kit-unprefixed (kit-field-of message "key") prefix)
       (syncthing-ui-input! (page-ui model) message (panel-send-to send! "syncthing")))
-     (else #f))))
+     (else (panel-view-event! (drawing model) message (perform model))))))
 
 (define (page-hide! model _send!) (save! model))
 

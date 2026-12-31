@@ -1,15 +1,16 @@
 (define-module (burl settings hyprland)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
   #:use-module (burl settings store)
   #:use-module (burl hyprland-plugins)
+  #:use-module (hearth components)
   #:use-module (json)
   #:use-module (ice-9 match)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show!)
+  #:export (page-id page-title page-icon make-page page-nodes page-activate! page-tick! page-show!)
   #:re-export (parse-manifest loader-settings plugin-entries))
 
 (define page-id "hyprland")
@@ -34,9 +35,11 @@
 ;;; Model
 
 (define-record-type <page>
-  (%make-page context installed loaded ready? performance? error job attempted changed? again?)
+  (%make-page context drawing installed loaded ready? performance? error job attempted changed?
+              again?)
   page?
   (context context)
+  (drawing drawing)
   (installed installed set-installed!)
   (loaded loaded set-loaded!)
   (ready? ready? set-ready!)
@@ -48,7 +51,7 @@
   (again? again? set-again!))
 
 (define (make-page context)
-  (%make-page context '() '() #f #f #f #f '() #f #f))
+  (%make-page context (make-panel-view) '() '() #f #f #f #f '() #f #f))
 
 (define (choices model) (context-setting (context model) '("hyprlandPlugins") '()))
 
@@ -164,20 +167,18 @@
               (finish! model))))
      (else (finish! model)))))
 
-(define (set-choice! model index key)
-  (let ((shown (entries model)))
-    (when (and (< index (length shown)) (ready? model) (not (job model)))
-      (let* ((entry (list-ref shown index))
-             (id (assq-ref entry 'id))
-             (old (or (assoc-ref (choices model) id) `(("enabled" . ,(assq-ref entry 'enabled)))))
-             (new (not (assq-ref entry (if (equal? key "enabled") 'enabled 'disable)))))
+(define (set-choice! model id key)
+  (let ((entry (find (lambda (entry) (equal? (assq-ref entry 'id) id)) (entries model))))
+    (when (and entry (ready? model) (not (job model)))
+      (let ((old (or (assoc-ref (choices model) id) `(("enabled" . ,(assq-ref entry 'enabled)))))
+            (new (not (assq-ref entry (if (equal? key "enabled") 'enabled 'disable)))))
         (if (context-set! (context model) (list "hyprlandPlugins" id)
                           (json-set (json-set old '("enabled") (assq-ref entry 'enabled))
                                     (list key) new))
             (refresh! model)
             (set-error! model "Could not save plugin settings."))))))
 
-;;; Scene
+;;; View
 
 (define (effect-on? model key)
   (not (eq? (context-setting (context model) (list "performance" key) #t) #f)))
@@ -185,59 +186,47 @@
 (define (llama? model)
   (equal? ((context-env (context model)) "BURL_MANAGE_LLAMA") "1"))
 
-(define (plugin-rows model entry index)
-  (let ((enabled? (and (ready? model) (not (job model)))))
-    (list
-     (kit-toggle (format #f "hyprland-plugin-~a" index) (assq-ref entry 'name)
-                 (assq-ref entry 'enabled)
-                 #:subtext (cond ((assq-ref entry 'paused) "Paused by performance mode")
-                                 ((assq-ref entry 'loaded) "Loaded")
-                                 (else "Not loaded"))
-                 #:enabled? enabled?)
-     (kit-toggle (format #f "hyprland-perf-~a" index) "Disable in performance mode"
-                 (assq-ref entry 'disable) #:enabled? enabled?))))
+(define (plugin-rows model entry)
+  (define enabled? (and (ready? model) (not (job model))))
+  (define (choose key) (and enabled? `(plugin ,(assq-ref entry 'id) ,key)))
+  (list (form-toggle (assq-ref entry 'name) (assq-ref entry 'enabled) (choose "enabled")
+                     #:detail (cond ((assq-ref entry 'paused) "Paused by performance mode")
+                                    ((assq-ref entry 'loaded) "Loaded")
+                                    (else "Not loaded")))
+        (form-toggle "Disable in performance mode" (assq-ref entry 'disable)
+                     (choose "disableInPerformance"))))
 
-(define (page-nodes model)
-  (let ((shown (entries model)))
-    (apply
-     kit-column "hyprland" `((width . ,(kit-width)) (gap . 2) (shrink . 0))
-     (append
-      (list (kit-section "hyprland-plugins" "Installed plugins" #:first? #t))
-      (append-map (lambda (entry index) (plugin-rows model entry index))
-                  shown (iota (length shown)))
-      (list
-       (and (page-error model)
-            (kit-note "hyprland-error" (page-error model) #:color (kit-color "error")))
-       (kit-nav "hyprland-refresh" "refresh" "Refresh plugins")
-       (kit-section "hyprland-performance" "Performance mode")
-       (kit-note "hyprland-performance-note"
-                 "These choices apply while the system power profile is Performance."))
-      (map (match-lambda
-             ((key label . detail)
-              (kit-toggle (string-append "hyprland-effect-" key) label (effect-on? model key)
-                          #:subtext (and (pair? detail) (car detail))
-                          #:enabled? (or (not (equal? key "stopLlama")) (llama? model)))))
-           effects)))))
+(define (page-view model)
+  (form
+   (section "Installed plugins" #:first? #t)
+   (map (lambda (entry) (plugin-rows model entry)) (entries model))
+   (and (page-error model) (note (page-error model) #:tone 'danger))
+   (form-link "refresh" "Refresh plugins" 'refresh)
+   (section "Performance mode")
+   (note "These choices apply while the system power profile is Performance.")
+   (map (match-lambda
+          ((key label . detail)
+           (form-toggle label (effect-on? model key)
+                        (and (or (not (equal? key "stopLlama")) (llama? model)) `(effect ,key))
+                        #:detail (and (pair? detail) (car detail)))))
+        effects)))
+
+(define (page-nodes model) (page-view-nodes! (drawing model) page-id (page-view model)))
 
 ;;; Events
 
 (define (page-show! model _send!) (refresh! model))
 
 (define (page-activate! model key _send!)
-  (cond
-   ((kit-suffix key "hyprland-plugin-")
-    => (lambda (index) (set-choice! model index "enabled") #t))
-   ((kit-suffix key "hyprland-perf-")
-    => (lambda (index) (set-choice! model index "disableInPerformance") #t))
-   ((equal? key "hyprland-refresh") (refresh! model) #t)
-   ((find (lambda (effect) (equal? key (string-append "hyprland-effect-" (car effect)))) effects)
-    => (lambda (effect)
-         (let ((name (car effect)))
-           (when (or (not (equal? name "stopLlama")) (llama? model))
-             (context-set! (context model) (list "performance" name)
-                           (not (effect-on? model name)))))
-         #t))
-   (else #f)))
+  (panel-view-event!
+   (drawing model) key
+   (lambda (action _message)
+     (match action
+       ('refresh (refresh! model))
+       (('plugin id choice) (set-choice! model id choice))
+       (('effect name)
+        (context-set! (context model) (list "performance" name) (not (effect-on? model name)))))
+     #t)))
 
 (define (page-tick! model _now)
   (match (job model)
@@ -249,7 +238,3 @@
               (next (car result) (cadr result))
               #t))))
     (_ #f)))
-
-(define (page-input! _model _message _send!) #f)
-(define (page-message! _model _worker _message _send!) #f)
-(define (page-worker-specs _model) '())

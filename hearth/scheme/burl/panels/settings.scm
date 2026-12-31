@@ -1,8 +1,15 @@
 (define-module (burl panels settings)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
   #:use-module (burl settings store)
-  #:use-module (burl panel-kit)
+  #:use-module ((burl ornament) #:select (brass))
+  #:use-module ((burl tokens) #:select (art-color))
+  #:use-module (hearth components)
+  #:use-module (hearth theme)
+  #:use-module (hearth view)
+  #:use-module ((hearth view-host) #:select (current-tones))
+  #:use-module (ice-9 match)
   #:use-module (text-editor)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -43,24 +50,22 @@
   (model page-model))
 
 (define-record-type <settings>
-  (%make-settings store pages current search target width height origin closed?
-                  entering entered? workers checked failure)
+  (%make-settings store drawing pages current search target width height embedded closed?
+                  workers checked)
   settings?
   (store store)
+  (drawing drawing)
   (pages pages)
   (current current-id set-current!)
   (search search)
   (target target set-target!)
   (width width set-width!)
   (height height set-height!)
-  ;; (X . Y) of the box it is embedded in on another surface, #f on its own.
-  (origin origin set-origin!)
+  ;; Drawn inside another surface.
+  (embedded embedded? set-embedded!)
   (closed? settings-closed? set-closed!)
-  (entering entering? set-entering!)
-  (entered? entered? set-entered!)
   (workers workers set-workers!)
-  (checked checked set-checked!)
-  (failure failure set-failure!))
+  (checked checked set-checked!))
 
 ;;; Pages
 
@@ -121,8 +126,8 @@
          (first (cond ((find (lambda (p) (equal? (page-ref-id p) page)) loaded) page)
                       ((pair? loaded) (page-ref-id (car loaded)))
                       (else #f))))
-    (%make-settings (context-store context) loaded first (make-text-editor) 'page
-                    1344 756 #f #f #f #f '() 0 #f)))
+    (%make-settings (context-store context) (make-panel-view) loaded first (make-text-editor)
+                    'page 1344 756 #f #f '() 0)))
 
 ;; Worker specs of every page, one per name, remembering who asked for each.
 (define (settings-worker-specs ui)
@@ -159,17 +164,14 @@
   (set-height! ui (inexact->exact (round h))))
 
 ;; Draws without a cover in the W by H box at X Y of the surface.
-(define (settings-embed! ui x y w h)
-  (set-origin! ui (cons x y))
+(define (settings-embed! ui _x _y w h)
+  (set-embedded! ui #t)
   (settings-viewport! ui w h))
 
 ;;; Geometry
 
-(define (embedded? ui) (and (origin ui) #t))
 (define (root-width ui) (max 320 (- (width ui) (if (embedded? ui) 0 24))))
 (define (root-height ui) (max 240 (- (height ui) (if (embedded? ui) 0 24))))
-(define (root-left ui)
-  (if (embedded? ui) (car (origin ui)) (quotient (- (width ui) (root-width ui)) 2)))
 (define (nav-x ui) (if (embedded? ui) 0 24))
 (define (nav-width ui)
   (min 600 (max (if (embedded? ui) 200 220) (quotient (root-width ui) 4))))
@@ -182,8 +184,7 @@
 (define (content-inset ui) (quotient (- (page-width ui) (content-width ui)) 2))
 
 (define (within-page ui thunk)
-  (parameterize ((kit-width (content-width ui))
-                 (kit-left (+ (root-left ui) (page-x ui) (content-inset ui))))
+  (parameterize ((kit-width (content-width ui)))
     (thunk)))
 
 ;;; Search
@@ -205,8 +206,6 @@
            (let ((old (current-page ui)))
              (when old (call-hook old 'page-hide! #f send!)))
            (set-current! ui id)
-           (set-entering! ui #t)
-           (set-entered! ui #f)
            (show! ui send!))
          #t)))
 
@@ -216,8 +215,6 @@
   (let ((page (current-page ui)))
     (and (subtitle page)
          (begin (call-hook page 'page-back! #f send!)
-                (set-entering! ui #t)
-                (set-entered! ui #f)
                 #t))))
 
 ;; The open page saves or stops what it started before the window goes.
@@ -236,20 +233,27 @@
 (define (settings-activate! ui key send!)
   (watching-store ui (lambda () (activate! ui key send!))))
 
+(define (perform ui send!)
+  (lambda (action message)
+    (match action
+      ;; Text and the wheel reach the box too and must not take over typing.
+      ('search (and (or (string? message)
+                        (member (kit-field-of message "event") '("press" "activate")))
+                    (begin (set-target! ui 'search) #t)))
+      ('clear (editor-set-text! (search ui) "") #t)
+      ('close (close! ui send!))
+      ('back (back! ui send!))
+      (('open id) (set-target! ui 'page) (select! ui id send!)))))
+
 (define (activate! ui key send!)
-  (cond
-   ((equal? key "settings-close") (close! ui send!))
-   ((equal? key "settings-back") (back! ui send!))
-   ((equal? key "settings-search") (set-target! ui 'search) #t)
-   ((equal? key "settings-search-clear") (editor-set-text! (search ui) "") #t)
-   ((and (string? key) (string-prefix? "settings-nav-" key))
-    (set-target! ui 'page)
-    (select! ui (substring key (string-length "settings-nav-")) send!))
-   (else
-    (set-target! ui 'page)
-    (let ((page (current-page ui)))
-      (and page
-           (within-page ui (lambda () (call-hook page 'page-activate! #f key send!))))))))
+  ;; The search box takes input rather than presses, which would make Space press it.
+  (match (panel-view-action (drawing ui) key)
+    (#f
+     (set-target! ui 'page)
+     (let ((page (current-page ui)))
+       (and page
+            (within-page ui (lambda () (call-hook page 'page-activate! #f key send!))))))
+    (action ((perform ui send!) action key))))
 
 (define (page-input ui message send!)
   (let ((page (current-page ui)))
@@ -276,13 +280,18 @@
       (or (and (eq? (target ui) 'page) (string-null? (settings-query ui))
                (page-input ui message send!))
           (escape! ui send!)))
-     ((and (eq? (target ui) 'search) (member event '("text" "keypress")))
+     ((and (member event '("text" "keypress"))
+           ;; Tab gives the box the keyboard without pressing it.
+           (or (eq? (target ui) 'search)
+               (eq? 'search (panel-view-action (drawing ui) (kit-field-of message "key")))))
+      (set-target! ui 'search)
       (if (equal? name "Return")
           (let ((results (settings-results ui)))
             (and (pair? results)
                  (begin (set-target! ui 'page) (select! ui (car results) send!))))
           (kit-editor-message! (search ui) message #:limit 128)))
-     (else (page-input ui message send!)))))
+     (else (or (panel-view-event! (drawing ui) message (perform ui send!))
+               (page-input ui message send!))))))
 
 (define (settings-message! ui worker message send!)
   (watching-store
@@ -297,9 +306,7 @@
            (or (assoc-ref (workers ui) worker) '())))))
 
 (define (settings-tick! ui now)
-  (let* ((settled? (and (entering? ui) (entered? ui)
-                        (begin (set-entering! ui #f) #t)))
-         (reloaded? (and (> (- now (checked ui)) 1000)
+  (let* ((reloaded? (and (> (- now (checked ui)) 1000)
                          (begin (set-checked! ui now)
                                 (store-refresh! (store ui)))))
          (paged (fold (lambda (page changed?)
@@ -308,21 +315,23 @@
                               changed?)))
                       #f
                       (pages ui))))
-    (or settled? reloaded? paged)))
+    (or reloaded? paged)))
 
-;;; Chrome
+;;; Window
 
-(define (absolute x y w h . style)
-  (append `((position . "absolute") (left . ,x) (top . ,y) (width . ,w) (height . ,h))
-          style))
+(define (absolute x y w h)
+  `((position . "absolute") (left . ,x) (top . ,y) (width . ,w) (height . ,h)))
 
 (define (rect key x y w h color order)
-  (list `((key . ,key) (kind . "rect") (order . ,order) (color . ,color)
-          (layout . ,(absolute x y w h)))))
+  `((key . ,key) (kind . "rect") (order . ,order) (color . ,color)
+    (layout . ,(absolute x y w h))))
 
-(define (path key x y w h color order commands fill?)
-  (kit-shape key commands w h color #:fill? fill? #:order order
-             #:style (absolute x y w h)))
+(define (art-path key x y w h color order commands fill?)
+  `((key . ,key) (kind . "path") (order . ,order) (color . ,color)
+    (bounds . ,(vector 0 0 w h))
+    (path . ((commands . ,(list->vector commands)) (fill . ,fill?)
+             ,@(if fill? '() '((stroke . ((width . 1)))))))
+    (layout . ,(absolute x y w h))))
 
 (define (asset-present? name)
   (let ((module (search-path %load-path "burl/panels/settings.scm")))
@@ -343,10 +352,20 @@
 ;; Art is optional: a patch naming a missing asset would be rejected whole.
 (define (art key name source x y w h opacity order)
   (and (asset-present? name)
-       (list `((key . ,key) (kind . "image") (order . ,order)
-               (image . ((asset . ,name))) (source . ,(cover source w h))
-               (color . ,(vector 1.0 1.0 1.0 opacity))
-               (layout . ,(absolute x y w h))))))
+       `((key . ,key) (kind . "image") (order . ,order)
+         (image . ((asset . ,name))) (source . ,(cover source w h))
+         (color . ,(vector 1.0 1.0 1.0 opacity))
+         (layout . ,(absolute x y w h)))))
+
+;; Wood and parchment are baked into the art, so schemes do not change them.
+(define (painted hex)
+  (theme-linear-color
+   (vector (/ (ash hex -16) 255.0) (/ (logand (ash hex -8) 255) 255.0)
+           (/ (logand hex 255) 255.0) 1.0)))
+
+(define (inked token alpha)
+  (let ((c (theme-color token)))
+    (vector (vector-ref c 0) (vector-ref c 1) (vector-ref c 2) alpha)))
 
 (define (line x1 y1 x2 y2) (list (vector "M" x1 y1) (vector "L" x2 y2)))
 
@@ -363,17 +382,13 @@
         (vector "L" (- cx r) cy) #("Z")))
 
 (define (occult-frame x y w h)
-  (let ((brass (lambda (alpha) (kit-color "primary" alpha))))
-    (list
-     (path "settings-frame-outer" x y w h (brass 0.45) -4
-           (list->vector (inset-outline w h 0.5 2)) #f)
-     (path "settings-frame-inner" x y w h (brass 0.14) -4
-           (list->vector (inset-outline w h 6 2)) #f)
-     (path "settings-frame-studs" x y w h (brass 0.75) -4
-           (list->vector
-            (append (diamond 18 18 2) (diamond (- w 18) 18 2)
-                    (diamond 18 (- h 18) 2) (diamond (- w 18) (- h 18) 2)))
-           #t))))
+  (list
+   (art-path "settings-frame-outer" x y w h (brass 0.45) -4 (inset-outline w h 0.5 2) #f)
+   (art-path "settings-frame-inner" x y w h (brass 0.14) -4 (inset-outline w h 6 2) #f)
+   (art-path "settings-frame-studs" x y w h (brass 0.75) -4
+         (append (diamond 18 18 2) (diamond (- w 18) 18 2)
+                 (diamond 18 (- h 18) 2) (diamond (- w 18) (- h 18) 2))
+         #t)))
 
 (define (celestial-seal x y size)
   (let* ((half (/ size 2.0))
@@ -389,220 +404,156 @@
                (line (- cx (* length (cos angle))) (- cy (* length (sin angle)))
                      (+ cx (* length (cos angle))) (+ cy (* length (sin angle))))))
            (iota 12))))
-    (path "settings-seal" x y size size (kit-color "primary" 0.04) -6
-          (list->vector (append (ring 0.98) (ring 0.88) (ring 0.65) ticks
-                                (diamond half half (* size 0.34))))
+    (art-path "settings-seal" x y size size (brass 0.04) -6
+          (append (ring 0.98) (ring 0.88) (ring 0.65) ticks (diamond half half (* size 0.34)))
           #f)))
 
 (define (backdrop ui)
   (let* ((w (root-width ui)) (h (root-height ui))
          (px (page-x ui)) (pw (page-width ui)) (ph (page-height ui))
-         (light? (kit-light?))
+         (light? (> (vector-ref (theme-color 'surface) 1) 0.2))
          (seal (quotient (* 55 (min pw ph)) 100))
          (strip (lambda (suffix dx width alpha)
                   (rect (string-append "settings-spine-" suffix) (+ (- px 16) dx) 12 width ph
-                        (kit-color "surfaceContainerLowest" alpha) -5))))
+                        (inked 'background alpha) -5))))
     (append
-     (list (rect "settings-cover-edge" 0 0 w h (kit-color "primary") -12)
-           (rect "settings-cover" 1 1 (- w 2) (- h 2) (kit-color "surfaceContainerLowest") -11)
-           (art "settings-foil" "woodland/settings-foil.png" '(0 0 1536 1024)
-                ;; Blended in linear light, this is what 0.15 over black is in sRGB.
-                8 8 (+ (nav-width ui) 40) (- h 16) (if light? 0.06 0.03) -10)
-           (rect "settings-leaf" (- px 5) 16 (+ pw 10) (+ ph 1)
-                 (kit-color (if light? "parchmentEdge" "barkShaded")) -9)
-           (rect "settings-page" px 12 pw ph
-                 (kit-color (if light? "parchmentMid" "barkEdge")) -8)
-           (art "settings-paper" "woodland/settings-page.png" '(410 220 860 560)
-                px 12 pw ph (if light? 0.08 0.75) -7)
-           (celestial-seal (+ px (- pw seal 24)) (+ 12 (- ph seal 24)) seal)
-           (strip "a" 0 9 0.3)
-           (strip "b" 9 10 0.85)
-           (strip "c" 19 9 0.3))
+     (filter
+      identity
+      (list (rect "settings-cover-edge" 0 0 w h (theme-color 'primary) -12)
+            (rect "settings-cover" 1 1 (- w 2) (- h 2) (theme-color 'background) -11)
+            (art "settings-foil" "woodland/settings-foil.png" '(0 0 1536 1024)
+                 ;; Blended in linear light, this is what 0.15 over black is in sRGB.
+                 8 8 (+ (nav-width ui) 40) (- h 16) (if light? 0.06 0.03) -10)
+            (rect "settings-leaf" (- px 5) 16 (+ pw 10) (+ ph 1)
+                  (painted (if light? #xd9c391 #x4a3425)) -9)
+            (rect "settings-page" px 12 pw ph (painted (if light? #xead9b5 #x2f2117)) -8)
+            (art "settings-paper" "woodland/settings-page.png" '(410 220 860 560)
+                 px 12 pw ph (if light? 0.08 0.75) -7)
+            (celestial-seal (+ px (- pw seal 24)) (+ 12 (- ph seal 24)) seal)
+            (strip "a" 0 9 0.3)
+            (strip "b" 9 10 0.85)
+            (strip "c" 19 9 0.3)))
      (occult-frame px 12 pw ph))))
 
-(define (engraving key height)
+(define (engraving height)
   (let ((mid (/ height 2.0)))
-    (path key 0 0 16 height (kit-color "primary" 0.85) 3
-          (list->vector
-           (append (line 8 2 8 (- mid 9)) (line 8 (+ mid 9) 8 (- height 2))
-                   (diamond 8 mid 5) (line 1 mid 15 mid)
-                   (list (vector "M" 8 (- mid 9)) (vector "Q" 1 (- mid 14) 5 (- mid 20))
-                         (vector "M" 8 (+ mid 9)) (vector "Q" 1 (+ mid 14) 5 (+ mid 20)))))
-          #f)))
+    (append (line 8 2 8 (- mid 9)) (line 8 (+ mid 9) 8 (- height 2))
+            (diamond 8 mid 5) (line 1 mid 15 mid)
+            (list (vector "M" 8 (- mid 9)) (vector "Q" 1 (- mid 14) 5 (- mid 20))
+                  (vector "M" 8 (+ mid 9)) (vector "Q" 1 (+ mid 14) 5 (+ mid 20))))))
 
 (define nav-row-height 54)
 
 (define (nav-item ui page first-of-category?)
-  (let* ((id (page-ref-id page))
-         (key (string-append "settings-nav-" id))
-         (selected? (equal? id (current-id ui)))
-         (w (nav-width ui)))
-    (kit-column
-     (string-append key "-item")
-     `((width . ,w) (padding . #(,(if first-of-category? 12 0) 0 0 0)) (shrink . 0))
-     (kit-line
-      (string-append key "-row")
-      `((width . ,w) (height . ,nav-row-height) (align . "center")
-        (gap . 12) (padding . #(4 8 4 24)))
-      (list `((key . ,key) (kind . "rect") (order . -1) (color . #(0 0 0 0))
-              (input . #t) (input_role . "button")
-              (states . ((hover . ((color . ,(kit-color "onSurface" 0.06))))
-                         (focus . ((color . ,(kit-color "primary" 0.18))))))
-              (layout . ,(absolute 0 0 w nav-row-height))))
-      (and selected? (engraving (string-append key "-mark") (- nav-row-height 16)))
-      (kit-icon (string-append key "-icon") (page-ref-icon page) #:size 20
-                #:filled? (not (equal? id "bluetooth"))
-                #:color (kit-color (if selected? "primary" "onSurfaceVariant")))
-      (kit-column
-       (string-append key "-text") '((grow . 1) (shrink . 1) (basis . 0))
-       (kit-text (string-append key "-title") (page-ref-title page)
-                 #:color (kit-color (if selected? "primary" "onSurface")))
-       (and (> w 250)
-            (kit-text (string-append key "-about") (page-ref-description page) #:size 'small
-                      #:color (kit-color "onSurfaceVariant"))))))))
+  (define selected? (equal? (page-ref-id page) (current-id ui)))
+  (define w (nav-width ui))
+  (column
+   #:pad (vector (if first-of-category? 12 0) 0 0 0) #:shrink 0
+   (row
+    #:press (list 'open (page-ref-id page)) #:height nav-row-height #:align "center" #:gap 12
+    #:pad #(4 8 4 24) #:hover (tint 'text 0.06) #:focus (tint 'primary 0.18)
+    (and selected?
+         (path (list->vector (engraving (- nav-row-height 16))) 16 (- nav-row-height 16) 1
+               #:at #(0 0) #:tone (tint 'primary 0.85)))
+    (icon (page-ref-icon page) #:size 20 #:width 24
+          #:filled (not (equal? (page-ref-id page) "bluetooth"))
+          #:tone (if selected? 'primary 'text-muted))
+    (column
+     #:grow 1 #:basis 0 #:min-width 0
+     (text (page-ref-title page) #:tone (if selected? 'primary 'text))
+     (and (> w 250) (text (page-ref-description page) #:size 'small #:tone 'text-muted))))))
 
 (define (navigation ui)
-  (let* ((w (nav-width ui))
-         (query (settings-query ui))
-         (typing? (eq? (target ui) 'search))
-         (results (settings-results ui))
-         (shown (filter-map (lambda (id) (find-page ui id)) results))
-         (x (nav-x ui))
-         (search-top (if (embedded? ui) 0 68))
-         (list-top (+ search-top 52)))
-    (list
-     (and (not (embedded? ui))
-          (kit-column
-           "settings-title-box" (absolute 32 26 w 26)
-           (kit-text "settings-title" "SETTINGS" #:size 'large #:spacing 3
-                     #:color (kit-color "primary"))))
-     (kit-line
-      "settings-search-box"
-      (absolute x search-top w 40 '(align . "center") '(gap . 8) '(padding . #(0 12 0 12)))
-      (list `((key . "settings-search") (kind . "rect") (order . -1)
-              (color . ,(kit-color (if typing? "surfaceContainerHighest"
-                                       "surfaceContainerLowest")))
-              (input . #t)
-              (layout . ,(absolute 0 0 w 40))))
-      (kit-icon "settings-search-icon" "search")
-      (kit-column
-       "settings-search-text-box" '((grow . 1) (shrink . 1) (basis . 0))
-       (kit-text "settings-search-text"
-                 (cond (typing? (string-append query "│"))
-                       ((string-null? query) "Search settings")
-                       (else query))
-                 #:color (kit-color "onSurface" (if (and (string-null? query) (not typing?))
-                                                    0.5 1.0))))
-      (and (not (string-null? query))
-           (kit-column
-            "settings-search-clear-box"
-            '((width . 24) (height . 24) (align . "center") (justify . "center"))
-            (list `((key . "settings-search-clear") (kind . "rect") (order . -1)
-                    (color . #(0 0 0 0)) (input . #t) (input_role . "button")
-                    (layout . ,(absolute 0 0 24 24))))
-            (kit-icon "settings-search-clear-icon" "close" #:size 16))))
-     (apply
-      kit-column "settings-nav"
-      (absolute x list-top w
-                (max 40 (- (root-height ui) list-top (if (embedded? ui) 0 24)))
-                '(overflow . "scroll"))
-      (if (null? shown)
-          (list (kit-text "settings-nav-none" "No settings found" #:wrap? #t))
-          (map (lambda (page previous)
-                 (nav-item ui page (and previous
-                                        (not (equal? (page-ref-category page)
-                                                     (page-ref-category previous))))))
-               shown (cons #f (drop-right shown 1))))))))
+  (define w (nav-width ui))
+  (define query (settings-query ui))
+  (define typing? (eq? (target ui) 'search))
+  (define shown (map (lambda (id) (find-page ui id)) (settings-results ui)))
+  (define x (nav-x ui))
+  (define search-top (if (embedded? ui) 0 68))
+  (define list-top (+ search-top 52))
+  ;; The embedded window lies on dark art, where the scheme's grounds look foreign.
+  (define ground
+    (cond ((embedded? ui) (painted (if typing? #x3a2c22 #x1b1412)))
+          (typing? 'surface-raised)
+          (else 'background)))
+  (list
+   (and (not (embedded? ui))
+        (column #:at #(32 26) #:width w #:height 26
+          (text "SETTINGS" #:size 'large #:spacing 3 #:tone 'primary)))
+   (row
+    #:at (vector x search-top) #:width w #:height 40 #:align "center" #:gap 8 #:pad #(0 12 0 12)
+    #:fill ground #:hover ground #:input 'search
+    (icon "search" #:tone 'text-muted)
+    (column #:grow 1 #:basis 0 #:min-width 0
+      (field-text query (and typing? (editor-cursor (search ui))) "Search settings"))
+    (and (not (string-null? query))
+         (icon-button "close" "Clear search" 'clear #:size 24 #:icon-size 16 #:tone 'text-muted)))
+   (scroll
+    #:at (vector x list-top) #:width w
+    #:height (max 40 (- (root-height ui) list-top (if (embedded? ui) 0 24)))
+    (if (null? shown)
+        (text "No settings found" #:overflow "wrap")
+        (map (lambda (page previous)
+               (nav-item ui page (and previous (not (equal? (page-ref-category page)
+                                                            (page-ref-category previous))))))
+             shown (cons #f (drop-right shown 1)))))))
 
-(define (round-button key icon x y)
-  (kit-column
-   (string-append key "-box")
-   (absolute x y 36 36 '(align . "center") '(justify . "center"))
-   (list `((key . ,key) (kind . "rect") (order . -1) (color . #(0 0 0 0))
-           (input . #t) (input_role . "button")
-           (states . ((hover . ((color . ,(kit-color "primary" 0.12))))
-                      (focus . ((color . ,(kit-color "primary" 0.25))))))
-           (layout . ,(absolute 0 0 36 36))))
-   (kit-icon (string-append key "-icon") icon #:size 22 #:color (kit-color "primary"))))
+(define (round-button glyph label action x y)
+  (row #:at (vector x y) #:press action #:tip label #:width 36 #:height 36
+       #:align "center" #:justify "center" #:hover (tint 'primary 0.12) #:focus (tint 'primary 0.25)
+    (icon glyph #:size 22 #:tone 'primary)))
 
-;; The node lists of the content column.
-(define (page-content ui)
-  (let ((page (current-page ui))
-        (problem (store-error (store ui))))
-    (within-page
-     ui
-     (lambda ()
-       (list
-        (and problem
-             (kit-note "settings-store-error" problem #:color (kit-color "error")))
-        (cond
-         ((not page) (kit-note "settings-none" "No settings pages are available"))
-         ((call-hook page 'page-nodes #f))
-         (else (kit-note "settings-broken" "This page could not be shown"
-                         #:color (kit-color "error")))))))))
+;; The page's own nodes, its root as wide as the column.
+(define (page-body ui width)
+  (let* ((page (current-page ui))
+         (nodes (and page (within-page ui (lambda () (call-hook page 'page-nodes #f))))))
+    (cond ((not page) (note "No settings pages are available"))
+          ((pair? nodes)
+           (let ((root (car nodes)))
+             (embed (cons (acons 'layout (acons 'width width (alist-delete 'width (assq-ref root 'layout)))
+                                 (alist-delete 'layout root))
+                          (cdr nodes))
+                    #:shrink 0)))
+          (else (note "This page could not be shown" #:tone 'danger)))))
 
 (define (page-area ui)
-  (let* ((page (current-page ui))
-         (sub (subtitle page))
-         (px (page-x ui))
-         (inset (content-inset ui))
-         (cw (content-width ui))
-         (left (+ px inset))
-         (title-left (if sub (+ left 48) left))
-         (inside? (embedded? ui))
-         (top (if inside? 44 72))
-         (tall (max 40 (- (root-height ui) top (if inside? 0 24)))))
-    (when (entering? ui) (set-entered! ui #t))
-    (list
-     (and sub (round-button "settings-back" "arrow_back" left (if inside? 0 28)))
-     (kit-column
-      "settings-heading-box"
-      (absolute title-left (if inside? 2 30) (max 80 (- cw (if inside? 48 96))) 36)
-      (kit-text "settings-heading" (or sub (if page (page-ref-title page) "Settings"))
-                #:size 'extra-large))
-     (and (not inside?)
-          (round-button "settings-close" "close" (+ px (page-width ui) -52) 28))
-     (cons
-      `((key . "settings-slide") (kind . "group")
-        (offset . ,(if (entering? ui) #(0 24) #(0 0)))
-        (transitions . ((offset . ,(if (entering? ui) 0 300))))
-        (layout . ,(absolute left top cw tall))
-        (children . #()))
-      (map (lambda (node)
-             (if (assq 'parent node) node (acons 'parent "settings-slide" node)))
-           (apply kit-column
-                 (format #f "settings-scroll-~a-~a" (current-id ui) (or sub ""))
-                 (absolute 0 0 cw tall '(overflow . "scroll"))
-                 (page-content ui)))))))
+  (define page (current-page ui))
+  (define sub (subtitle page))
+  (define inside? (embedded? ui))
+  (define left (+ (page-x ui) (content-inset ui)))
+  (define cw (content-width ui))
+  (define top (if inside? 44 72))
+  (define tall (max 40 (- (root-height ui) top (if inside? 0 24))))
+  (define problem (store-error (store ui)))
+  (list
+   (and sub (round-button "arrow_back" "Back" 'back left (if inside? 0 28)))
+   (column #:at (vector (if sub (+ left 48) left) (if inside? 2 30))
+           #:width (max 80 (- cw (if inside? 48 96))) #:height 36
+     (text (or sub (if page (page-ref-title page) "Settings")) #:size 'extra-large))
+   (and (not inside?)
+        (round-button "close" "Close" 'close (+ (page-x ui) (page-width ui) -52) 28))
+   ;; Keyed by page, so a new one scrolls from the top and comes in.
+   (each (name (list (format #f "~a ~a" (current-id ui) (or sub ""))) #:key name)
+     (scroll #:at (vector left top) #:width cw #:height tall #:enter 300
+       (and problem (note problem #:tone 'danger))
+       (page-body ui cw)))))
 
-(define (divider ui)
-  (rect "settings-divider" (+ (nav-width ui) 12) 0 1 (root-height ui)
-        (kit-color "primary" 0.35) 1))
+(define (window-view ui)
+  (define w (root-width ui))
+  (define h (root-height ui))
+  (column
+   #:width w #:height h
+   (if (embedded? ui)
+       (row #:at (vector (+ (nav-width ui) 12) 0) #:width 1 #:height h #:fill (tint 'primary 0.35))
+       (embed (backdrop ui) #:at #(0 0) #:width w #:height h))
+   (navigation ui)
+   (page-area ui)))
 
-;; Embedded, the root comes first and the surface keeps its own initial focus.
+;; Embedded, the surface keeps its own initial focus.
 (define (settings-nodes ui)
-  (parameterize ((kit-dark (embedded? ui)))
-    (let* ((children (append (if (embedded? ui) (list (divider ui)) (backdrop ui))
-                             (navigation ui) (page-area ui)))
-           (adopted
-            (append-map
-             (lambda (nodes)
-               (map (lambda (node)
-                      (if (assq 'parent node) node (acons 'parent "settings-panel" node)))
-                    nodes))
-             (filter pair? children)))
-           (root
-            `((key . "settings-panel") (kind . "group") (children . #())
-              (layout . ((direction . "column") (width . ,(root-width ui))
-                         (height . ,(root-height ui)))))))
-      (list->vector
-       (if (embedded? ui)
-           (cons root adopted)
-           (cons* `((key . "settings-focus") (parent . "settings-panel") (kind . "rect")
-                    (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t)
-                    (autofocus . #t))
-                  root
-                  adopted))))))
+  (parameterize ((current-tones (if (embedded? ui) art-color (current-tones))))
+    (panel-view-nodes! (drawing ui) "settings-panel" (window-view ui)
+                       #:focus? (not (embedded? ui)))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -611,7 +562,7 @@
 
 (define (make-panel _name)
   (make-settings-ui #:page (or (getenv "HEARTH_SETTINGS_PAGE") "appearance")))
-(define (panel-nodes model) (settings-nodes model))
+(define (panel-nodes model) (list->vector (capture-escape (vector->list (settings-nodes model)))))
 ;; Pages take Wi-Fi passwords and pairing codes.
 (define (panel-data model)
   `((sensitive . #t) (surface . "settings") (page . ,(or (current-id model) ""))))
@@ -626,15 +577,11 @@
 (define (panel-activate! model key send!) (settings-activate! model key send!))
 (define (panel-input! model message _channel _epoch _applied _sequence send!)
   (settings-input! model message send!))
-;; A drag redraws the scene at every step, so its later events name an old one.
-(define (panel-input-stale? _model message)
-  (let ((event (kit-field-of message "event"))
-        (key (kit-field-of message "key")))
-    (or (and (member event '("text" "keypress")) #t)
-        (and (member event '("drag" "release" "cancel"))
-             (string? key)
-             (or (string-suffix? "-track" key)
-                 (string-prefix? "display/display-tile-" key))
-             #t))))
+;; A drag or typing redraws the scene, so later events name an old one. The pages' controls are
+;; unknown here; of the window's own only the search box takes these.
+(define (panel-input-stale? model message)
+  (and (member (kit-field-of message "event") '("text" "keypress" "drag" "release" "cancel"))
+       (or (panel-view-stale? (drawing model) message)
+           (not (assoc-ref (panel-view-actions (drawing model)) (kit-field-of message "key"))))))
 (define (panel-tick! model now) (settings-tick! model now))
 (define (panel-closed? model) (settings-closed? model))

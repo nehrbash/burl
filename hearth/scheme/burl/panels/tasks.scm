@@ -1,21 +1,21 @@
 (define-module (burl panels tasks)
   #:declarative? #f
   #:use-module (burl agenda-worker)
-  #:use-module ((burl list-motion) #:select (faded))
-  #:use-module (burl motion)
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl tabs)
-  #:use-module ((burl panels calendar)
-                #:select (field-of vector-items with-alpha icon-glyph icon-node pill-button card
-                          circle-commands week-agenda-nodes))
-  #:use-module (hearth controls)
+  #:use-module ((burl tree) #:select (arc-path))
+  #:use-module ((burl panels calendar) #:select (field-of vector-items chip week-view))
+  #:use-module (hearth view)
+  #:use-module ((hearth components) #:select (panel-body))
+  #:use-module ((hearth controls) #:select (with-scroll))
   #:use-module (hearth theme)
   #:use-module (text-editor)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
-  #:export (task-groups worklog-groups worked-text live-remaining
+  #:export (task-groups live-remaining
             make-tasks-ui tasks-ui-message! tasks-ui-activate! tasks-ui-input!
             tasks-ui-tick! tasks-ui-nodes tasks-ui-stale?))
 
@@ -106,8 +106,7 @@
 
 (define-record-type <tasks-ui>
   (%make-tasks-ui client tab expanded selected project-open? editors field areas
-                  numbers row-numbers area-numbers targets actions rows nav scroll now closed?
-                  grown noted page-width)
+                  nav scroll-count now closed? noted page-width drawing)
   tasks-ui?
   (client client)
   (page-width page-width set-page-width!) ; what the tabs have, across
@@ -116,28 +115,20 @@
   (selected selected set-selected!)
   (project-open? project-open? set-project-open!)
   (editors editors set-editors!)
+  ;; The id of the field being typed in: a group key or `project'.
   (field active-field set-active-field!)
   (areas areas set-areas!)
-  ;; Group key to a number that survives reordering, for keys under 128 bytes.
-  (numbers numbers set-numbers!)
-  ;; Row and area keys follow their task or area, so a late click cannot hit another.
-  (row-numbers row-numbers set-row-numbers!)
-  (area-numbers area-numbers set-area-numbers!)
-  (targets targets set-targets!)
-  (actions actions set-actions!)
-  (rows rows set-rows!)
   (nav nav set-nav!)
-  (scroll scroll set-scroll!)
+  (scroll-count scroll-count set-scroll-count!) ; moves of the selection, to scroll after each
   (now now set-now!)
   (closed? closed? set-closed!)
-  ;; (GROUP . STATE) of each open group: pending, drawn, then when its rows set off.
-  (grown grown set-grown!)
   ;; The id of the task whose note is open, or #f.
-  (noted noted set-noted!))
+  (noted noted set-noted!)
+  (drawing drawing))
 
 (define* (make-tasks-ui #:optional (now-ms (panel-wall-ms)))
-  (%make-tasks-ui (make-agenda-client) "tasks" '() 0 #f '() #f '() '() '(0) '(0) '() '() '() '()
-                  0 now-ms #f '() #f (- panel-width 52)))
+  (%make-tasks-ui (make-agenda-client) "tasks" '() 0 #f '() #f '() '() 0 now-ms #f #f
+                  (- panel-width (* 2 (theme-spacing 'panel))) (make-panel-view)))
 
 (define (state model) (agenda-client-state (client model)))
 
@@ -154,17 +145,11 @@
 (define (tasks-ui-tick! model now-ms)
   (let* ((old (now model))
          (current (snapshot model))
-         (sprouting? (any (lambda (entry) (eq? (cdr entry) 'drawn)) (grown model)))
          (changed?
-          (or sprouting?
-              (not (= (quotient now-ms 60000) (quotient old 60000)))
+          (or (not (= (quotient now-ms 60000) (quotient old 60000)))
               (and current (equal? (tab model) "tasks")
                    (not (= (live-remaining current now-ms) (live-remaining current old)))))))
     (set-now! model now-ms)
-    (when sprouting?
-      (set-grown! model (map (lambda (entry)
-                               (if (eq? (cdr entry) 'drawn) (cons (car entry) now-ms) entry))
-                             (grown model))))
     changed?))
 
 (define (request! model send action)
@@ -178,27 +163,24 @@
        (not (inactive? task))
        (request! model send `((action . "clock_in") (id . ,(field-of task "id"))))))
 
-(define (editor model key)
-  (or (assoc-ref (editors model) key)
+(define (editor model id)
+  (or (assoc-ref (editors model) id)
       (let ((new (make-text-editor)))
-        (set-editors! model (acons key new (editors model)))
+        (set-editors! model (acons id new (editors model)))
         new)))
 
-(define (submit! model key send)
-  (let* ((entry (assoc key (targets model)))
-         (text (string-trim-both (editor-text (editor model key)))))
-    (and entry
-         (not (string-null? text))
-         (let ((action (match (cdr entry)
-                         (('project) `((action . "add_project") (title . ,text)))
-                         (('task target)
-                          `((action . "add_task") (target . ,target) (title . ,text))))))
-           (and (request! model send action)
-                (begin
-                  (editor-set-text! (editor model key) "")
-                  (when (equal? (cdr entry) '(project))
-                    (set-project-open! model #f))
-                  #t))))))
+;; TARGET is where a task goes, #f for the new-project field.
+(define (submit! model id target send)
+  (let ((title (string-trim-both (editor-text (editor model id)))))
+    (and (not (string-null? title))
+         (request! model send
+                   (if target
+                       `((action . "add_task") (target . ,target) (title . ,title))
+                       `((action . "add_project") (title . ,title))))
+         (begin
+           (editor-set-text! (editor model id) "")
+           (unless target (set-project-open! model #f))
+           #t))))
 
 (define (show-tab! model name send)
   (set-tab! model name)
@@ -207,76 +189,92 @@
          (request! model send `((action . "report") (period . ,name)))))
   #t)
 
+(define (perform! model action send)
+  (match action
+    (('tab name) (show-tab! model name send))
+    (('send . request) (request! model send request))
+    (('toggle group open?)
+     (set-expanded! model (assoc-set! (list-copy (expanded model)) group (not open?)))
+     #t)
+    (('area group area title)
+     (let ((current (assoc-ref (areas model) group)))
+       (set-areas! model
+                   (assoc-set! (list-copy (areas model)) group
+                               (and (not (and current (equal? (car current) area)))
+                                    (cons area title)))))
+     #t)
+    ('project-field
+     (set-project-open! model (not (project-open? model)))
+     (set-active-field! model (and (project-open? model) 'project))
+     #t)
+    (('edit id _) (set-active-field! model id) #t)
+    (('clock task) (clock-in! model send task))
+    (('note id)
+     (cond ((equal? id (noted model)) (set-noted! model #f))
+           (else (set-noted! model id)
+                 (request! model send `((action . "note") (id . ,id)))))
+     #t)
+    ;; The views of the calendar tab.
+    (('join link) (request! model send `((action . "join") (link . ,link))))
+    ('refresh (request! model send '((action . "refresh"))))
+    (_ #f)))
+
+;; The tab strips' keys are their own, outside the view.
+(define tabs
+  '(("tasks-tab-tasks" "Tasks" "checklist" (tab "tasks"))
+    ("tasks-tab-calendar" "Calendar" "calendar_month" (tab "calendar"))
+    ("tasks-tab-today" "Today" "today" (tab "today"))
+    ("tasks-tab-thisweek" "This week" "schedule" (tab "thisweek"))))
+
+(define filters
+  '(("tasks-filter-work" "Work" "work" (send (action . "set_filter") (filter . "@work")))
+    ("tasks-filter-personal" "Personal" "person"
+     (send (action . "set_filter") (filter . "@personal")))))
+
 (define (tasks-ui-activate! model key send)
-  (if (assoc key (targets model))
-      (begin (set-active-field! model key) #t)
-      (match (assoc-ref (actions model) key)
-        (#f #f)
-        (('tab name) (show-tab! model name send))
-        (('toggle group open?)
-         (set-expanded! model (assoc-set! (list-copy (expanded model)) group (not open?)))
-         #t)
-        (('area group area title)
-         (let ((current (assoc-ref (areas model) group)))
-           (set-areas! model
-                       (assoc-set! (list-copy (areas model)) group
-                                   (if (and current (equal? (car current) area))
-                                       #f
-                                       (cons area title)))))
-         #t)
-        (('project-field)
-         (set-project-open! model (not (project-open? model)))
-         (set-active-field! model (and (project-open? model) "tasks-field-project"))
-         #t)
-        (('clock task) (clock-in! model send task))
-        (('note id)
-         (cond ((equal? id (noted model)) (set-noted! model #f))
-               (else (set-noted! model id)
-                     (request! model send `((action . "note") (id . ,id)))))
-         #t)
-        (('send action) (request! model send action)))))
+  (let ((action (match (assoc key (append tabs filters))
+                  ((_ _ _ action) action)
+                  (#f (panel-view-action (drawing model) key)))))
+    (and action (perform! model action send))))
 
 (define (tasks-ui-stale? model message)
-  (let ((key (field-of message "key")))
-    (if (member (field-of message "event") '("text" "keypress"))
-        (and (assoc key (targets model)) #t)
-        #t)))
+  (if (member (field-of message "event") '("text" "keypress"))
+      (match (panel-view-action (drawing model) (field-of message "key"))
+        (('edit . _) #t)
+        (_ #f))
+      #t))
 
 (define (move-selection! model delta)
   (let ((count (length (nav model))))
     (and (positive? count)
          (begin
            (set-selected! model (max 0 (min (- count 1) (+ (selected model) delta))))
-           (set-scroll! model (+ 1 (scroll model)))
+           (set-scroll-count! model (+ 1 (scroll-count model)))
            #t))))
 
-(define (field-input! model key message send)
+(define (field-input! model id target message send)
   (let ((event (field-of message "event"))
         (name (field-of message "name")))
-    (set-active-field! model key)
     (cond
+      ((equal? event "press") (set-active-field! model id) #t)
       ((equal? event "text")
+       (set-active-field! model id)
        (let ((value (field-of message "text")))
-         (and (string? value) (editor-input! (editor model key) value max-field) #t)))
+         (and (string? value) (editor-input! (editor model id) value max-field) #t)))
       ((not (equal? event "keypress")) #f)
-      ((equal? name "Return") (submit! model key send))
+      ((equal? name "Return") (submit! model id target send))
       ((equal? name "Escape")
        (set-active-field! model #f)
-       (when (equal? key "tasks-field-project") (set-project-open! model #f))
+       (unless target (set-project-open! model #f))
        #t)
-      (else (and (editor-key! (editor model key) message) #t)))))
+      (else
+       (set-active-field! model id)
+       (and (editor-key! (editor model id) message) #t)))))
 
-(define (tasks-ui-input! model message send)
-  (let ((key (field-of message "key"))
-        (event (field-of message "event"))
-        (name (field-of message "name")))
+(define (keyboard! model message send)
+  (let ((name (field-of message "name")))
     (cond
-      ((assoc key (targets model)) (field-input! model key message send))
-      ((equal? event "hover_enter")
-       (let ((index (assoc-ref (rows model) key)))
-         (and index (not (= index (selected model)))
-              (begin (set-selected! model index) #t))))
-      ((not (equal? event "keypress")) #f)
+      ((not (equal? (field-of message "event") "keypress")) #f)
       ((equal? name "Escape") (set-closed! model #t) #t)
       ((not (equal? (tab model) "tasks")) #f)
       ((equal? name "Up") (move-selection! model -1))
@@ -286,47 +284,35 @@
             (clock-in! model send (list-ref (nav model) (selected model)))))
       (else #f))))
 
-;;; Nodes
+(define (tasks-ui-input! model message send)
+  (match (panel-view-action (drawing model) (field-of message "key"))
+    (('edit id target) (field-input! model id target message send))
+    (_ (or (panel-view-event!
+            (drawing model) message
+            (lambda (action message)
+              (match action
+                (('hover index)
+                 (and (equal? (field-of message "event") "hover_enter")
+                      (not (= index (selected model)))
+                      (begin (set-selected! model index) #t)))
+                (_ #f))))
+           (keyboard! model message send)))))
 
-(define (size name) (theme-font-size name))
-(define (muted) (theme-color 'text-muted))
-(define (surface) (theme-color 'surface-raised))
-(define (clear) (with-alpha (theme-color 'surface) 0))
+;;; Views
 
-(define (rule key color style)
-  (list `((key . ,key) (kind . "rect") (order . 1) (color . ,color) (layout . ,style))))
-
+(define clear (tint 'surface 0))
 (define ring-size 96)
 
-(define (arc-commands center radius fraction)
-  (let ((steps (max 1 (inexact->exact (ceiling (* 64 fraction))))))
-    (list->vector
-     (map (lambda (step)
-            (let ((angle (* 2 (acos -1) (/ (* fraction step) steps))))
-              (vector (if (= step 0) "M" "L")
-                      (+ center (* radius (sin angle)))
-                      (- center (* radius (cos angle))))))
-          (iota (+ steps 1))))))
-
-(define (ring-path key commands color)
-  (list `((key . ,key) (kind . "path") (order . 1) (color . ,color)
-          (bounds . ,(vector 0 0 ring-size ring-size))
-          (path . ((commands . ,commands) (fill . #f) (stroke . ((width . 6)))))
-          (layout . ((position . "absolute") (left . 0) (top . 0)
-                     (width . ,ring-size) (height . ,ring-size))))))
-
-(define (progress-ring fraction on-break? time caption)
-  (layout-column "tasks-ring" `((width . ,ring-size) (height . ,ring-size) (shrink . 0)
-                                (align . "center") (justify . "center") (gap . 4))
-    (ring-path "tasks-ring-track" (circle-commands 48 48 45) (theme-color 'primary-soft))
+(define (progress-ring fraction on-break? time label)
+  (column #:width ring-size #:height ring-size #:shrink 0 #:align "center" #:justify "center" #:gap 4
+    (path (arc-path 48 48 45 -90 360) ring-size ring-size 6 #:at #(0 0) #:tone 'primary-soft)
     (and (positive? fraction)
-         (ring-path "tasks-ring-value" (arc-commands 48 45 (min 1 fraction))
-                    (theme-color (if on-break? 'accent 'primary))))
-    (layout-text "tasks-ring-time" time #:size 22 #:overflow "clip")
-    (layout-text "tasks-ring-caption" caption #:size (size 'small)
-                 #:color (theme-color 'primary) #:overflow "clip")))
+         (path (arc-path 48 48 45 -90 (* 360 (min 1 fraction))) ring-size ring-size 6
+               #:at #(0 0) #:tone (if on-break? 'accent 'primary)))
+    (text time #:size 22 #:overflow "clip")
+    (text label #:size 'small #:tone 'primary #:overflow "clip")))
 
-(define (pomodoro-card act current now-ms)
+(define (pomodoro-card current now-ms)
   (let* ((pomodoro (pomodoro-of current))
          (enabled? (eq? #t (field-of pomodoro "enabled")))
          (on-break? (eq? #t (field-of pomodoro "on-break")))
@@ -334,322 +320,198 @@
          (total (or (field-of pomodoro "total-seconds") 0))
          (remaining (if current (live-remaining current now-ms) 0))
          (time (clock-text remaining))
-         (button
-          (lambda (name icon label action enabled)
-            (pill-button (act name `(send ((action . ,action)))) #:icon icon #:label label
-                         #:enabled? enabled))))
-    (card "tasks-pomodoro" (surface) '((padding . 16))
-      (layout-row "tasks-pomodoro-row" '((gap . 12) (align . "center"))
+         (button (lambda (glyph label action enabled?)
+                   (chip label (and enabled? `(send (action . ,action))) #:glyph glyph))))
+    (column #:pad 16 #:fill 'surface-raised #:radius 14
+      (row #:gap 12 #:align "center"
         (progress-ring (if (positive? total) (/ remaining total) 0) on-break?
                        (if (or enabled? on-break?) time "—")
                        (cond (on-break? "REST") (enabled? "FOCUS") (else "OFF")))
-        (layout-column "tasks-pomodoro-text" '((gap . 8) (grow . 1) (basis . 0))
-          (layout-text "tasks-pomodoro-title" "TASK BREAK REMINDER" #:size (size 'small)
-                       #:color (theme-color 'primary))
-          (layout-text "tasks-pomodoro-status"
-                       (cond (on-break? (format #f "Rest now · break ends in ~a" time))
-                             (enabled? (format #f "Next break in ~a" time))
-                             (else "Reminders are off · your task clock is separate"))
-                       #:size (size 'smaller) #:color (muted))
-          (layout-text "tasks-pomodoro-task" (or (field-of pomodoro "task") "No Active Task")
-                       #:size (size 'larger) #:overflow "wrap")
-          (layout-row "tasks-pomodoro-toggle" '()
-            (button "reminders" (if enabled? "notifications_off" "notifications_active")
+        (column #:gap 8 #:grow 1 #:basis 0
+          (text "TASK BREAK REMINDER" #:size 'small #:tone 'primary)
+          (text (cond (on-break? (format #f "Rest now · break ends in ~a" time))
+                      (enabled? (format #f "Next break in ~a" time))
+                      (else "Reminders are off · your task clock is separate"))
+                #:size 'smaller #:tone 'text-muted)
+          (text (or (field-of pomodoro "task") "No Active Task") #:size 'larger #:overflow "wrap")
+          (row
+            (button (if enabled? "notifications_off" "notifications_active")
                     (if enabled? "Turn reminders off" "Enable break reminders")
                     "toggle_break_reminders" #t))
-          (layout-row "tasks-pomodoro-buttons" '((gap . 8))
-            (button "clock-out" "pause" "Clock out" "clock_out" clocked?)
-            (button "mark-done" "check_circle" "Done" "mark_done" clocked?)
-            (button "break" (if on-break? "play_arrow" "coffee")
+          (row #:gap 8
+            (button "pause" "Clock out" "clock_out" clocked?)
+            (button "check_circle" "Done" "mark_done" clocked?)
+            (button (if on-break? "play_arrow" "coffee")
                     (if on-break? "End break" "Take a break")
                     (if on-break? "end_break" "start_break") #t)))))))
 
-(define (input-field model key placeholder)
-  (let* ((current (editor model key))
-         (text (editor-text current))
-         (active? (equal? key (active-field model)))
+(define (input-field model id target placeholder)
+  (let* ((current (editor model id))
+         (content (editor-text current))
+         (active? (equal? id (active-field model)))
          (cursor (editor-cursor current))
-         (shown (cond ((string-null? text) (string-append (if active? "|" "") placeholder))
-                      (active? (string-append (substring text 0 cursor) "|"
-                                              (substring text cursor)))
-                      (else text))))
-    (card (string-append key "-box") (surface) '((padding . #(8 12 8 12)))
-      (layout-row (string-append key "-row") '((gap . 8) (align . "center"))
-        (or (icon-node (string-append key "-add") "add" 18 (theme-color 'primary))
-            (layout-text (string-append key "-add") "+" #:color (theme-color 'primary)))
-        (list `((key . ,key) (kind . "text") (order . 1) (text . ,shown)
-                (font_size . ,(size 'normal))
-                (color . ,(if (string-null? text) (muted) (theme-color 'text)))
-                (overflow . "ellipsis") (input . #t) (clipboard_text . ,text)
-                (layout . ((grow . 1) (basis . 0) (min_height . 20)))))))))
+         (shown (cond ((string-null? content) (string-append (if active? "|" "") placeholder))
+                      (active? (string-append (substring content 0 cursor) "|"
+                                              (substring content cursor)))
+                      (else content))))
+    ;; No press: the host would take Return and space away from the text.
+    (row #:input `(edit ,id ,target) #:fill 'surface-raised #:radius 14 #:pad #(8 12 8 12)
+         #:gap 8 #:align "center"
+      (icon "add" #:tone 'primary)
+      (text shown #:tone (if (string-null? content) 'text-muted 'text)
+            #:grow 1 #:basis 0 #:min-height 20))))
 
-(define (state-color state)
-  (cond ((equal? state "ACTIVE") (theme-color 'primary))
-        ((equal? state "TODO") (theme-color 'accent))
-        ((member state inactive-states) (muted))
-        (else (theme-color 'text))))
+(define (state-tone state)
+  (cond ((equal? state "ACTIVE") 'primary)
+        ((equal? state "TODO") 'accent)
+        ((member state inactive-states) 'text-muted)
+        (else 'text)))
 
-(define (task-row act key task selected?)
+(define (row-button glyph label action)
+  (chip #f action #:glyph glyph #:tip label #:fill clear #:ink 'text-muted #:pad #(4 6 4 6)))
+
+(define (task-row task index selected?)
   (let* ((off? (inactive? task))
          (id (field-of task "id"))
-         (dim (lambda (color) (if off? (with-alpha color 0.5) color)))
-         (row-key (act key `(clock ,task)))
-         (action (lambda (suffix icon fallback request)
-                   (pill-button (act (string-append key "-" suffix) `(send ,request))
-                                #:icon icon #:fallback fallback #:fill (clear)
-                                #:ink (muted) #:padding #(4 6 4 6)))))
-    (define (set-state suffix icon fallback state)
-      (action suffix icon fallback `((action . "set_state") (id . ,id) (state . ,state))))
-    (layout-row (string-append key "-line") '((gap . 8) (align . "stretch") (padding . #(0 0 0 12)))
-      (rule (string-append key "-twig") (with-alpha (theme-color 'primary) 0.4)
-            '((width . 1) (shrink . 0)))
-      (cons `((key . ,row-key) (kind . "group") (input . ,(not off?)) (input_role . "button")
-              (layout . ((direction . "row") (align . "center") (gap . 8) (grow . 1) (basis . 0)
-                         (padding . #(6 12 6 12)))))
-            (map (lambda (node)
-                   (if (assq 'parent node) node (acons 'parent row-key node)))
-                 (append
-                  (layout-fill (string-append row-key "-bg")
-                               (if selected? (theme-color 'primary-soft) (clear))
-                               #:states `((focus . ((color . ,(theme-color 'primary-soft))))))
-                  (layout-text (string-append key "-state") (field-of task "state")
-                               #:size (size 'small) #:color (dim (state-color (field-of task "state")))
-                               #:style '((width . 96) (shrink . 0)))
-                  (layout-text (string-append key "-title") (field-of task "title")
-                               #:color (dim (theme-color 'text)) #:overflow "wrap"
-                               #:style '((grow . 1) (basis . 0)))
-                  (append-map
-                   (lambda (tag index)
-                     (let ((tag-key (format #f "~a-tag-~a" key index)))
-                       (card tag-key (theme-color 'primary-soft) '((padding . #(2 8 2 8)))
-                         (layout-text (string-append tag-key "-text") tag #:size (size 'small)
-                                      #:color (dim (theme-color 'text))))))
-                   (vector-items (field-of task "tags"))
-                   (iota (length (vector-items (field-of task "tags")))))
-                  (if (eq? #t (field-of task "note"))
-                      (pill-button (act (string-append key "-note") `(note ,id))
-                                   #:icon "description" #:fallback "Note" #:fill (clear)
-                                   #:ink (muted) #:padding #(4 6 4 6))
-                      '())
-                  (if off?
-                      (set-state "resume" "restart_alt" "Resume" "TODO")
-                      (append (set-state "done" "check_circle" "Done" "DONE")
-                              (set-state "hold" "pause_circle" "Hold" "HOLD")))
-                  (action "archive" "archive" "Archive"
-                          `((action . "archive") (id . ,id)))))))))
-
-(define (group-number! model key)
-  (or (assoc-ref (numbers model) key)
-      (let ((next (length (numbers model))))
-        (set-numbers! model (acons key next (numbers model)))
-        next)))
+         (dim (lambda (tone) (if off? (tint tone 0.5) tone)))
+         (fill (if selected? 'primary-soft clear))
+         (set-state (lambda (glyph label state)
+                      (row-button glyph label
+                                  `(send (action . "set_state") (id . ,id) (state . ,state))))))
+    (row #:gap 8 #:pad #(0 0 0 12)
+      (row #:width 1 #:shrink 0 #:fill (tint 'primary 0.4))
+      (row #:press (and (not off?) `(clock ,task)) #:input (and (not off?) `(hover ,index))
+           #:fill fill #:hover fill #:focus 'primary-soft #:radius 14
+           #:align "center" #:gap 8 #:grow 1 #:basis 0 #:pad #(6 12 6 12)
+        (text (field-of task "state") #:size 'small #:tone (dim (state-tone (field-of task "state")))
+              #:width 96 #:shrink 0)
+        (text (field-of task "title") #:tone (dim 'text) #:overflow "wrap" #:grow 1 #:basis 0)
+        (map (lambda (tag)
+               (column #:pad #(2 8 2 8) #:fill 'primary-soft #:radius 14
+                 (text tag #:size 'small #:tone (dim 'text))))
+             (vector-items (field-of task "tags")))
+        (and (eq? #t (field-of task "note")) (row-button "description" "Note" `(note ,id)))
+        (if off?
+            (set-state "restart_alt" "Resume" "TODO")
+            (list (set-state "check_circle" "Done" "DONE") (set-state "pause_circle" "Hold" "HOLD")))
+        (row-button "archive" "Archive" `(send (action . "archive") (id . ,id)))))))
 
 ;; The open note's text, or #f until it arrives.
 (define (note-text model)
   (let ((note (field-of (state model) "note")))
     (and (equal? (field-of note "id") (noted model)) (field-of note "text"))))
 
-(define (note-nodes model key)
-  (layout-column (string-append key "-note-body") '((padding . #(0 12 8 32)))
-    (layout-document (string-append key "-note-text") "org" (or (note-text model) "Loading…")
-                     #:links? #t)))
+(define (note-view model)
+  (column #:pad #(0 12 8 32)
+    (native `((kind . "document") (format . "org") (markup . ,(or (note-text model) "Loading…"))
+              (font_size . ,(theme-font-size 'normal)) (input . #t)))))
 
-(define max-numbered 4000)
-
-;; TABLE is (NEXT . ALIST); numbers are never reused, even once the alist is dropped.
-(define (stable-number table key)
-  (match table
-    ((next . known)
-     (let ((found (assoc-ref known key)))
-       (if found
-           (values found table)
-           (values next
-                   (cons (+ next 1)
-                         (acons key next (if (< (length known) max-numbered) known '())))))))))
-
-(define (row-number! model task)
-  (call-with-values (lambda () (stable-number (row-numbers model) (field-of task "id")))
-    (lambda (number table) (set-row-numbers! model table) number)))
-
-(define (area-number! model key)
-  (call-with-values (lambda () (stable-number (area-numbers model) key))
-    (lambda (number table) (set-area-numbers! model table) number)))
-
-(define grow-ms 900)
-
-;; NODES of row INDEX in GROUP, sliding out from the twig while the group is new.
-(define (grow-in model group index nodes)
-  (let ((state (assoc-ref (grown model) group))
-        (ms (+ 350 (* 30 (min index 10)))))
-    (if (or (not state) (null? nodes) (and (number? state) (>= (- (now model) state) grow-ms)))
-        nodes
-        (let* ((away? (not (number? state)))
-               (drawn (faded nodes away? ms))
-               (line (car drawn)))
-          (cons (append line `((offset . ,(vector (if away? -24 0) 0))
-                               (transitions . ((offset . ,ms)))))
-                (cdr drawn))))))
-
-;; Records that GROUP is drawn, OPEN? or not.
-(define (grow-group! model group open?)
-  (let ((state (assoc-ref (grown model) group)))
-    (cond ((not open?) (set-grown! model (alist-delete group (grown model))))
-          ((and (not state) (not (motion-paused?)))
-           (set-grown! model (acons group 'pending (grown model)))))))
-
-(define (grow-drawn! model)
-  (set-grown! model (map (lambda (entry)
-                           (if (eq? (cdr entry) 'pending) (cons (car entry) 'drawn) entry))
-                         (grown model))))
-
-;; Returns the group list's nodes and records what Up, Down and typing act on.
-(define (group-nodes model act current)
+;; The group list, where its selected row lies down it, and what Up and Down act on.
+(define (group-views model current)
   (let* ((groups (task-groups current))
          (default (active-group groups))
          (visible (take groups (min max-groups (length groups))))
-         (nav '())
-         (row-keys '())
-         (targets '())
+         (listed '())
          (count 0)
          (offset 0)
          (selected-offset 0)
          (hidden 0))
-    (define (row task)
-      (if (< count max-rows)
-          (let* ((index count)
-                 (number (row-number! model task))
-                 (key (if (assoc (format #f "tasks-row-~a" number) row-keys)
-                          (format #f "row-~a-~a" number index)
-                          (format #f "row-~a" number))))
-            (set! count (+ 1 count))
-            (set! nav (cons task nav))
-            (set! row-keys (acons (string-append "tasks-" key) index row-keys))
-            (when (= index (selected model)) (set! selected-offset offset))
-            (set! offset (+ offset row-estimate))
-            (let ((line (task-row act key task (= index (selected model)))))
-              (cond ((equal? (field-of task "id") (noted model))
-                     (set! offset (+ offset (* note-line-estimate
-                                               (+ 1 (string-count (or (note-text model) "")
-                                                                  #\newline)))))
-                     (append line (note-nodes model key)))
-                    (else line))))
-          (begin (set! hidden (+ 1 hidden)) '())))
+    (define (entry task)
+      (and (or (< count max-rows) (begin (set! hidden (+ 1 hidden)) #f))
+           (let* ((index count)
+                  (noted? (equal? (field-of task "id") (noted model))))
+             (set! count (+ 1 count))
+             (set! listed (cons task listed))
+             (when (= index (selected model)) (set! selected-offset offset))
+             (set! offset (+ offset row-estimate
+                             (if noted?
+                                 (* note-line-estimate
+                                    (+ 1 (string-count (or (note-text model) "") #\newline)))
+                                 0)))
+             (list index noted? task))))
+    ;; Org ids can be copied with their heading, so a repeat gets its own key.
+    (define (keyed entries)
+      (let loop ((entries entries) (seen '()) (out '()))
+        (match entries
+          (() (reverse out))
+          (((and entry (_ _ task)) . rest)
+           (let* ((id (field-of task "id"))
+                  (before (count-if (lambda (other) (equal? other id)) seen)))
+             (loop rest (cons id seen)
+                   (cons (cons (if (zero? before) id (format #f "~a#~a" id before)) entry) out)))))))
+    (define (section key area)
+      (match area
+        ((area-key area-title items)
+         (let ((picked (assoc-ref (areas model) key))
+               (rows (keyed (filter-map entry items))))
+           (column #:gap 8
+             (and (not (string-null? area-title))
+                  (chip area-title `(area ,key ,area-key ,area-title) #:fill clear
+                        #:ink (if (and picked (equal? (car picked) area-key)) 'accent 'primary)
+                        #:justify "start"))
+             (each (item rows #:key (car item))
+               (match item
+                 ((_ index noted? task)
+                  (column #:gap 8
+                    (task-row task index (= index (selected model)))
+                    (and noted? (note-view model)))))))))))
     (define (group entry)
       (match entry
         ((key title tasks sections)
-         (let* ((number (group-number! model key))
-                (name (format #f "group-~a" number))
-                (title (if (string-null? (or title "")) "Inbox" title))
+         (let* ((title (if (string-null? (or title "")) "Inbox" title))
                 (open? (let ((override (assoc key (expanded model))))
                          (if override (cdr override) (equal? key default))))
                 (done (count-if (lambda (t) (member (field-of t "state") '("DONE" "CANCELLED")))
                                 tasks))
-                (area (assoc-ref (areas model) key))
-                (sprout 0)
-                (field-key (string-append "tasks-field-" (number->string number))))
+                (area (assoc-ref (areas model) key)))
            (set! offset (+ offset row-estimate))
-           (grow-group! model key open?)
-           (apply layout-column (string-append "tasks-block-" name) '((gap . 8))
-             (pill-button (act name `(toggle ,key ,open?))
-                          #:icon (if open? "expand_more" "chevron_right")
-                          #:label (format #f "~a~a   ~a/~a"
-                                          (cond ((icon-glyph "expand_more") "")
-                                                (open? "- ")
-                                                (else "+ "))
-                                          title done (length tasks))
-                          #:fill (with-alpha (theme-color 'primary) 0.07)
-                          #:ink (theme-color 'primary) #:layout '((justify . "start")))
-             (rule (string-append "tasks-" name "-groove")
-                   (with-alpha (theme-color 'bark) 0.6) '((height . 1) (shrink . 0)))
-             (if open?
-                 (append
-                  (map-in-order
-                       (lambda (section index)
-                         (match section
-                           ((area-key area-title items)
-                            (let ((section-key
-                                   (if (string-null? area-title)
-                                       (format #f "~a-loose-~a" name index)
-                                       (format #f "~a-area-~a" name
-                                               (area-number! model (list key area-key))))))
-                              (apply layout-column (string-append "tasks-section-" section-key)
-                                     '((gap . 8))
-                                (if (string-null? area-title)
-                                    '()
-                                    (pill-button
-                                     (act section-key `(area ,key ,area-key ,area-title))
-                                     #:label area-title #:fill (clear)
-                                     #:ink (theme-color (if (and area (equal? (car area) area-key))
-                                                            'accent
-                                                            'primary))
-                                     #:layout '((justify . "start"))))
-                                (map-in-order
-                                 (lambda (task)
-                                   (let ((index sprout))
-                                     (set! sprout (+ 1 sprout))
-                                     (grow-in model key index (row task))))
-                                 items))))))
-                       sections (iota (length sections)))
-                  (begin
-                    (set! targets (acons field-key
-                                         (list 'task (if area (car area) key))
-                                         targets))
-                    (set! offset (+ offset row-estimate))
-                    (list (input-field model field-key
-                                       (format #f "Add task to ~a…"
-                                               (if area (cdr area) title))))))
-                 '()))))))
-    (let ((nodes (map-in-order group visible)))
-      (set-nav! model (reverse nav))
-      (set-rows! model row-keys)
-      (set-targets! model (append targets (targets-of-project model)))
+           (column #:gap 8
+             (chip (format #f "~a   ~a/~a" title done (length tasks)) `(toggle ,key ,open?)
+                   #:glyph (if open? "expand_more" "chevron_right")
+                   #:fill (tint 'primary 0.07) #:ink 'primary #:justify "start")
+             (row #:height 1 #:shrink 0 #:fill (tint 'bark 0.6))
+             (and open?
+                  (column #:gap 8 #:enter 350
+                    (map-in-order (lambda (area) (section key area)) sections)
+                    (begin
+                      (set! offset (+ offset row-estimate))
+                      (input-field model key (if area (car area) key)
+                                   (format #f "Add task to ~a…" (if area (cdr area) title)))))))))))
+    (let ((views (map-in-order (lambda (entry) (cons (car entry) (group entry))) visible)))
+      (set-nav! model (reverse listed))
       (values
-       (append nodes
-               (if (or (positive? hidden) (> (length groups) max-groups))
-                   (list (layout-text "tasks-truncated"
-                                      (format #f "~a tasks and ~a projects not shown"
-                                              hidden (max 0 (- (length groups) max-groups)))
-                                      #:color (muted)))
-                   '()))
-       selected-offset))))
+       (list (each (view views #:key (car view)) (cdr view))
+             (and (or (positive? hidden) (> (length groups) max-groups))
+                  (text (format #f "~a tasks and ~a projects not shown"
+                                hidden (max 0 (- (length groups) max-groups)))
+                        #:tone 'text-muted)))
+       (max 0 (- selected-offset 100))))))
 
 (define (count-if predicate items)
   (fold (lambda (item sum) (if (predicate item) (+ sum 1) sum)) 0 items))
 
-(define (targets-of-project model)
-  (if (project-open? model) '(("tasks-field-project" project)) '()))
-
-(define (tasks-view model act current)
+(define (tasks-view model current)
   (define filter-name (field-of current "filter"))
-  (define (filter-tab name label icon)
-    (list (act (string-append "filter-" (substring name 1))
-               `(send ((action . "set_filter") (filter . ,name))))
-          label icon))
-  (call-with-values (lambda () (group-nodes model act current))
-    (lambda (groups selected-offset)
+  (call-with-values (lambda () (group-views model current))
+    (lambda (groups offset)
       (values
-       (append
-        (list
-         (pomodoro-card act current (now model))
-         (layout-row "tasks-projects" '((gap . 8) (align . "center"))
-           (layout-text "tasks-projects-title"
-                        (format #f "Projects · ~a tasks"
-                                (or (field-of (field-of current "counts") "total") 0))
-                        #:size (size 'larger) #:style '((grow . 1) (basis . 0)))
-           (tab-strip "tasks-filters"
-                      (list (filter-tab "@work" "Work" "work")
-                            (filter-tab "@personal" "Personal" "person"))
-                      (and (string? filter-name)
-                           (string-append "tasks-filter-" (string-trim filter-name #\@)))
-                      240 #:small? #t)
-           (pill-button (act "new-project" '(project-field)) #:label "+ Project"
-                        #:fill (if (project-open? model) (theme-color 'primary-soft) (surface))))
-         (if (project-open? model)
-             (input-field model "tasks-field-project"
-                          (format #f "New project in ~a…" filter-name))
-             '()))
+       (list
+        (pomodoro-card current (now model))
+        (row #:gap 8 #:align "center"
+          (text (format #f "Projects · ~a tasks"
+                        (or (field-of (field-of current "counts") "total") 0))
+                #:size 'larger #:grow 1 #:basis 0)
+          (embed (tab-strip "tasks-filters" (map (lambda (entry) (take entry 3)) filters)
+                            (and (string? filter-name)
+                                 (string-append "tasks-filter-" (string-trim filter-name #\@)))
+                            240 #:small? #t)
+                 #:shrink 0)
+          (chip "+ Project" 'project-field
+                #:fill (if (project-open? model) 'primary-soft 'surface-raised)))
+        (and (project-open? model)
+             (input-field model 'project #f (format #f "New project in ~a…" filter-name)))
         groups)
-       (max 0 (+ selected-offset -100))))))
+       offset))))
 
 (define (report-view model period)
   (let* ((report (field-of (field-of (state model) "reports") period))
@@ -661,95 +523,83 @@
       (let ((ms (iso->ms day)))
         (string-append (if ms (strftime "%A, %b %-d" (localtime (quotient ms 1000))) day)
                        " · " (if (equal? tag "@work") "Work" "Personal"))))
-    (define (entry key row)
-      (let ((title (field-of row "title")) (project (field-of row "project")))
-        (card key (with-alpha (theme-color 'primary) 0.07) '((padding . 12))
-          (layout-row (string-append key "-row") '((gap . 20) (align . "center"))
-            (layout-column (string-append key "-text") '((grow . 1) (basis . 0))
-              (layout-text (string-append key "-title") title #:size (size 'larger) #:overflow "wrap")
+    (define (entry row-data)
+      (let ((title (field-of row-data "title")) (project (field-of row-data "project")))
+        (column #:pad 12 #:fill (tint 'primary 0.07) #:radius 14
+          (row #:gap 20 #:align "center"
+            (column #:grow 1 #:basis 0
+              (text title #:size 'larger #:overflow "wrap")
               (and (not (equal? project title))
-                   (layout-text (string-append key "-project") project #:color (muted)
-                                #:overflow "wrap")))
-            (layout-text (string-append key "-time") (worked-text (field-of row "seconds"))
-                         #:size (size 'large) #:color (theme-color 'primary))))))
-    (cons
+                   (text project #:tone 'text-muted #:overflow "wrap")))
+            (text (worked-text (field-of row-data "seconds")) #:size 'large #:tone 'primary)))))
+    (list
      (and (or loading? (string? failure) (null? groups))
-          (layout-text "report-status"
-                       (cond (loading? "Loading time…")
-                             ((string? failure) failure)
-                             (else "No recorded time in this period."))
-                       #:overflow "wrap"))
-     (map (lambda (group index)
-            (match group
-              ((day tag seconds items)
-               (let ((key (format #f "report-~a" index)))
-                 (apply layout-column key '((gap . 8))
-                   (layout-row (string-append key "-head") '((gap . 12))
-                     (layout-text (string-append key "-day") (day-title day tag)
-                                  #:size (size 'large) #:style '((grow . 1) (basis . 0)))
-                     (layout-text (string-append key "-total") (worked-text seconds)
-                                  #:size (size 'large) #:color (theme-color 'primary)))
-                   (map (lambda (row n) (entry (format #f "~a-~a" key n) row))
-                        (take items (min 60 (length items)))
-                        (iota (min 60 (length items)))))))))
-          (take groups (min 20 (length groups)))
-          (iota (min 20 (length groups)))))))
+          (text (cond (loading? "Loading time…")
+                      ((string? failure) failure)
+                      (else "No recorded time in this period."))
+                #:overflow "wrap"))
+     (map (match-lambda
+            ((day tag seconds items)
+             (column #:gap 8
+               (row #:gap 12
+                 (text (day-title day tag) #:size 'large #:grow 1 #:basis 0)
+                 (text (worked-text seconds) #:size 'large #:tone 'primary))
+               (map entry (take items (min 60 (length items)))))))
+          (take groups (min 20 (length groups)))))))
 
-(define tabs '(("tasks" "Tasks" "checklist") ("calendar" "Calendar" "calendar_month")
-               ("today" "Today" "today") ("thisweek" "This week" "schedule")))
+(define (scrolled nodes count pixels)
+  "NODES with the list scrolled PIXELS down, once for each COUNT."
+  (list->vector
+   (map (lambda (node)
+          (if (equal? "scroll" (and=> (assq-ref node 'layout)
+                                      (lambda (layout) (assq-ref layout 'overflow))))
+              (car (with-scroll (list node) "offset" count #:pixels pixels))
+              node))
+        (vector->list nodes))))
+
+;; The renderer copies from the focused node, and a view cannot say what.
+(define (copyable model nodes)
+  (list->vector
+   (map (lambda (node)
+          (match (panel-view-action (drawing model) (assq-ref node 'key))
+            (('edit id _)
+             (acons 'clipboard_text (editor-text (editor model id)) node))
+            (_ node)))
+        (vector->list nodes))))
 
 (define (tasks-ui-nodes model)
-  (let* ((registered '())
-         (act (lambda (name action)
-                (let ((key (string-append "tasks-" name)))
-                  (set! registered (acons key action registered))
-                  key)))
-         (current (snapshot model))
-         (agenda (field-of (state model) "agenda"))
-         (scroll-offset 0)
-         (body
-          (cond
-            ((member (tab model) '("today" "thisweek")) (report-view model (tab model)))
-            ((equal? (tab model) "calendar")
-             (list (week-agenda-nodes act (vector-items (field-of agenda "events")) (now model)
-                                      (eq? #t (field-of (state model) "twelve_hour")))))
-            (current
-             (call-with-values (lambda () (tasks-view model act current))
-               (lambda (nodes offset)
-                 (set! scroll-offset offset)
-                 nodes)))
-            (else
-             (list (layout-text "tasks-waiting"
-                                (let ((failure (field-of (state model) "tasks_error")))
-                                  (if (string? failure) failure "Loading tasks…"))
-                                #:color (muted) #:overflow "wrap")))))
-         (problem (agenda-client-error (client model)))
-         (scroller (apply layout-scroll "tasks-scroll" `((gap . 12) (max_height . ,body-height))
-                          body))
-         (nodes
-          (layout-column "tasks-panel" `((width . ,panel-width) (padding . 26) (gap . 12))
-            (tab-strip "tasks-tabs"
-                       (map (lambda (entry)
-                              (cons (act (string-append "tab-" (car entry)) `(tab ,(car entry)))
-                                    (cdr entry)))
-                            tabs)
-                       (string-append "tasks-tab-" (tab model)) (page-width model))
-            (and problem (layout-text "tasks-problem" problem #:color (theme-color 'danger)
-                                      #:overflow "wrap"))
-            (if (positive? (scroll model))
-                (with-scroll scroller "offset" (scroll model) #:pixels scroll-offset)
-                scroller))))
-    (unless (and current (equal? (tab model) "tasks"))
-      (set-targets! model '())
-      (set-rows! model '())
-      (set-nav! model '())
-      (set-grown! model '()))
-    (grow-drawn! model)
-    (set-actions! model registered)
-    (list->vector
-     (cons `((key . "tasks-focus") (parent . "tasks-panel") (kind . "rect")
-             (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-           nodes))))
+  (let ((current (snapshot model))
+        (agenda (field-of (state model) "agenda"))
+        (problem (agenda-client-error (client model)))
+        (offset 0))
+    (define body
+      (begin
+        ;; Up, Down and Return act only on a list that is shown.
+        (unless (and current (equal? (tab model) "tasks")) (set-nav! model '()))
+        (cond
+          ((member (tab model) '("today" "thisweek")) (report-view model (tab model)))
+          ((equal? (tab model) "calendar")
+           (week-view (vector-items (field-of agenda "events")) (now model)
+                      (eq? #t (field-of (state model) "twelve_hour"))))
+          (current
+           (call-with-values (lambda () (tasks-view model current))
+             (lambda (views selected-offset)
+               (set! offset selected-offset)
+               views)))
+          (else
+           (let ((failure (field-of (state model) "tasks_error")))
+             (text (if (string? failure) failure "Loading tasks…")
+                   #:tone 'text-muted #:overflow "wrap"))))))
+    (let ((nodes (panel-view-nodes! (drawing model) "tasks-panel"
+                   (panel-body panel-width #:gap 12
+                     (embed (tab-strip "tasks-tabs" (map (lambda (entry) (take entry 3)) tabs)
+                                       (string-append "tasks-tab-" (tab model)) (page-width model)))
+                     (and problem (text problem #:tone 'danger #:overflow "wrap"))
+                     (scroll #:gap 12 #:max-height body-height body)))))
+      (copyable model
+                (if (positive? (scroll-count model))
+                    (scrolled nodes (scroll-count model) offset)
+                    nodes)))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -772,7 +622,6 @@
 (define (panel-start! model send!) (refresh! model send!))
 ;; The dashboard keeps its pages alive, so showing one again refreshes it.
 (define (panel-visible! model visible? send!)
-  (unless visible? (set-grown! model '()))
   (and visible? (refresh! model send!)))
 (define (panel-message! model _worker message _send!) (tasks-ui-message! model message))
 (define (panel-activate! model key send!)

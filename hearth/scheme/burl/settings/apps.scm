@@ -1,13 +1,18 @@
 (define-module (burl settings apps)
   #:declarative? #f
-  #:use-module (burl settings kit)
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
+  #:use-module (burl settings kit)
+  #:use-module (burl settings rows)
+  #:use-module (hearth components)
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (ice-9 regex)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show! page-subtitle page-back!
+            page-message! page-worker-specs page-show! page-subtitle page-back!
             parse-arguments format-arguments exec-command supports-terminal?
             app-label matches-list? regex-matched? toggle-member))
 
@@ -152,9 +157,10 @@
     ("explorer" "File manager" "folder" ())))
 
 (define-record-type <apps-page>
-  (%make-apps context view open selected apps offset status requested? serial pending icons)
+  (%make-apps context drawing view open selected apps offset status requested? serial pending icons)
   apps-page?
   (context context)
+  (drawing drawing)
   (view view set-view!)
   (open open set-open!)
   (selected selected set-selected!)
@@ -167,7 +173,8 @@
   (icons icons))
 
 (define (make-page context)
-  (%make-apps context 'main #f #f '() 0 "Loading applications…" #f 0 '() (make-hash-table)))
+  (%make-apps context (make-panel-view) 'main #f #f '() 0 "Loading applications…" #f 0 '()
+              (make-hash-table)))
 
 (define (page-worker-specs _model)
   (list (panel-worker worker "hearth-desktop" #())))
@@ -299,10 +306,12 @@
   (go! model (if (eq? (view model) 'info) 'all 'main))
   (request-icons! model send!))
 
-(define (choose! model kind app)
+(define (find-app model id)
+  (find (lambda (app) (equal? (app-id app) id)) (apps model)))
+
+(define (choose! model kind id)
   (let ((context (context model)))
-    (context-set! context (list "general" "apps" (string-append kind "Desktop"))
-                  (if app (app-id app) ""))
+    (context-set! context (list "general" "apps" (string-append kind "Desktop")) id)
     (context-set! context (list "general" "apps" kind) #())
     (set-open! model #f)
     (set-offset! model 0)))
@@ -315,153 +324,126 @@
                        (list->vector (toggle-member filters (app-id app))))
          #t)))
 
-(define (indexed items key prefix)
-  (let ((index (kit-suffix key prefix)))
-    (and index (< index (length items)) (cons index (list-ref items index)))))
-
 (define (turn! model direction)
   (let ((next (+ (offset model) (* direction per-page))))
     (and (< -1 next (length (listed model)))
          (begin (set-offset! model next) #t))))
 
+(define (perform model send!)
+  (lambda (action _message)
+    (let ((changed
+           (match action
+             (('menu kind)
+              (set-open! model (and (not (equal? (open model) kind)) kind))
+              (set-offset! model 0)
+              #t)
+             ('all (go! model 'all) #t)
+             ('previous (turn! model -1))
+             ('next (turn! model 1))
+             ('favourite (toggle-list! model "favouriteApps" (favourites model)))
+             ('hidden (toggle-list! model "hiddenApps" (hidden model)))
+             (('choose kind id) (choose! model kind id) #t)
+             (('show id)
+              (let ((app (find-app model id)))
+                (and app
+                     (begin (set-selected! model app)
+                            (set-view! model 'info)
+                            #t)))))))
+      (when changed (request-icons! model send!))
+      changed)))
+
 (define (page-activate! model key send!)
-  (let ((changed
-         (cond
-          ((assoc key (map (lambda (p) (cons (string-append "apps-pref-" (car p)) (car p)))
-                           preferences))
-           => (lambda (entry)
-                (set-open! model (and (not (equal? (open model) (cdr entry))) (cdr entry)))
-                (set-offset! model 0)
-                #t))
-          ((equal? key "apps-all") (go! model 'all) #t)
-          ((equal? key "apps-previous") (turn! model -1))
-          ((equal? key "apps-next") (turn! model 1))
-          ((equal? key "apps-favourite") (toggle-list! model "favouriteApps" (favourites model)))
-          ((equal? key "apps-hidden") (toggle-list! model "hiddenApps" (hidden model)))
-          ((and (open model) (indexed (listed model) key "apps-choice-"))
-           => (lambda (entry) (choose! model (open model) (cdr entry)) #t))
-          ((and (eq? (view model) 'all) (indexed (listed model) key "apps-entry-"))
-           => (lambda (entry)
-                (set-selected! model (cdr entry))
-                (set-view! model 'info)
-                #t))
-          (else #f))))
-    (when changed (request-icons! model send!))
-    changed))
+  (panel-view-event! (drawing model) key (perform model send!)))
 
 (define (page-input! model message _send!)
   (and (open model)
        (equal? (kit-field-of message "event") "keypress")
        (equal? (kit-field-of message "name") "Escape")
        (begin (set-open! model #f) (set-offset! model 0) #t)))
-(define (page-tick! _model _now) #f)
 
-;;; Nodes
-
-(define (icon-of model app)
-  (let ((image (and app (hash-ref (icons model) (app-id app)))))
-    (and (pair? image) image)))
+;;; View
 
 (define (initial name)
   (if (string-null? name) "?" (string-upcase (substring name 0 1))))
 
-(define (app-row model key app trailing)
-  (kit-item key (if app (app-name app) "Desktop default")
-            #:subtext (and app (app-comment app))
-            #:image (icon-of model app)
-            #:icon (and (not app) "folder")
-            #:letter (and app (initial (app-name app)))
-            #:trailing trailing))
+;; The entry's icon, its initial until there is one, or a folder for the desktop default.
+(define (app-picture model app)
+  (let ((icon (and app (hash-ref (icons model) (app-id app)))))
+    (cond ((pair? icon) (image icon #:width 32 #:height 32 #:shrink 0))
+          (app (text (initial (app-name app)) #:size 'large #:width 32 #:shrink 0))
+          (else #f))))
 
-(define (heart key model app)
+(define (app-item model app action . trailing)
+  (apply form-item (if app (app-name app) "Desktop default") action
+         #:detail (and app (app-comment app))
+         #:picture (app-picture model app)
+         #:glyph (and (not app) "folder")
+         trailing))
+
+(define (heart model app)
   (and app (matches-list? (favourites model) (app-id app))
-       (kit-icon (string-append key "-heart") "favorite" #:filled? #t
-                 #:color (kit-color "primary"))))
+       (icon "favorite" #:filled #t #:tone 'primary)))
 
-(define (pager model total)
-  (and (> total per-page)
-       (kit-button-row
-        "apps-pager"
-        (kit-button "apps-previous" "Previous" #:enabled? (> (offset model) 0))
-        (kit-text "apps-page"
-                  (format #f "~a–~a of ~a" (+ 1 (offset model))
-                          (min total (+ (offset model) per-page)) total)
-                  #:color (kit-color "onSurfaceVariant"))
-        (kit-button "apps-next" "Next" #:enabled? (< (+ (offset model) per-page) total)))))
-
-(define (entry-rows model prefix items)
-  (map (lambda (app index)
-         (let ((key (format #f "~a~a" prefix index)))
-           (app-row model key app
-                    (filter identity
-                            (list (heart key model app)
-                                  (and (eq? (view model) 'all)
-                                       (kit-icon (string-append key "-chevron")
-                                                 "chevron_right")))))))
-       (slice items (offset model))
-       (iota (length (slice items (offset model))) (offset model))))
-
-(define (preference-nodes model entry)
-  (let* ((kind (car entry))
-         (label (cadr entry))
-         (key (string-append "apps-pref-" kind))
-         (open? (equal? (open model) kind)))
-    (cons
-     (kit-item key label
-               #:icon (caddr entry)
-               #:subtext (app-label (preference-id model kind)
-                                    (preference-command model kind (cadddr entry))
-                                    (apps model))
-               #:trailing (list (kit-icon (string-append key "-arrow") "expand_more"))
-               #:selected? open?)
-     (if open?
-         (append (entry-rows model "apps-choice-" (listed model))
-                 (list (pager model (length (listed model)))))
-         '()))))
-
-(define (main-nodes model)
-  (append
-   (list (kit-section "apps-preferences" "Burl launch preferences" #:first? #t))
-   (append-map (lambda (entry) (preference-nodes model entry)) preferences)
-   (list (kit-note "apps-explain"
-                   (string-append "Used by Burl actions only. Desktop default follows your "
-                                  "system’s file associations; keyboard shortcuts are "
-                                  "configured separately."))
-         (kit-section "apps-library" "Library")
-         (kit-nav "apps-all" "apps" "All apps"
-                  #:status "Browse installed apps, set favourites and hidden"))))
-
-(define (all-nodes model)
-  (append (entry-rows model "apps-entry-" (listed model))
-          (list (pager model (length (listed model))))))
-
-(define (info-nodes model)
-  (let* ((app (selected model))
-         (id (app-id app))
-         (toggle (lambda (key label filters free taken)
-                   (let ((fixed? (regex-matched? filters id)))
-                     (kit-toggle key label (matches-list? filters id)
-                                 #:subtext (if fixed? taken free)
-                                 #:enabled? (not fixed?))))))
+(define (entry-rows model action . trailing)
+  (let ((items (listed model)))
     (list
-     (kit-item "apps-info-head" (app-name app)
-               #:subtext (app-comment app)
-               #:image (icon-of model app)
-               #:letter (initial (app-name app))
-               #:input? #f)
-     (kit-section "apps-launcher" "Launcher")
-     (toggle "apps-favourite" "Favourite" (favourites model) "Pin to the top of the launcher"
-             "Matched by a regex in favouriteApps — edit the config file to change")
-     (toggle "apps-hidden" "Hidden" (hidden model) "Hide from the launcher"
-             "Matched by a regex in hiddenApps — edit the config file to change")
-     (kit-section "apps-details" "Details")
-     (kit-info "apps-info-id" "App ID" id)
-     (kit-info "apps-info-command" "Command" (string-join (app-command app) " ")))))
+     (map (lambda (app)
+            (apply app-item model app (action (if app (app-id app) ""))
+                   (heart model app) trailing))
+          (slice items (offset model)))
+     (pager (quotient (offset model) per-page) (ceiling-quotient (length items) per-page)
+            'previous 'next))))
+
+(define (preference-rows model entry)
+  (match entry
+    ((kind label glyph default)
+     (let ((open? (equal? (open model) kind)))
+       (list
+        (form-item label (list 'menu kind)
+                   #:glyph glyph
+                   #:detail (app-label (preference-id model kind)
+                                       (preference-command model kind default)
+                                       (apps model))
+                   #:selected? open?
+                   (icon "expand_more" #:tone 'text-muted))
+        (and open? (entry-rows model (lambda (id) (list 'choose kind id)))))))))
+
+(define (main-view model)
+  (list
+   (section "Burl launch preferences" #:first? #t)
+   (map (lambda (entry) (preference-rows model entry)) preferences)
+   (note (string-append "Used by Burl actions only. Desktop default follows your "
+                        "system’s file associations; keyboard shortcuts are "
+                        "configured separately."))
+   (section "Library")
+   (form-link "apps" "All apps" 'all #:detail "Browse installed apps, set favourites and hidden")))
+
+(define (info-view model)
+  (define app (selected model))
+  (define id (app-id app))
+  (define (toggle action label filters free taken)
+    (let ((fixed? (regex-matched? filters id)))
+      (form-toggle label (matches-list? filters id) (and (not fixed?) action)
+                   #:detail (if fixed? taken free))))
+  (list
+   (form-item (app-name app) #f #:detail (app-comment app) #:picture (app-picture model app))
+   (section "Launcher")
+   (toggle 'favourite "Favourite" (favourites model) "Pin to the top of the launcher"
+           "Matched by a regex in favouriteApps — edit the config file to change")
+   (toggle 'hidden "Hidden" (hidden model) "Hide from the launcher"
+           "Matched by a regex in hiddenApps — edit the config file to change")
+   (section "Details")
+   (form-info "App ID" id)
+   (form-info "Command" (string-join (app-command app) " "))))
 
 (define (page-nodes model)
-  (apply kit-column "apps-page-body" `((width . ,(kit-width)) (gap . 4) (shrink . 0))
-         (and (status model) (kit-note "apps-status" (status model)))
-         (case (view model)
-           ((all) (all-nodes model))
-           ((info) (info-nodes model))
-           (else (main-nodes model)))))
+  (page-view-nodes!
+   (drawing model) page-id
+   (form
+    #:gap 4
+    (and (status model) (note (status model)))
+    (case (view model)
+      ((all) (entry-rows model (lambda (id) (list 'show id))
+                         (icon "chevron_right" #:tone 'text-muted)))
+      ((info) (info-view model))
+      (else (main-view model))))))

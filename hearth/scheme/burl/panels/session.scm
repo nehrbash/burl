@@ -1,14 +1,14 @@
 (define-module (burl panels session)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl system-worker)
-  #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
+  #:use-module (hearth components)
+  #:use-module ((hearth ui) #:select (ui-field))
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:use-module (srfi srfi-13)
   #:export (make-session-ui session-actions session-activate! session-input!
             session-message! session-nodes session-data session-closed?
             session-confirming session-status session-pending?))
@@ -28,7 +28,7 @@
     ("poweroff" "Shut down" #t "Shut the machine down" "shutdown" "power_settings_new")))
 
 (define-record-type <session-ui>
-  (%make-session-ui settings confirming pending unbootable? status counter view closed?)
+  (%make-session-ui settings confirming pending unbootable? status counter closed? drawing)
   session-ui?
   (settings settings)
   (confirming session-confirming set-confirming!)
@@ -36,11 +36,11 @@
   (unbootable? unbootable? set-unbootable!)
   (status session-status set-status!)
   (counter counter set-counter!)
-  (view view set-view!)
-  (closed? session-closed? set-closed!))
+  (closed? session-closed? set-closed!)
+  (drawing drawing))
 
 (define* (make-session-ui #:optional (settings (load-burl-settings)))
-  (%make-session-ui settings #f #f #f "Choose a session action" 0 0 #f))
+  (%make-session-ui settings #f #f #f "Choose a session action" 0 #f (make-panel-view)))
 
 ;; An action whose configured command is empty is not offered.
 (define (session-actions model)
@@ -65,8 +65,7 @@
       (cadddr entry)))
 
 (define (touch! model status)
-  (when status (set-status! model status))
-  (set-view! model (+ 1 (view model)))
+  (set-status! model status)
   #t)
 
 (define (begin-confirmation! model id)
@@ -107,14 +106,15 @@
   (let ((id (session-confirming model)))
     (and id (action-entry model id) (not (pending model)) (submit! model id send!))))
 
+(define (perform model send!)
+  (lambda (action _message)
+    (match action
+      (('request id) (and (not (session-confirming model)) (request-action! model id send!)))
+      ('confirm (confirm! model send!))
+      ('cancel (and (session-confirming model) (cancel-confirmation! model))))))
+
 (define (session-activate! model key send!)
-  (cond
-    ((equal? key "session-confirm") (confirm! model send!))
-    ((equal? key "session-cancel") (and (session-confirming model) (cancel-confirmation! model)))
-    ((session-confirming model) #f)
-    ((and (string? key) (string-prefix? "session-action-" key))
-     (request-action! model (substring key (string-length "session-action-")) send!))
-    (else #f)))
+  (panel-view-event! (drawing model) key (perform model send!)))
 
 (define (session-message! model worker-name message)
   (unless (equal? worker-name "system") (error "Unknown session worker" worker-name))
@@ -138,62 +138,51 @@
                                     (if (string? text) text "unknown error")))))))))
 
 (define (session-input! model message send!)
-  (let ((event (field message "event")) (name (field message "name")))
-    (cond
-      ((equal? event "activate") (session-activate! model (field message "key") send!))
-      ((equal? event "keypress")
-       (cond ((equal? name "Escape")
+  (or (panel-view-event! (drawing model) message (perform model send!))
+      (and (equal? (field message "event") "keypress")
+           (match (field message "name")
+             ("Escape"
               (if (session-confirming model)
                   (cancel-confirmation! model)
                   (begin (set-closed! model #t) #t)))
-             ((and (equal? name "Return") (session-confirming model))
-              (confirm! model send!))
-             (else #f)))
-      (else #f))))
+             ("Return" (and (session-confirming model) (confirm! model send!)))
+             (_ #f)))))
 
 (define tile-width 68)
 
-(define (confirm-row model id)
-  (layout-column "session-confirm-card" '((gap . 8) (align . "center"))
-    (pk-divider "session-confirm-divider")
-    (pk-title "session-confirm-title" (format #f "~a now?" (action-label id)))
-    (pk-caption "session-confirm-detail" (action-description model (assoc id session-entries))
-                #:overflow "wrap")
-    (layout-row "session-confirm-buttons" '((gap . 8) (justify . "center"))
-      (pk-button "session-cancel" "Cancel" #:layout '((width . 130)))
-      (pk-button "session-confirm" "Confirm"
-                 #:style (if (equal? id "poweroff") 'danger 'primary)
-                 #:layout '((width . 130))))))
+(define (tile model entry)
+  (let* ((id (car entry))
+         (chosen? (equal? id (session-confirming model)))
+         (idle? (not (or (session-confirming model) (pending model)))))
+    (column #:width tile-width #:align "center" #:gap 6
+      (icon-button (burl-setting (settings model) (list "session" "icons" (list-ref entry 4))
+                                 (list-ref entry 5))
+                   #f
+                   (and idle? (not (disabled? model id)) (list 'request id))
+                   #:checked? chosen? #:fill 'surface-raised #:size 56 #:icon-size 26
+                   #:tone (if (equal? id "poweroff") 'danger 'primary))
+      (caption (cadr entry) #:tone (if chosen? 'primary 'text)))))
+
+(define (confirm-card model id)
+  (column #:gap 8 #:align "center"
+    (rule)
+    (title (format #f "~a now?" (action-label id)))
+    (caption (action-description model (assoc id session-entries)) #:overflow "wrap")
+    (row #:gap 8 #:justify "center"
+      (pill "Cancel" 'cancel #:width 130)
+      (pill "Confirm" 'confirm #:tone (if (equal? id "poweroff") 'danger 'primary) #:width 130))))
 
 (define (session-nodes model)
-  (let* ((confirming (session-confirming model))
-         (idle? (and (not confirming) (not (pending model))))
-         (tile
-           (lambda (entry)
-             (let* ((id (car entry)) (suffix (string-append "-" id))
-                    (chosen? (equal? id confirming)))
-               (layout-column (string-append "session-tile" suffix)
-                              `((width . ,tile-width) (align . "center") (gap . 6))
-                 (pk-icon-button (string-append "session-action" suffix)
-                                 (burl-setting (settings model) (list "session" "icons" (list-ref entry 4))
-                                               (list-ref entry 5))
-                                 #f
-                                 #:enabled? (and idle? (not (disabled? model id)))
-                                 #:checked? chosen? #:tonal? #t #:size 56 #:icon-size 26
-                                 #:color (if (equal? id "poweroff") 'danger 'primary))
-                 (pk-caption (string-append "session-name" suffix) (cadr entry)
-                             #:color (theme-color (if chosen? 'primary 'text)))))))
-         (entries (session-actions model)))
-    (pk-popout "session" (+ 48 (* (length entries) (+ tile-width 8)))
-      (list
-       (pk-title "session-title" "Session" #:style '((self . "center")))
-       (apply layout-row "session-tiles" '((gap . 8) (justify . "center") (align . "start"))
-              (map tile entries))
-       (and (not confirming)
-            (pk-caption "session-status" (session-status model) #:overflow "wrap"
-                        #:style '((self . "center"))))
-       (and confirming (confirm-row model confirming)))
-      #:gap 14)))
+  (let ((confirming (session-confirming model))
+        (entries (session-actions model)))
+    (panel-view-nodes! (drawing model) "session-panel"
+      (panel-body (+ 48 (* (length entries) (+ tile-width 8))) #:gap 14
+        (title "Session" #:self "center")
+        (row #:gap 8 #:justify "center" #:align "start"
+          (map (lambda (entry) (tile model entry)) entries))
+        (if confirming
+            (confirm-card model confirming)
+            (caption (session-status model) #:overflow "wrap" #:self "center"))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

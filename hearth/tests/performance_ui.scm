@@ -1,6 +1,6 @@
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels performance) (burl performance-worker) (json) (srfi srfi-1)
-             (hearth ui))
+             (hearth ui) (view-driver))
 (define (check value message) (unless value (error message)))
 (define (contains? nodes text) (string-contains (scm->json-string nodes) text))
 (define (wire value) (json-string->scm (scm->json-string value)))
@@ -53,7 +53,7 @@ server:/x nfs 100 100 /mnt
 (define drawn (performance-nodes model))
 (for-each (lambda (text) (check (contains? drawn text) text))
           '("Fixture CPU" "25%" "203°F" "4.0 / 16.0 GiB" "sda"))
-(check (performance-activate! model "perf-disk") "disk selector ignored")
+(check (performance-activate! model (key-of drawn "sda")) "disk selector ignored")
 (check (contains? (performance-nodes model) "\"sdb\"") "disk did not change")
 
 (check (performance-message! model '((type . "unavailable"))) "worker loss ignored")

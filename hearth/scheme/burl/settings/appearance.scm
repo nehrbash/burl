@@ -1,19 +1,24 @@
 (define-module (burl settings appearance)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
+  #:use-module (burl settings rows)
   #:use-module (burl settings store)
   #:use-module (burl schemes)
   #:use-module (burl scheme-watch)
   #:use-module (burl panel-kit)
+  #:use-module (hearth components)
+  #:use-module (hearth view)
   #:use-module (ice-9 binary-ports)
   #:use-module (ice-9 ftw)
+  #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show! page-subtitle page-back!
+            page-tick! page-show! page-subtitle page-back!
             wallpaper-tiles wallpaper-directory base64-encode))
 
 (define page-id "appearance")
@@ -220,11 +225,12 @@
 ;;; Model
 
 (define-record-type <appearance>
-  (%make-appearance context view category offset browse-directory browse-video?
+  (%make-appearance context drawing view category offset browse-directory browse-video?
                     files videos current scheme catalog modes variants jobs error
-                    variants-open? thumbs thumb-jobs checked)
+                    thumbs thumb-jobs checked)
   appearance?
   (context context)
+  (drawing drawing)
   (view view set-view!)
   (category category set-category!)
   (offset offset set-offset!)
@@ -239,7 +245,6 @@
   (variants variants set-variants!)
   (jobs jobs set-jobs!)
   (error failure set-failure!)
-  (variants-open? variants-open? set-variants-open!)
   (thumbs thumbs)
   (thumb-jobs thumb-jobs set-thumb-jobs!)
   (checked checked set-checked!))
@@ -252,7 +257,7 @@
          (not (equal? loaded (scheme model)))
          (begin
            (set-scheme! model loaded)
-           (kit-palette! (assq-ref loaded 'colours) (equal? (assq-ref loaded 'mode) "light"))
+           (kit-light! (equal? (assq-ref loaded 'mode) "light"))
            #t))))
 
 (define (busy? model) (pair? (jobs model)))
@@ -273,13 +278,11 @@
     (run! model 'variants scheme-variants-command)))
 
 (define (make-page context)
-  (let ((model (%make-appearance context 'main #f 0 #f #f '() '() #f #f '() '() '() '() #f #f
-                                 (make-hash-table) '() 0)))
+  (let ((model (%make-appearance context (make-panel-view) 'main #f 0 #f #f '() '() #f #f
+                                 '() '() '() '() #f (make-hash-table) '() 0)))
     (reload-scheme! model)
     (set-current! model (current-wallpaper context))
     model))
-
-(define (page-worker-specs _model) '())
 
 (define (first-line text)
   (let ((line (string-trim-both (car (string-split (string-trim text) #\newline)))))
@@ -367,7 +370,6 @@
 (define (go! model next)
   (set-view! model next)
   (set-offset! model 0)
-  (set-variants-open! model #f)
   (when (memq next '(wallpapers category))
     (set-files! model (scan-images (wallpaper-directory (context model))))
     (set-videos! model
@@ -418,15 +420,6 @@
   (set-browse-video! model video?)
   (go! model 'browse))
 
-(define (pick! model tile)
-  (case (car tile)
-    ((category)
-     (set-category! model (cadr tile))
-     (go! model 'category))
-    (else
-     (set-still! model (caddr tile))
-     (go! model 'main))))
-
 (define (page-subtitle model)
   (case (view model)
     ((wallpapers) "Wallpapers")
@@ -444,115 +437,58 @@
   (reload-scheme! model)
   (set-current! model (current-wallpaper (context model))))
 
-(define (list-item items key prefix)
-  (let ((index (kit-suffix key prefix)))
-    (and index (< index (length items)) (list-ref items index))))
-
-(define (turn! model items direction)
-  (let ((next (+ (offset model) (* direction per-page))))
-    (and (< -1 next (length items))
-         (begin (set-offset! model next) #t))))
-
-(define (toggle! model path default)
-  (let ((context (context model)))
-    (context-set! context path (not (eq? #t (context-setting context path default))))
-    #t))
-
 (define (dark-toggle! model)
-  (and (not (busy? model))
-       (> (length (modes model)) 1)
-       (begin
-         (set-failure! model #f)
-         (run! model 'scheme (scheme-mode-command (if (kit-light?) "dark" "light")))
-         #t)))
-
-(define (page-activate! model key _send!)
-  (cond
-   ((equal? key "appearance-wallpapers")
-    (and (context-setting (context model) '("background" "wallpaperEnabled") #t)
-         (begin (go! model 'wallpapers) #t)))
-   ((equal? key "appearance-colours") (go! model 'colours) #t)
-   ((equal? key "appearance-enabled") (toggle! model '("background" "wallpaperEnabled") #t))
-   ((equal? key "appearance-transparency")
-    (toggle! model '("appearance" "transparency" "enabled") #f))
-   ((member key '("appearance-dark" "appearance-scheme-dark")) (dark-toggle! model))
-   ((equal? key "appearance-featured")
-    (let ((featured (featured-wallpaper (context model))))
-      (and featured
-           (begin (set-still! model featured) (go! model 'main) #t))))
-   ((equal? key "appearance-browse") (browse! model #f) #t)
-   ((equal? key "appearance-browse-videos") (browse! model #t) #t)
-   ((equal? key "appearance-random")
-    (let ((paths (files model)))
-      (and (pair? paths)
-           (begin
-             (set-still! model (list-ref paths (random (length paths)
-                                                       (random-state-from-platform))))
-             (go! model 'main)
-             #t))))
-   ((equal? key "appearance-stop")
-    (and (not (string-null? (video-path model)))
-         (let ((still (clear-video! model)))
-           (when (and (string? still) (not (string-null? still))) (apply-still! model still))
-           #t)))
-   ((equal? key "appearance-previous") (turn! model (paged model) -1))
-   ((equal? key "appearance-next") (turn! model (paged model) 1))
-   ((list-item (grid model) key "appearance-tile-")
-    => (lambda (tile) (pick! model tile) #t))
-   ((list-item (videos model) key "appearance-video-")
-    => (lambda (path) (set-video! model path) (go! model 'main) #t))
-   ((and (eq? (view model) 'browse) (equal? key "appearance-up"))
-    (set-browse-directory! model (dirname (browse-directory model)))
-    (set-offset! model 0)
-    #t)
-   ((and (eq? (view model) 'browse) (list-item (browse-entries model) key "appearance-entry-"))
-    => (lambda (entry)
-         (let ((path (join (browse-directory model) (cdr entry))))
-           (if (eq? (car entry) 'directory)
-               (begin (set-browse-directory! model path) (set-offset! model 0))
-               (begin
-                 (if (browse-video? model) (set-video! model path) (set-still! model path))
-                 (go! model 'main)))
-           #t)))
-   ((list-item (catalog model) key "appearance-scheme-")
-    => (lambda (entry)
-         (and (not (busy? model))
-              (begin
-                (set-failure! model #f)
-                (run! model 'scheme (scheme-select-command (car entry) (cadr entry)))
-                #t))))
-   ((equal? key "appearance-variant") (set-variants-open! model (not (variants-open? model))) #t)
-   ((kit-select-option "appearance-variant" key)
-    => (lambda (index)
-         (and (< index (length (variants model)))
-              (not (busy? model))
-              (begin
-                (set-variants-open! model #f)
-                (run! model 'scheme (scheme-variant-command (list-ref (variants model) index)))
-                #t))))
-   (else #f)))
-
-(define (paged model)
-  (if (eq? (view model) 'browse) (browse-entries model) (grid model)))
+  (set-failure! model #f)
+  (run! model 'scheme (scheme-mode-command (if (kit-light?) "dark" "light"))))
 
 (define (speed context)
   (let ((value (context-setting context '("background" "video" "speed") 0.5)))
     (if (real? value) value 0.5)))
 
+(define (perform model)
+  (lambda (action _message)
+    (let ((context (context model)))
+      (match action
+        (((and next (or 'wallpapers 'colours))) (go! model next))
+        (('category name)
+         (set-category! model name)
+         (go! model 'category))
+        (('still path)
+         (set-still! model path)
+         (go! model 'main))
+        (('video path)
+         (set-video! model path)
+         (go! model 'main))
+        (('random)
+         (let ((paths (files model)))
+           (set-still! model (list-ref paths (random (length paths) (random-state-from-platform))))
+           (go! model 'main)))
+        (('stop)
+         (let ((still (clear-video! model)))
+           (when (and (string? still) (not (string-null? still))) (apply-still! model still))))
+        (('browse video?) (browse! model video?))
+        (('open directory)
+         (set-browse-directory! model directory)
+         (set-offset! model 0))
+        (('turn by) (set-offset! model (+ (offset model) by)))
+        (('dark) (dark-toggle! model))
+        (('scheme name flavour)
+         (set-failure! model #f)
+         (run! model 'scheme (scheme-select-command name flavour)))
+        (('variant index)
+         (when (< index (length (variants model)))
+           (run! model 'scheme (scheme-variant-command (list-ref (variants model) index)))))
+        (('speed fraction)
+         (context-set! context '("background" "video" "speed")
+                       (/ (round (* 100 (+ 0.25 (* fraction 1.75)))) 100.0)))
+        (_ (setting-perform! context action))))
+    #t))
+
+(define (page-activate! model key _send!)
+  (panel-view-event! (drawing model) key (perform model)))
+
 (define (page-input! model message _send!)
-  (let* ((context (context model))
-         (fraction (/ (- (speed context) 0.25) 1.75))
-         (next (kit-slider-value "appearance-speed" message fraction 0.1)))
-    (cond
-     ((and (variants-open? model)
-           (equal? (kit-field-of message "event") "keypress")
-           (equal? (kit-field-of message "name") "Escape"))
-      (set-variants-open! model #f)
-      #t)
-     (next
-      (context-set! context '("background" "video" "speed")
-                    (/ (round (* 100 (+ 0.25 (* next 1.75)))) 100.0)))
-     (else #f))))
+  (panel-view-event! (drawing model) message (perform model)))
 
 ;;; Ticking: programs and thumbnails
 
@@ -617,8 +553,6 @@
                            (or (reload-scheme! model) moved?)))))
     (or finished? thumbed? started? external?)))
 
-(define (page-message! _model _worker _message _send!) #f)
-
 ;;; Nodes
 
 (define (thumb model path)
@@ -629,221 +563,177 @@
   (let ((value (context-setting (context model) '("nexus" "wallpapersPerRow") default-per-row)))
     (if (exact-integer? value) (min 8 (max 1 value)) default-per-row)))
 
-(define* (tile-card model key name path current?
+(define* (tile-card model key name action current?
                     #:key (width (quotient (- (kit-width) (* 12 (- (per-row model) 1)))
                                            (per-row model)))
                     (height (quotient (* width 9) 16)))
-  (let ((image (thumb model path)))
-    (kit-column
-     (string-append key "-card") `((width . ,width) (gap . 4) (shrink . 0))
-     (kit-column
-      (string-append key "-frame")
-      `((width . ,width) (height . ,height) (align . "center") (justify . "center"))
-      (list `((key . ,key) (kind . "rect") (order . 0)
-              (color . ,(kit-color (if current? "primaryContainer" "surfaceContainer")))
-              (input . #t) (input_role . "button") (transitions . ((offset . 150)))
-              (states . ((hover . ((offset . #(0 -2))))
-                         (focus . ((color . ,(kit-color "primary"))))))
-              (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
-      (if image
-          (kit-image (string-append key "-image") image
-                     #:style `((width . ,(- width 6)) (height . ,(- height 6))))
-          (kit-icon (string-append key "-none")
-                    (if (eq? (hash-ref (thumbs model) path) 'failed) "hide_image" "wallpaper")
-                    #:size 28)))
-     (kit-text (string-append key "-name") name #:size 'smaller
-               #:color (kit-color (if current? "primary" "onSurface"))))))
+  (let ((picture (thumb model key)))
+    (column #:press action #:hover #f #:focus #f #:lift 2 #:width width #:gap 4 #:shrink 0
+      (row #:width width #:height height #:align "center" #:justify "center" #:shrink 0
+           #:fill (if current? 'primary-soft 'surface) #:focus 'primary
+        (if picture
+            (image picture #:width (- width 6) #:height (- height 6) #:shrink 0)
+            (icon (if (eq? (hash-ref (thumbs model) key) 'failed) "hide_image" "wallpaper")
+                  #:size 28)))
+      (text name #:size 'smaller #:tone (if current? 'primary 'text)))))
 
-(define (flow key cards)
-  (cons `((key . ,key) (kind . "group")
-          (layout . ((direction . "row") (wrap . #t) (gap . 12) (width . ,(kit-width))
-                     (shrink . 0)))
-          (children . ,(list->vector (map (lambda (card) (assq-ref (car card) 'key)) cards))))
-        (append-map (lambda (card)
-                      (map (lambda (node)
-                             (if (assq 'parent node) node (acons 'parent key node)))
-                           card))
-                    cards)))
+(define (flow cards) (row #:wrap #t #:gap 12 #:shrink 0 cards))
 
-(define (pager model total)
-  (and (> total per-page)
-       (kit-button-row
-        "appearance-pager"
-        (kit-button "appearance-previous" "Previous" #:enabled? (> (offset model) 0))
-        (kit-text "appearance-page"
-                  (format #f "Page ~a of ~a" (+ 1 (quotient (offset model) per-page))
-                          (quotient (+ total per-page -1) per-page))
-                  #:color (kit-color "onSurfaceVariant"))
-        (kit-button "appearance-next" "Next"
-                    #:enabled? (< (+ (offset model) per-page) total)))))
+(define (page-turner model total)
+  (pager (quotient (offset model) per-page) (ceiling-quotient total per-page)
+         (list 'turn (- per-page)) (list 'turn per-page)))
 
 (define (tile-grid model items)
-  (let ((shown (page-slice items (offset model))))
-    (flow "appearance-grid"
-          (map (lambda (tile index)
-                 (tile-card model (format #f "appearance-tile-~a" (+ (offset model) index))
-                            (if (eq? (car tile) 'category) (capitalised (cadr tile)) (cadr tile))
-                            (caddr tile)
-                            (equal? (caddr tile) (current model))))
-               shown (iota (length shown))))))
+  (flow (map (match-lambda
+               ((kind name path)
+                (tile-card model path (if (eq? kind 'category) (capitalised name) name)
+                           (if (eq? kind 'category) (list 'category name) (list 'still path))
+                           (equal? path (current model)))))
+             (page-slice items (offset model)))))
 
 (define (error-note model)
-  (let ((text (failure model)))
-    (and text (kit-note "appearance-error" text #:color (kit-color "error")))))
+  (and (failure model) (note (failure model) #:tone 'danger)))
 
-(define (dark-toggle model key)
-  (kit-toggle key "Dark theme" (not (kit-light?))
-              #:subtext (and (= (length (modes model)) 1) "This scheme has one appearance.")
-              #:enabled? (and (not (busy? model)) (> (length (modes model)) 1))))
+(define (dark-toggle model)
+  (let ((both? (> (length (modes model)) 1)))
+    (form-toggle "Dark theme" (not (kit-light?)) (and both? (not (busy? model)) '(dark))
+                 #:detail (and (= (length (modes model)) 1) "This scheme has one appearance."))))
 
-(define (number-of value default) (if (real? value) value default))
-
-(define (main-nodes model)
+(define (main-view model)
   (let* ((context (context model))
-         (shown? (eq? #t (context-setting context '("background" "wallpaperEnabled") #t)))
+         (shown? (setting-value context '("background" "wallpaperEnabled") #t))
          (width (min (kit-width) (round (* 0.4 (kit-width) 16/9))))
          (height (quotient (* width 9) 16))
-         (image (thumb model (current model))))
-    (list
-     (kit-column
-      "appearance-preview"
-      `((width . ,width) (height . ,height) (self . "center") (align . "center")
-        (justify . "center") (shrink . 0))
-      (list `((key . "appearance-preview-bg") (kind . "rect") (order . 0)
-              (color . ,(kit-color "surfaceContainer"))
-              (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
-      (cond ((not shown?)
-             (kit-column "appearance-disabled" '((align . "center") (gap . 4))
-                         (kit-icon "appearance-disabled-icon" "hide_image" #:size 40)
-                         (kit-text "appearance-disabled-text" "Wallpaper disabled"
-                                   #:size 'larger)))
-            (image (kit-image "appearance-preview-image" image
-                              #:style `((width . ,width) (height . ,height))))
-            (else (kit-icon "appearance-preview-wait" "wallpaper" #:size 40))))
-     (kit-button-row
-      "appearance-actions"
-      (kit-button "appearance-wallpapers" "Wallpapers" #:icon "wallpaper" #:enabled? shown?)
-      (kit-button "appearance-colours" "Colours" #:icon "palette"))
-     (kit-toggle "appearance-enabled" "Display wallpaper" shown?)
-     (kit-toggle "appearance-transparency" "Transparency"
-                 (eq? #t (context-setting context '("appearance" "transparency" "enabled") #f))
-                 #:subtext
-                 (format #f "Base ~a, layers ~a"
-                         (number-of (context-setting
-                                     context '("appearance" "transparency" "base") 0.85)
-                                    0.85)
-                         (number-of (context-setting
-                                     context '("appearance" "transparency" "layers") 0.4)
-                                    0.4)))
-     (dark-toggle model "appearance-dark")
+         (picture (thumb model (current model)))
+         (number (lambda (name default)
+                   (setting-value context (list "appearance" "transparency" name) default))))
+    (form
+     #:gap 6
+     (row #:width width #:height height #:self "center" #:align "center" #:justify "center"
+          #:shrink 0 #:fill 'surface
+       (cond ((not shown?)
+              (column #:align "center" #:gap 4
+                (icon "hide_image" #:size 40)
+                (text "Wallpaper disabled" #:size 'larger)))
+             (picture (image picture #:width width #:height height #:shrink 0))
+             (else (icon "wallpaper" #:size 40))))
+     (button-row
+      (form-button "Wallpapers" (and shown? '(wallpapers)) #:glyph "wallpaper")
+      (form-button "Colours" '(colours) #:glyph "palette"))
+     (setting-toggle context '("background" "wallpaperEnabled") #t "Display wallpaper")
+     (setting-toggle context '("appearance" "transparency" "enabled") #f "Transparency"
+                     #:detail (format #f "Base ~a, layers ~a"
+                                      (number "base" 0.85) (number "layers" 0.4)))
+     (dark-toggle model)
      (error-note model))))
 
-(define (wallpaper-nodes model)
+(define (wallpaper-view model)
   (let* ((context (context model))
          (items (tiles model))
          (videos (videos model))
          (active? (not (string-null? (video-path model))))
-         (shown (take videos (min per-page (length videos)))))
-    (list
-     (kit-button-row
-      "appearance-sources"
-      (kit-button "appearance-browse" "Browse" #:icon "photo_library" #:style 'primary)
-      (kit-button "appearance-random" "Random" #:icon "shuffle"
-                  #:enabled? (pair? (files model))))
-     (let ((featured (featured-wallpaper context)))
-       (and featured
-            (tile-card model "appearance-featured" "Featured wallpaper"
-                       (cons 'featured featured) (equal? featured (current model))
-                       #:width (kit-width) #:height (round (* 3/10 (kit-width))))))
-     (kit-section "appearance-local" "Local wallpapers" #:first? #t)
+         (featured (featured-wallpaper context)))
+    (form
+     #:gap 6
+     (button-row
+      (form-button "Browse" '(browse #f) #:glyph "photo_library" #:tone 'primary)
+      (form-button "Random" (and (pair? (files model)) '(random)) #:glyph "shuffle"))
+     (and featured
+          (tile-card model (cons 'featured featured) "Featured wallpaper" (list 'still featured)
+                     (equal? featured (current model))
+                     #:width (kit-width) #:height (round (* 3/10 (kit-width)))))
+     (section "Local wallpapers" #:first? #t)
      (if (null? items)
-         (kit-placeholder "appearance-empty" "hide_image" "No local wallpapers found")
+         (form-row (placeholder "hide_image" "No local wallpapers found" #:grow 1))
          (tile-grid model items))
-     (pager model (length items))
-     (kit-section "appearance-live" "Live wallpapers")
+     (page-turner model (length items))
+     (section "Live wallpapers")
      (if (null? videos)
-         (kit-placeholder "appearance-no-videos" "movie_off"
-                          (format #f "No videos in ~a" (video-directory context)))
-         (flow "appearance-videos"
-               (map (lambda (path index)
-                      (tile-card model (format #f "appearance-video-~a" index) (stem path) path
+         (form-row (placeholder "movie_off" (format #f "No videos in ~a" (video-directory context))
+                                #:grow 1))
+         (flow (map (lambda (path)
+                      (tile-card model path (stem path) (list 'video path)
                                  (equal? path (video-path model))))
-                    shown (iota (length shown)))))
-     (kit-button-row
-      "appearance-video-actions"
-      (kit-button "appearance-browse-videos" "Browse videos" #:icon "video_library"
-                  #:style 'primary)
-      (kit-button "appearance-stop" "Stop" #:icon "stop_circle" #:enabled? active?))
+                    (take videos (min per-page (length videos))))))
+     (button-row
+      (form-button "Browse videos" '(browse #t) #:glyph "video_library" #:tone 'primary)
+      (form-button "Stop" (and active? '(stop)) #:glyph "stop_circle"))
      (and active?
-          (kit-slider "appearance-speed" "speed" "Playback speed"
-                      (format #f "~ax" (/ (round (* 100 (speed context))) 100.0))
-                      (/ (- (speed context) 0.25) 1.75)))
+          (form-slider "speed" "Playback speed"
+                       (format #f "~ax" (/ (round (* 100 (speed context))) 100.0))
+                       (/ (- (speed context) 0.25) 1.75) '(speed) #:step 0.1))
      (error-note model))))
 
-(define (swatch key hex)
-  (let ((channel (lambda (i) (/ (string->number (substring hex i (+ i 2)) 16) 255.0))))
-    (kit-shape key (circle-commands 12 12 12) 24 24
-               (vector (expt (channel 0) 2.2) (expt (channel 2) 2.2) (expt (channel 4) 2.2) 1.0))))
+(define (swatch hex)
+  (let ((channel (lambda (i) (expt (/ (string->number (substring hex i (+ i 2)) 16) 255.0) 2.2))))
+    (path (circle-commands 12 12 12) 24 24
+          #:tone (vector (channel 0) (channel 2) (channel 4) 1.0))))
 
-(define (scheme-row model entry index)
-  (let* ((key (format #f "appearance-scheme-~a" index))
-         (selected? (and (scheme model)
-                         (equal? (car entry) (assq-ref (scheme model) 'name))
-                         (equal? (cadr entry) (assq-ref (scheme model) 'flavour)))))
-    (kit-item key (string-append (car entry) " · " (cadr entry))
-              #:icon (if selected? "check_circle" "palette")
-              #:selected? selected?
-              #:input? (not (busy? model))
-              #:trailing
-              (filter-map (lambda (role)
-                            (let ((hex (assoc-ref (caddr entry) role)))
-                              (and hex (swatch (string-append key "-" role) hex))))
-                          '("surface" "primary" "secondary" "tertiary")))))
+(define (scheme-row model entry)
+  (match entry
+    ((name flavour colours)
+     (let ((selected? (and (scheme model)
+                           (equal? name (assq-ref (scheme model) 'name))
+                           (equal? flavour (assq-ref (scheme model) 'flavour)))))
+       (form-item (string-append name " · " flavour)
+                  (and (not (busy? model)) (list 'scheme name flavour))
+                  #:glyph (if selected? "check_circle" "palette") #:selected? selected?
+                  (filter-map (lambda (role) (and=> (assoc-ref colours role) swatch))
+                              '("surface" "primary" "secondary" "tertiary")))))))
 
-(define (colour-nodes model)
+(define (colour-view model)
   (let ((variants (variants model)))
-    (cons*
-     (kit-note "appearance-colour-note"
-               (string-append "Colour schemes change panels, text and controls. "
-                              "Painted trees, books and tarot cards keep their original colours."))
-     (dark-toggle model "appearance-scheme-dark")
+    (form
+     #:gap 6
+     (note (string-append "Colour schemes change panels, text and controls. "
+                          "Painted trees, books and tarot cards keep their original colours."))
+     (dark-toggle model)
      (and (pair? variants)
-          (kit-select "appearance-variant" "Variant" variants
-                      (and (scheme model)
-                           (list-index (lambda (name)
-                                         (equal? name (assq-ref (scheme model) 'variant)))
-                                       variants))
-                      (variants-open? model)
-                      #:enabled? (not (busy? model))))
+          (form-select "Variant" variants
+                       (and (scheme model)
+                            (list-index (lambda (name)
+                                          (equal? name (assq-ref (scheme model) 'variant)))
+                                        variants))
+                       (and (not (busy? model)) '(variant))))
      (error-note model)
-     (and (busy? model) (kit-note "appearance-loading" "Loading colours…"))
-     (map (lambda (entry index) (scheme-row model entry index))
-          (catalog model) (iota (length (catalog model)))))))
+     (and (busy? model) (note "Loading colours…"))
+     (map (lambda (entry) (scheme-row model entry)) (catalog model)))))
 
-(define (browse-nodes model)
-  (let* ((entries (browse-entries model))
-         (shown (page-slice entries (offset model))))
-    (append
-     (list
-      (kit-note "appearance-browse-path" (browse-directory model))
-      (and (not (equal? (browse-directory model) "/"))
-           (kit-item "appearance-up" "Parent folder" #:icon "arrow_back")))
-     (map (lambda (entry index)
-            (kit-item (format #f "appearance-entry-~a" (+ (offset model) index)) (cdr entry)
-                      #:icon (cond ((eq? (car entry) 'directory) "folder")
-                                   ((browse-video? model) "video_library")
-                                   (else "photo_library"))))
-          shown (iota (length shown)))
-     (list (and (null? entries) (kit-note "appearance-browse-empty" "Nothing to choose here"))
-           (pager model (length entries))))))
+(define (browse-view model)
+  (let ((directory (browse-directory model))
+        (entries (browse-entries model)))
+    (form
+     #:gap 6
+     (note directory)
+     (and (not (equal? directory "/"))
+          (form-item "Parent folder" (list 'open (dirname directory)) #:glyph "arrow_back"))
+     (map (match-lambda
+            ((kind . name)
+             (let ((folder? (eq? kind 'directory))
+                   (video? (browse-video? model)))
+               (form-item name
+                          (list (cond (folder? 'open) (video? 'video) (else 'still))
+                                (join directory name))
+                          #:glyph (cond (folder? "folder")
+                                        (video? "video_library")
+                                        (else "photo_library"))))))
+          (page-slice entries (offset model)))
+     (and (null? entries) (note "Nothing to choose here"))
+     (page-turner model (length entries)))))
 
+;; Keyed by view so that a menu or switch of one does not carry into the next.
 (define (page-nodes model)
-  (apply kit-column "appearance-page-body" `((width . ,(kit-width)) (gap . 6) (shrink . 0))
-         (case (view model)
-           ((wallpapers) (wallpaper-nodes model))
-           ((category) (list (tile-grid model (grid model))
-                             (pager model (length (grid model)))
-                             (error-note model)))
-           ((colours) (colour-nodes model))
-           ((browse) (browse-nodes model))
-           (else (main-nodes model)))))
+  (page-view-nodes!
+   (drawing model) page-id
+   (column
+     (each (shown (list (view model)) #:key shown)
+       (case shown
+         ((wallpapers) (wallpaper-view model))
+         ((category) (let ((items (grid model)))
+                       (form #:gap 6
+                             (tile-grid model items)
+                             (page-turner model (length items))
+                             (error-note model))))
+         ((colours) (colour-view model))
+         ((browse) (browse-view model))
+         (else (main-view model)))))))

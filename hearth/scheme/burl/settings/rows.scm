@@ -1,6 +1,7 @@
 (define-module (burl settings rows)
   #:use-module (burl settings kit)
   #:use-module (hearth components)
+  #:use-module (hearth view)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:export (setting-value setting-toggle setting-select setting-stepper setting-perform!))

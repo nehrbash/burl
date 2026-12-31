@@ -1,19 +1,19 @@
 (define-module (burl panels kblayout)
   #:declarative? #f
   #:use-module (burl hypr-ipc)
-  #:use-module (burl icons)
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
-  #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
+  #:use-module (burl panel-view)
+  #:use-module (hearth components)
+  #:use-module ((hearth ui) #:select (ui-field))
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-kblayout-ui parse-xkb-layouts layout-label kblayout-refresh!
             kblayout-activate! kblayout-input! kblayout-nodes kblayout-closed?
-            kblayout-active-label kblayout-animate! kblayout-settle!))
+            kblayout-active-label))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 
@@ -98,8 +98,7 @@
 
 ;; LAYOUTS holds (index . label); ACTIVE is an index or #f.
 (define-record-type <kblayout-ui>
-  (%make-kblayout-ui query switch rules names layouts active status refreshed closed?
-                     arrivals popped)
+  (%make-kblayout-ui query switch rules names layouts active status refreshed closed? drawing)
   kblayout-ui?
   (query query)
   (switch switch)
@@ -110,29 +109,7 @@
   (status status set-status!)
   (refreshed refreshed set-refreshed!)
   (closed? kblayout-closed? set-closed!)
-  ;; Only for a host that ticks: rows coming in, the active label changing.
-  (arrivals arrivals set-arrivals!)
-  (popped popped set-popped!))
-
-(define row-gap 4)
-
-(define (active-keys model)
-  (let ((label (kblayout-active-label model)))
-    (if label (list label) '())))
-
-(define (kblayout-animate! model)
-  (set-arrivals! model (make-arrivals))
-  (set-popped! model (make-arrivals))
-  ;; The label that is there when the popout opens does not pop.
-  (pk-arrive! (popped model) (active-keys model))
-  (pk-arrivals-settle! (popped model)))
-
-;; #t when something was held back and the scene has to be drawn again.
-(define (kblayout-settle! model)
-  (and (arrivals model)
-       (let ((came? (pk-arrivals-settle! (arrivals model)))
-             (popped? (pk-arrivals-settle! (popped model))))
-         (or came? popped?))))
+  (drawing drawing))
 
 (define (switch-layout index)
   (let ((reply (hypr-request (format #f "switchxkblayout all ~a" index))))
@@ -141,7 +118,7 @@
 ;; QUERY takes a `j/` request and returns parsed JSON or #f; SWITCH takes a
 ;; layout index and returns whether it was accepted; RULES returns the XML.
 (define* (make-kblayout-ui #:key (query hypr-json) (switch switch-layout) (rules read-xkb-rules))
-  (%make-kblayout-ui query switch rules #f '() #f "" 0 #f #f #f))
+  (%make-kblayout-ui query switch rules #f '() #f "" 0 #f (make-panel-view)))
 
 (define (main-keyboard devices)
   (let ((keyboards (field devices "keyboards")))
@@ -177,59 +154,49 @@
 (define (kblayout-active-label model)
   (and (active model) (assv-ref (layouts model) (active model))))
 
+(define (perform model)
+  (lambda (action _message)
+    (match action
+      (('switch index)
+       (and (assv index (layouts model))
+            (begin
+              (set-status! model (if ((switch model) index) "" "Cannot switch layout"))
+              (kblayout-refresh! model)
+              #t))))))
+
 (define (kblayout-activate! model key)
-  (let* ((prefix "kblayout-switch-")
-         (index (and (string? key) (string-prefix? prefix key)
-                     (string->number (substring key (string-length prefix))))))
-    (and (exact-integer? index) (< index usable-layouts) (assv index (layouts model))
-         (begin
-           (set-status! model (if ((switch model) index) "" "Cannot switch layout"))
-           (kblayout-refresh! model)
-           #t))))
+  (panel-view-event! (drawing model) key (perform model)))
 
 (define (kblayout-input! model message)
-  (let ((event (field message "event")))
-    (cond ((equal? event "activate") (kblayout-activate! model (field message "key")))
-          ((and (equal? event "keypress") (equal? (field message "name") "Escape"))
-           (set-closed! model #t)
-           #t)
-          (else #f))))
+  (or (panel-view-event! (drawing model) message (perform model))
+      (and (equal? (field message "event") "keypress") (equal? (field message "name") "Escape")
+           (begin (set-closed! model #t) #t))))
 
-(define (row entry)
+(define (layout-line entry)
   (let* ((index (car entry))
-         (usable? (< index usable-layouts))
-         (key (format #f "kblayout-switch-~a" index)))
-    (layout-row (string-append key "-row") '((align . "center") (padding . #(8 12 8 12))
-                                             (min_height . 36) (shrink . 0))
-      (layout-text (string-append key "-text")
-                   (if usable? (cdr entry) (string-append (cdr entry) " (XKB allows four)"))
-                   #:color (theme-color (if usable? 'text 'text-muted)))
-      (pk-layer key #:enabled? usable?))))
+         (usable? (< index usable-layouts)))
+    (row #:press (and usable? (list 'switch index)) #:focus 'press-focus #:radius 999
+         #:align "center" #:pad #(8 12 8 12) #:min-height 36 #:shrink 0
+         #:enter 200 #:leave 150 #:glide 180
+      (text (cdr entry) (if usable? "" " (XKB allows four)") #:tone (if usable? 'text 'text-muted)))))
 
 (define (kblayout-nodes model)
-  (let* ((label (kblayout-active-label model))
-         (others (remove (lambda (entry) (eqv? (car entry) (active model))) (layouts model)))
-         (away (pk-arrive! (arrivals model) (map car others)))
-         (popping? (pair? (pk-arrive! (popped model) (active-keys model)))))
-    (pk-popout "kblayout" 280
-      (list
-       (pk-title "kblayout-title" "Keyboard Layouts")
-       (and (pair? others)
-            (apply layout-scroll "kblayout-list" `((max_height . 320) (gap . ,row-gap))
-                   (map (lambda (entry)
-                          (pk-arriving (row entry) (memv (car entry) away) #:row? #t))
-                        others)))
-       (and label (pk-divider "kblayout-groove"))
-       (and label
-            (pk-arriving
-             (layout-row "kblayout-active" '((gap . 8) (align . "center") (padding . #(0 12 0 12)))
-               (pk-icon "kblayout-active-icon" "keyboard" #:size 20
-                        #:color (theme-color 'primary))
-               (layout-text "kblayout-active-label" label #:color (theme-color 'primary)
-                            #:style '((grow . 1) (shrink . 1))))
-             popping? #:from 0.92))
-       (and (not (string-null? (status model)))
-            (pk-caption "kblayout-status" (status model) #:color (theme-color 'danger)))))))
+  (let ((label (kblayout-active-label model))
+        (others (remove (lambda (entry) (eqv? (car entry) (active model))) (layouts model))))
+    (panel-view-nodes! (drawing model) "kblayout-panel"
+      (panel-body 280
+        (title "Keyboard Layouts")
+        (and (pair? others)
+             (scroll #:max-height 320 #:gap 4
+               (each (entry others #:key (car entry)) (layout-line entry))))
+        (and label (rule))
+        ;; Keyed by the label, so that a new one comes in.
+        (each (name (if label (list label) '()) #:key name)
+          (row #:gap 8 #:align "center" #:pad #(0 12 0 12) #:enter 220
+            (icon "keyboard" #:size 20 #:tone 'primary)
+            (text name #:tone 'primary #:grow 1)))
+        (and (not (string-null? (status model)))
+             (caption (status model) #:tone 'danger))))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -238,7 +205,6 @@
 (define (make-panel _name)
   (let ((model (make-kblayout-ui)))
     (kblayout-refresh! model)
-    (kblayout-animate! model)
     model))
 (define (panel-nodes model) (kblayout-nodes model))
 (define (panel-data model) '((surface . "kblayout")))
@@ -249,9 +215,7 @@
   (and (equal? channel "desktop") (kblayout-input! model message)))
 ;; The compositor sends this panel no events.
 (define (panel-tick! model now)
-  (let ((settled? (kblayout-settle! model))
-        (changed? (and (>= (- now (refreshed model)) refresh-ms)
-                       (begin (set-refreshed! model now)
-                              (kblayout-refresh! model)))))
-    (or settled? changed?)))
+  (and (>= (- now (refreshed model)) refresh-ms)
+       (begin (set-refreshed! model now)
+              (kblayout-refresh! model))))
 (define (panel-closed? model) (kblayout-closed? model))

@@ -2,6 +2,7 @@
   #:use-module (burl icons)
   #:use-module ((burl ornament) #:select (brass))
   #:use-module (hearth theme)
+  #:use-module ((hearth view-host) #:select (current-tones))
   #:export (install-look! look-capabilities! look-shaders?))
 
 ;; What makes Hearth's components Burl's: brass edges, bark and parchment rows, its icon font, the
@@ -13,19 +14,20 @@
 (define parchment (rgb #xead9b5))
 (define black '(0.0 0.0 0.0))
 
-(define (light?) (> (vector-ref (theme-color 'surface) 1) 0.2))
+(define (light?) (> (vector-ref ((current-tones) 'surface) 1) 0.2))
 
 ;; OVER at OPACITY on UNDER, both sRGB, as one opaque colour.
 (define (mix under over opacity)
   (theme-linear-color
    (list->vector (append (map (lambda (u o) (+ (* u (- 1 opacity)) (* o opacity))) under over) '(1.0)))))
 (define (srgb name)
-  (map (lambda (i) (expt (vector-ref (theme-color name) i) (/ 2.2))) '(0 1 2)))
+  (map (lambda (i) (expt (vector-ref ((current-tones) name) i) (/ 2.2))) '(0 1 2)))
 
 ;; The scheme's hue over the surface: many schemes' surfaces are grey.
 (define (washed opacity)
   (list->vector (map (lambda (under over) (+ (* under (- 1 opacity)) (* over opacity)))
-                     (vector->list (theme-color 'surface)) (vector->list (theme-color 'primary)))))
+                     (vector->list ((current-tones) 'surface))
+                     (vector->list ((current-tones) 'primary)))))
 
 ;; Rows lie on the painted page, whose wood and parchment no scheme changes.
 (define (page) (if (light?) parchment bark))
@@ -61,8 +63,8 @@
   (define line
     `((kind . "rect") (color . ,(theme-color 'rule)) (layout . ((height . 1) (grow . 1) (basis . 0)))))
   (list line
-        `((kind . "path") (color . ,(brass 0.6)) (bounds . #(0 0 7 7))
-          (path . ((commands . #(#("M" 3.5 0) #("L" 7 3.5) #("L" 3.5 7) #("L" 0 3.5) #("Z"))) (fill . #t)))
+        `((kind . "path") (color . ,(brass 0.6)) (bounds . #(0 0 21 7))
+          (path . ((commands . #(#("M" 10.5 0) #("L" 14 3.5) #("L" 10.5 7) #("L" 7 3.5) #("Z"))) (fill . #t)))
           (layout . ((width . 21) (height . 7) (shrink . 0))))
         line))
 

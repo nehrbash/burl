@@ -1,6 +1,8 @@
 (define-module (burl panels dashboard)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
+  #:use-module (burl panels dashboard-view)
   #:use-module ((burl popout-kit) #:select (pk-capabilities!))
   #:use-module ((burl media-worker) #:select (image-type base64-encode))
   #:use-module ((burl panels weather) #:select (weather-icon-name))
@@ -179,7 +181,7 @@
                    focus hover hold ember minute motes weather avatar picker jobs
                    send serial closed? children pending-reboot environment leaving refocus
                    shaders? still? lit-from away? bumps pulses rune loader own drift
-                   sized? waited departing veil grip owl)
+                   sized? waited departing veil grip owl drawing)
   dashboard?
   (config config)
   (routes routes)
@@ -238,7 +240,9 @@
   ;; (SECTION . LEVEL), how far the limbs have grown round SECTION's book, or #f.
   (grip grip set-grip!)
   ;; When the owl left the bar for its perch, #f once the camera has been away.
-  (owl owl set-owl!))
+  (owl owl set-owl!)
+  ;; The views on the open book.
+  (drawing drawing))
 
 (define (env model key) (assq-ref (environment model) key))
 
@@ -399,7 +403,7 @@
      '(1920 . 1080) 0 #f #f #f #f #f "dashboard" #f #f #f #f #f #f #f #f '() #f 0 #f '() #f
      environment #f #f
      #f (and ((assq-ref environment 'still)) #t) #f #f '() '() #f
-     loader #f 0 #f #f #f #f #f #f)))
+     loader #f 0 #f #f #f #f #f #f (make-panel-view))))
 
 (define (dashboard-capabilities! model capabilities)
   (pk-capabilities! capabilities)
@@ -822,27 +826,6 @@
                 (string-append "Failed to change profile picture to " source))))
     (set-picker! model #f)
     #t))
-
-(define (picker-activate! model key)
-  (match (picker model)
-    (#f #f)
-    (#(directory entries page _)
-     (let ((index (and (string-prefix? "face-item-" key)
-                       (string->number (substring key 10)))))
-       (cond
-         (index
-          (let ((visible (picker-visible model)))
-            (and (< index (length visible))
-                 (match (list-ref visible index)
-                   (('directory _ path) (show-directory! model path 0))
-                   (('image _ path) (choose-face! model path))))))
-         ((equal? key "face-up") (show-directory! model (parent-directory directory) 0))
-         ((equal? key "face-cancel") (set-picker! model #f) #t)
-         ((and (equal? key "face-prev") (> page 0))
-          (show-directory! model directory (- page 1)))
-         ((and (equal? key "face-next") (< (* (+ page 1) picker-page-size) (length entries)))
-          (show-directory! model directory (+ page 1)))
-         (else #f))))))
 
 ;;; Media strip
 
@@ -1382,24 +1365,10 @@
 (define (with-bounds nodes x y w h)
   (cons (append (car nodes) `((bounds . ,(vector x y w h)))) (cdr nodes)))
 
-(define (small-button key label enabled?)
-  (layout-button key label enabled? 'surface-raised))
+;;; Dashboard page and face picker
 
-(define (divider key)
-  (list `((key . ,key) (kind . "rect") (color . ,(faded (color 'primary) 0.35))
-          (layout . ((height . 1) (shrink . 0))))))
-
-(define (user-card model)
-  (let ((face (avatar model)))
-    (layout-column "user-card" '((width . 104) (height . 104) (shrink . 0))
-      (if (pair? face)
-          (list `((key . "user-avatar") (kind . "image") (bounds . #(0 0 104 104))
-                  (image . ,face)))
-          (glyph-node "user-avatar" 0 0 104 104 "person_add" 48 (color 'text-muted)))
-      (rect-node "user-face" 0 0 104 104 (faded (color 'primary) 0)
-                 #:extra `((input . #t) (input_role . "button") (radius . 52) (order . 1)
-                           (border . ((width . 1) (color . ,(faded (color 'primary) 0.5))))
-                           (states . ((hover . ((color . ,(faded (color 'primary) 0.18)))))))))))
+(define (view-nodes model key view)
+  (vector->list (panel-view-nodes! (drawing model) key view #:focus? #f #:art? #t)))
 
 (define (weather-summary model)
   (let* ((current (field (weather model) 'current))
@@ -1413,63 +1382,20 @@
 
 (define (weather-symbol model)
   (let ((code (field (field (weather model) 'current) 'code)))
-    (and (integer? code)
-         (layout-column "dash-weather-icon" '((width . 24) (height . 24) (shrink . 0))
-           (glyph-node "dash-weather-glyph" 0 0 24 24 (weather-icon-name code) 20
-                       (color 'accent))))))
+    (and (integer? code) (weather-icon-name code))))
 
-(define (header model)
-  (let* ((time (localtime ((env model 'wall))))
-         (twelve? (eq? #t (config-ref (config model) "services" "useTwelveHourClock")))
-         (clock (string-trim (strftime (if twelve? "%l:%M %p" "%H:%M") time))))
-    (layout-row "dash-header" '((gap . 20) (align . "center") (shrink . 0))
-      (user-card model)
-      (layout-column "dash-date" '((gap . 4) (grow . 1))
-        (layout-text "dash-weekday" (strftime "%A" time)
-                     #:size (font 'extra-large) #:color (color 'primary))
-        (layout-text "dash-day" (string-trim (strftime "%e %B %Y" time))
-                     #:size (font 'larger) #:color (color 'text))
-        (layout-text "dash-uptime" (uptime-text ((env model 'uptime)))
-                     #:size (font 'normal) #:color (color 'text-muted)))
-      (layout-column "dash-time" '((gap . 4) (align . "end"))
-        (layout-text "dash-clock" clock #:size (font 'extra-large) #:color (color 'primary))
-        (layout-row "dash-weather-row" '((gap . 8) (align . "center"))
-          (weather-symbol model)
-          (layout-text "dash-weather" (weather-summary model) #:size (font 'larger)
-                       #:color (color 'text)))))))
-
-(define (media-strip model)
+(define (track-summary model)
   (let* ((player (current-player model))
          (metadata (field player 'metadata))
          (title (field metadata 'title))
          (artists (field metadata 'artist))
          (can (lambda (name) (and (eq? #t (field (field player 'capabilities) name)) #t)))
          (playing? (equal? (field player 'playback_status) "playing")))
-    (layout-row "dash-media" '((gap . 16) (align . "center") (shrink . 0))
-      (layout-column "dash-track" '((gap . 4) (grow . 1) (shrink . 1))
-        (layout-text "dash-title"
-                     (if (and (string? title) (not (string-null? title))) title "Nothing playing")
-                     #:size (font 'large) #:color (color 'primary))
-        (layout-text "dash-artist"
-                     (if (and (vector? artists) (> (vector-length artists) 0))
-                         (string-join (vector->list artists) ", ")
-                         "Play something for it to show up here")
-                     #:size (font 'small) #:color (color 'text)))
-      (icon-button "dash-previous" "skip_previous" (can 'previous) 0.3)
-      (icon-button "dash-play" (if playing? "pause" "play_arrow")
-                   (can (if playing? 'pause 'play)) 0.6)
-      (icon-button "dash-next" "skip_next" (can 'next) 0.3))))
-
-;; RIM is the strength of the gold ring round it.
-(define (icon-button key icon enabled? rim)
-  (layout-column (string-append key "-box") '((width . 44) (height . 44) (shrink . 0))
-    (rect-node key 0 0 44 44 (faded (color 'primary) 0)
-               #:extra `((input . ,enabled?) (input_role . "button") (radius . 22)
-                         (border . ((width . 1) (color . ,(faded (color 'primary) rim))))
-                         (transitions . ((color . 120)))
-                         (states . ((hover . ((color . ,(faded (color 'primary) 0.16))))))))
-    (glyph-node (string-append key "-glyph") 0 0 44 44 icon 24
-                (parchment (if enabled? 1 0.35)))))
+    (list (if (and (string? title) (not (string-null? title))) title "Nothing playing")
+          (if (and (vector? artists) (> (vector-length artists) 0))
+              (string-join (vector->list artists) ", ")
+              "Play something for it to show up here")
+          playing? (can 'previous) (can (if playing? 'pause 'play)) (can 'next))))
 
 (define (page-nodes model section)
   (let ((page (page-for model section)))
@@ -1482,54 +1408,36 @@
                      #:color (color 'text-muted)))))
 
 (define (dashboard-page model)
-  (layout-column "dash-page" '((min_height . "100%") (justify . "between") (gap . 12) (shrink . 0))
-    (header model)
-    (divider "dash-rule-top")
-    (page-nodes model "dashboard")
-    (divider "dash-rule-bottom")
-    (media-strip model)))
-
-(define (picker-tile model entry index)
-  (let* ((key (format #f "face-item-~a" index))
-         (image (and (eq? (first entry) 'image)
-                     (assoc-ref (vector-ref (picker model) 3) (third entry)))))
-    (layout-column key '((width . 150) (height . 134) (shrink . 0))
-      (rect-node (string-append key "-bg") 0 0 150 134 (color 'surface-raised)
-                 #:extra `((input . #t) (input_role . "button") (radius . 12)
-                           (states . ((hover . ((color . ,(color 'primary-soft))))))))
-      (if (pair? image)
-          (list `((key . ,(string-append key "-image")) (kind . "image")
-                  (bounds . #(27 6 96 96)) (image . ,image)))
-          (glyph-node (string-append key "-glyph") 27 6 96 96
-                      (if (eq? (first entry) 'directory) "folder" "image")
-                      48 (color 'text-muted)))
-      (centered-text (string-append key "-name") 4 108 142 20 (second entry)
-                     (font 'small) (color 'text)))))
-
-;; The tile background is the button, so its key is the one activated.
-(define (tile-index key)
-  (and (string-prefix? "face-item-" key)
-       (string-suffix? "-bg" key)
-       (substring key 0 (- (string-length key) 3))))
+  (let* ((time (localtime ((env model 'wall))))
+         (twelve? (eq? #t (config-ref (config model) "services" "useTwelveHourClock")))
+         (face (avatar model)))
+    (view-nodes
+     model "dash-page"
+     (dashboard-page-view
+      (and (pair? face) face)
+      (list (strftime "%A" time) (string-trim (strftime "%e %B %Y" time))
+            (uptime-text ((env model 'uptime))))
+      (string-trim (strftime (if twelve? "%l:%M %p" "%H:%M") time))
+      (list (weather-symbol model) (weather-summary model))
+      (page-nodes model "dashboard")
+      (track-summary model)))))
 
 (define (picker-page model)
   (match (picker model)
-    (#(directory entries page _)
-     (let ((visible (picker-visible model)))
-       (list
-        (layout-text "face-title" "Select a profile picture" #:size (font 'large))
-        (layout-text "face-directory" directory #:color (color 'text-muted))
-        (layout-row "face-actions" '((gap . 8) (shrink . 0))
-          (small-button "face-up" "Up" (not (equal? directory "/")))
-          (small-button "face-prev" "Previous" (> page 0))
-          (small-button "face-next" "Next"
-                        (< (* (+ page 1) picker-page-size) (length entries)))
-          (small-button "face-cancel" "Cancel" #t))
-        (if (null? visible)
-            (layout-text "face-empty" "No folders or images here" #:color (color 'text-muted))
-            (apply layout-row "face-grid" '((wrap . #t) (gap . 10))
-                   (map (lambda (entry index) (picker-tile model entry index))
-                        visible (iota (length visible))))))))))
+    (#(directory entries page thumbnails)
+     (view-nodes
+      model "dash-picker"
+      (face-picker
+       directory
+       (and (not (equal? directory "/")) (list 'show (parent-directory directory) 0))
+       (and (> page 0) (list 'show directory (- page 1)))
+       (and (< (* (+ page 1) picker-page-size) (length entries))
+            (list 'show directory (+ page 1)))
+       (map (match-lambda
+              ((kind name path)
+               (let ((picture (and (eq? kind 'image) (assoc-ref thumbnails path))))
+                 (list kind name path (and (pair? picture) picture)))))
+            (picker-visible model)))))))
 
 (define (section-accent model section)
   (let ((index (list-index (lambda (s) (equal? (section-id s) section)) (orbs model))))
@@ -1743,7 +1651,7 @@
            (page-nodes model section)
            (apply layout-scroll "book-content" '((gap . 12))
                   (if (picker model)
-                      (picker-page model)
+                      (list (picker-page model))
                       (page-content model section))))
        left top width height)))))
 
@@ -1758,14 +1666,9 @@
                                 '((min_height . "100%") (justify . "center") (shrink . 0))
                    (enlarged (page-nodes model section))))))))
 
-;; Uncaptured, Escape hides the surface before an open menu or field can take it.
 (define (capturing-escape model nodes)
   (if (equal? (dashboard-open-section model) "settings")
-      (map (lambda (node)
-             (if (eq? (assq-ref node 'input) #t)
-                 (acons 'capture_keys #("Escape") node)
-                 node))
-           nodes)
+      (capture-escape nodes)
       nodes))
 
 (define (dashboard-nodes model)
@@ -1970,16 +1873,16 @@
      (let ((id (substring key 5)))
        (and (not (needs-hold? id)) (run-action! model id))))
     ((equal? key "book-close") (fold-section! model))
-    ((equal? key "user-face") (show-directory! model (env model 'home) 0))
-    ((tile-index key) => (lambda (tile) (picker-activate! model tile)))
-    ((string-prefix? "face-" key) (picker-activate! model key))
-    ((equal? key "dash-previous") (transport! model "previous" 'previous))
-    ((equal? key "dash-next") (transport! model "next" 'next))
-    ((equal? key "dash-play")
-     (let ((player (current-player model)))
-       (transport! model "play_pause"
-                   (if (equal? (field player 'playback_status) "playing") 'pause 'play))))
     (else #f)))
+
+;; What the controls of the dashboard page and face picker do.
+(define (perform! model action)
+  (match action
+    ('face (show-directory! model (env model 'home) 0))
+    ('cancel (set-picker! model #f) #t)
+    (('show directory page) (show-directory! model directory page))
+    (('choose path) (choose-face! model path))
+    (('transport name capability) (transport! model name capability))))
 
 (define (open-tasks! model tab)
   (open-section! model "tasks")
@@ -2000,7 +1903,9 @@
           (page-call page 'panel-activate! #f inner (page-send model page))
           (close-if-page-closed! model page)
           #t))))
-    (#f (activate-own! model key))))
+    (#f (or (panel-view-event! (drawing model) key
+                               (lambda (action _) (perform! model action)))
+            (activate-own! model key)))))
 
 (define (move-focus! model dx dy)
   (cancel-hold! model)

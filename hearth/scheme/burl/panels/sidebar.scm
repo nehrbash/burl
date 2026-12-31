@@ -1,29 +1,29 @@
 (define-module (burl panels sidebar)
   #:declarative? #f
-  #:use-module (burl icons)
   #:use-module (burl hypr-ipc)
   #:use-module (burl job)
-  #:use-module (burl list-motion)
   #:use-module (burl notification-markup)
   #:use-module (burl ornament)
   #:use-module (burl panel-kit)
-  #:use-module ((burl popout-kit) #:select (with-tip))
+  #:use-module (burl panel-view)
   #:use-module (burl tokens)
   #:use-module ((burl panels notifications)
                 #:select (make-notifications-ui notifications-message! notifications-snapshot
                           notifications-disconnected! notifications-open-control
-                          notification-reader body-node))
+                          notification-reader drag-nodes))
+  #:use-module ((burl panels notifications-view) #:select (full-body))
   #:use-module ((hearth links) #:select (reap-links!))
   #:use-module (hearth ui)
-  #:use-module (hearth controls)
   #:use-module (hearth theme)
+  #:use-module (hearth view)
+  #:use-module (hearth components)
   #:use-module (json)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-sidebar-ui sidebar-message! sidebar-groups sidebar-nodes sidebar-activate!
-            sidebar-input! sidebar-step! sidebar-closing? sidebar-expanded time-text notification-icon
+            sidebar-input! sidebar-closing? sidebar-expanded
             make-panel panel-nodes panel-data panel-activate! panel-input!
             panel-input-stale?
             panel-tick! panel-viewport! panel-closed? panel-worker-specs))
@@ -52,28 +52,24 @@
 (define (items value) (if (vector? value) (vector->list value) '()))
 
 (define-record-type <sidebar>
-  (%make-sidebar server expanded drag offsets pending serial status actions viewport foot
-                 closing? icons job copy! now clock groups rows exits)
+  (%make-sidebar server expanded drag offsets pending serial status drawing viewport foot
+                 closing? icons job copy! now)
   sidebar?
   (server server)
   (expanded sidebar-expanded set-expanded!)
-  (drag drag set-drag!)          ; (KEY X Y DX DY) while a button is held
-  (offsets offsets set-offsets!) ; row or group key -> horizontal offset
+  (drag drag set-drag!)          ; (TARGET X Y DX) while a button is held
+  (offsets offsets set-offsets!) ; swipe action -> horizontal offset
   (pending pending set-pending!)
   (serial serial set-serial!)
   (status status set-status!)
-  (actions actions set-actions!) ; node key -> what it does
+  (drawing drawing)
   (viewport viewport set-viewport!)
   (foot foot set-foot!)          ; height the utilities panel takes below, or #f
   (closing? sidebar-closing? set-closing!)
   (icons icons set-icons!)       ; icon name -> image or 'none
   (job job set-job!)
   (copy! copy!)
-  (now now)
-  (clock clock)                  ; monotonic ms, for animations
-  (groups group-motion set-group-motion!)
-  (rows row-motions)             ; application -> motion
-  (exits exits set-exits!))      ; key -> where a swiped one leaves to
+  (now now))
 
 (define (wl-copy! text)
   (catch #t
@@ -90,20 +86,22 @@
       (format (current-error-port) "sidebar: cannot copy: ~a\n" key)
       #f)))
 
-(define* (make-sidebar-ui #:key (copy! wl-copy!) (now panel-wall-ms) (clock panel-monotonic-ms))
+(define* (make-sidebar-ui #:key (copy! wl-copy!) (now panel-wall-ms))
   (let ((server (make-notifications-ui)))
     (notifications-disconnected! server)
-    (%make-sidebar server '() #f '() #f 0 #f '() #f #f #f '() #f copy! now
-                   clock (make-motion slide-ms) (make-hash-table) '())))
+    (%make-sidebar server '() #f '() #f 0 #f (make-panel-view) #f #f #f '() #f copy! now)))
 
 (define (sidebar-message! model message)
   (let ((id (field message "request_id")))
     (notifications-message! (server model) message)
-    (when (and (pending model) (equal? id (pending model)))
-      (set-pending! model #f)
-      (set-status! model (and (not (equal? (field message "status") "ok"))
-                              "Action rejected; try again"))
-      (set-offsets! model '()))))
+    (cond ((and (pending model) (equal? id (pending model)))
+           (set-pending! model #f)
+           (let ((ok? (equal? (field message "status") "ok")))
+             (unless ok? (set-offsets! model '()))
+             (set-status! model (and (not ok?) "Action rejected; try again"))))
+          ;; What was swiped away but is still there comes back.
+          ((and (equal? (field message "type") "state") (not (pending model)) (not (drag model)))
+           (set-offsets! model '())))))
 
 ;;; Grouping
 
@@ -164,37 +162,6 @@
 (define (linear color a)
   (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) a))
 
-;; A glyph the font subset lacks falls back to a character any font has.
-(define (glyph name fallback)
-  (catch #t
-    (lambda () (values (icon-text name) (icon-family #f)))
-    (lambda _ (values fallback "Iosevka Aile"))))
-
-(define (icon-label key name fallback size color layout)
-  (call-with-values (lambda () (glyph name fallback))
-    (lambda (text family)
-      (list `((key . ,key) (kind . "text") (order . 3) (text . ,text) (font_size . ,size)
-              (font_family . ,family) (color . ,color) (layout . ((shrink . 0) ,@layout)))))))
-
-(define (icon-button key name fallback label style ink layout)
-  (with-tip key label
-   (cons `((key . ,key) (kind . "group") (order . 3) (input . #t) (input_role . "button")
-          (states . ((hover . ((offset . #(0 -1)))) (pressed . ((offset . #(0 1))))))
-          (layout . ((direction . "row") (align . "center") (justify . "center")
-                     (padding . #(6 12 6 12)) (shrink . 0) ,@layout))
-          (children . ,(vector (string-append key "-icon"))))
-        (map (lambda (node) (if (assq 'parent node) node (acons 'parent key node)))
-             (append (layout-fill (string-append key "-bg") (theme-color style)
-                                  #:states `((focus . ((color . ,(theme-color 'accent))))))
-                     (icon-label (string-append key "-icon") name fallback 16 ink '()))))))
-
-(define (groove key)
-  (layout-column key '((gap . 0) (shrink . 0))
-    (list `((key . ,(string-append key "-cut")) (kind . "rect")
-            (color . ,(linear (theme-color 'bark) 0.4)) (layout . ((height . 1)))))
-    (list `((key . ,(string-append key "-lip")) (kind . "rect")
-            (color . ,(linear (theme-color 'primary) 0.12)) (layout . ((height . 1)))))))
-
 (define (seal-nodes size)
   (let* ((ink (theme-color 'primary))
          (c (/ size 2.0))
@@ -222,19 +189,18 @@
                             (list (vector "M" (- x dx) (- y dy)) (vector "L" (+ x dx) (+ y dy)))))
                         (iota 12))))
          (d (* size 0.48 0.7071)))
-    (append
-     (list `((key . "seal") (kind . "group") (layout . ((width . ,size) (height . ,size) (self . "center") (shrink . 0))))
-           (stroke "seal-outer" (circle (* 0.49 size)) 0.55)
-           (stroke "seal-middle" (circle (* 0.44 size)) 0.55)
-           (stroke "seal-inner" (circle (* 0.325 size)) 0.55)
-           (stroke "seal-ticks" ticks 1.0)
-           (stroke "seal-diamond"
-                   (vector (vector "M" c (- c d)) (vector "L" (+ c d) c) (vector "L" c (+ c d))
-                           (vector "L" (- c d) c) (vector "Z"))
-                   0.5)
-           `((key . "seal-star") (kind . "text") (parent . "seal") (text . "✦")
-             (font_size . ,(* 0.4 size)) (color . ,(linear ink 0.6))
-             (bounds . ,(vector (- c (* 0.2 size)) (- c (* 0.26 size)) (* 0.4 size) (* 0.52 size))))))))
+    (list `((key . "seal") (kind . "group") (layout . ((width . ,size) (height . ,size) (self . "center") (shrink . 0))))
+          (stroke "seal-outer" (circle (* 0.49 size)) 0.55)
+          (stroke "seal-middle" (circle (* 0.44 size)) 0.55)
+          (stroke "seal-inner" (circle (* 0.325 size)) 0.55)
+          (stroke "seal-ticks" ticks 1.0)
+          (stroke "seal-diamond"
+                  (vector (vector "M" c (- c d)) (vector "L" (+ c d) c) (vector "L" c (+ c d))
+                          (vector "L" (- c d) c) (vector "Z"))
+                  0.5)
+          `((key . "seal-star") (kind . "text") (parent . "seal") (text . "✦")
+            (font_size . ,(* 0.4 size)) (color . ,(linear ink 0.6))
+            (bounds . ,(vector (- c (* 0.2 size)) (- c (* 0.26 size)) (* 0.4 size) (* 0.52 size)))))))
 
 (define (scaled-image image side)
   (let ((width (field image "width")) (height (field image "height")) (rgba (field image "rgba")))
@@ -258,223 +224,87 @@
           ((and (string? entry) (not (string-null? entry))) entry)
           (else #f))))
 
-(define (group-key app) (format #f "g~a" (string-hash app)))
-
 (define (urgency-of group)
   (fold (lambda (item worst) (max worst (field item "urgency"))) 0 group))
 
 ;; The round slot heading a group: its picture, else the application's icon,
 ;; else a glyph guessed from the summary.
-(define (avatar-nodes model key group images?)
+(define (avatar model group images?)
   (let* ((urgency (urgency-of group))
-         (critical? (= urgency 2))
-         (ink (theme-color (if critical? 'on-danger 'text)))
-         (fill (theme-color (case urgency ((2) 'danger) ((0) 'surface) (else 'primary-soft))))
          (picture (and images?
                        (any (lambda (item)
                               (and (list? (field item "image"))
                                    (scaled-image (field item "image") (* 2 image-size))))
                             group)))
          (name (any icon-name group))
-         (icon (let ((found (and images? name (assoc-ref (icons model) name))))
-                 (and (pair? found) found)))
-         (slot (string-append key "-avatar"))
-         (child (lambda (node) (acons 'parent slot node)))
-         (image-node (lambda (value side)
-                       (child `((key . ,(string-append slot "-image")) (kind . "image") (order . 1)
-                                (image . ,value)
-                                (bounds . ,(vector (/ (- image-size side) 2) (/ (- image-size side) 2)
-                                                   side side)))))))
-    (append
-     (list `((key . ,slot) (kind . "group")
-             (layout . ((width . ,image-size) (height . ,image-size) (shrink . 0))))
-           (child `((key . ,(string-append slot "-disc")) (kind . "rect") (color . ,fill)
-                    (radius . ,(/ image-size 2))
-                    (bounds . ,(vector 0 0 image-size image-size)))))
-     (cond (picture (list (image-node picture 20)))
-           (icon (list (image-node icon 18)))
-           (else
-            (call-with-values
-                (lambda () (glyph (notification-icon (field (car group) "summary") urgency) "●"))
-              (lambda (text family)
-                (list (child `((key . ,(string-append slot "-glyph")) (kind . "text") (order . 1)
-                               (text . ,text) (font_family . ,family) (font_size . 14)
-                               (color . ,ink) (bounds . #(5 3 16 18))))))))))))
+         (found (and images? name (assoc-ref (icons model) name))))
+    (row #:width image-size #:height image-size #:radius (/ image-size 2) #:shrink 0
+         #:fill (case urgency ((2) 'danger) ((0) 'surface) (else 'primary-soft))
+         #:align "center" #:justify "center"
+      (cond (picture (image picture #:width 20 #:height 20))
+            ((pair? found) (image found #:width 18 #:height 18))
+            (else (icon (notification-icon (field (car group) "summary") urgency) #:size 14
+                        #:tone (if (= urgency 2) 'on-danger 'text)))))))
 
-(define (row-key id) (format #f "row-~a" id))
+(define* (lifting action tip content #:key (pad #(6 12 6 12)) (radius 14))
+  (row #:press action #:tip tip #:fill 'surface-raised #:hover 'surface-raised #:focus 'accent
+       #:radius radius #:pad pad #:lift 1 #:grow 1 #:align "center" #:justify "center"
+    content))
 
-;; NODES, a row or group keyed KEY, at its place in PHASE: swiped sideways, or
-;; held LIFT away from where the list now puts it.
-(define (placed model key nodes phase lift)
-  (let* ((x (case phase
-              ((leaving) (or (assoc-ref (exits model) key) card-width))
-              ((entering) card-width)
-              (else (or (assoc-ref (offsets model) key) 0))))
-         (held? (and (drag model) (equal? key (car (drag model)))))
-         (nodes (faded nodes (not (eq? phase 'shown)) slide-ms)))
-    (cons (append `((offset . ,(vector x lift))
-                    (transitions . ((offset . ,(if (or held? (not (zero? lift))) 0 slide-ms)))))
-                  (car nodes))
-          (cdr nodes))))
-
-(define (handle key)
-  (layout-fill key #(0.0 0.0 0.0 0.0) #:input? #t #:order 0))
-
-(define (row-nodes model item expanded? add!)
+(define (item-row model app item expanded?)
   (let* ((id (field item "id"))
-         (key (format #f "row-~a" id))
          (critical? (eqv? 2 (field item "urgency")))
-         (ink (theme-color 'text))
-         (muted (theme-color (if critical? 'accent 'text-muted)))
+         (ground (if critical? 'primary-soft 'surface))
+         (muted (if critical? 'accent 'text-muted))
          (summary (field item "summary"))
          (body (markup-plain (field item "body") body-limit))
-         (small (theme-font-size 'smaller)))
+         (swipe `(swipe ,app ,id)))
     (if (not expanded?)
-         (layout-row key '((gap . 8) (shrink . 0))
-           (handle (string-append key "-hit"))
-           (layout-text (string-append key "-summary") (clip (one-line summary) 200)
-                        #:color ink #:style '((shrink . 1) (max_width . "60%")))
-           (layout-text (string-append key "-body") (clip (one-line body) 200)
-                        #:color muted #:style '((grow . 1) (shrink . 1) (basis . 0))))
-        (let ((button (lambda (suffix name fallback label action)
-                        (let ((button-key (string-append key suffix)))
-                          (add! button-key action)
-                          (icon-button button-key name fallback label 'surface-raised ink
-                                       '((grow . 1))))))
-              (text (body-node (string-append key "-body")
-                               (if (string-null? body) "No body here! :/" (field item "body"))
-                               (theme-font-size 'normal) muted)))
-          (layout-column key '((gap . 6) (padding . #(12 12 12 12)) (shrink . 0))
-            (layout-fill (string-append key "-bg")
-                         (theme-color (if critical? 'primary-soft 'surface))
-                         #:input? #t)
-            (layout-row (string-append key "-head") '((gap . 8))
-              (layout-text (string-append key "-summary") (clip summary 400) #:color ink
-                           #:overflow "wrap" #:style '((grow . 1) (shrink . 1)))
-              (layout-text (string-append key "-time")
-                           (time-text (field item "created_at_ms") ((now model)))
-                           #:size small #:color (theme-color 'text-muted)
-                           #:style '((shrink . 0))))
-            text
-            (apply layout-row (string-append key "-actions") '((gap . 8) (wrap . #t))
-              (append
-               (list (button "-close" "close" "×" "Dismiss"
-                             `(command ((type . "dismiss") (id . ,id)))))
-               (if (and (active? item) (eq? #t (field item "actionable")))
-                   (map (lambda (action index)
-                          (let ((action-key (format #f "~a-action-~a" key index)))
-                            (add! action-key `(command ((type . "invoke") (id . ,id)
-                                                        (key . ,(field action "key")))))
-                            (layout-button action-key (clip (field action "label") 32) #t 'surface-raised
-                                           #:layout '((grow . 1)))))
-                        (take (items (field item "actions"))
-                              (min 4 (length (items (field item "actions")))))
-                        (iota 4))
-                   '())
-               (list (button "-copy" "content_copy" "❐" "Copy text"
-                             `(copy ,(field item "body")))))))))))
+        (row #:input swipe #:gap 8 #:shrink 0 #:glide slide-ms #:enter slide-ms #:leave slide-ms
+          (text (clip (one-line summary) 200) #:max-width "60%")
+          (text (clip (one-line body) 200) #:tone muted #:grow 1 #:basis 0))
+        (column #:input swipe #:gap 6 #:pad 12 #:shrink 0 #:radius 14 #:fill ground #:hover ground
+                #:glide slide-ms #:enter slide-ms #:leave slide-ms
+          (row #:gap 8
+            (text (clip summary 400) #:overflow "wrap" #:grow 1)
+            (caption (time-text (field item "created_at_ms") ((now model))) #:shrink 0))
+          (full-body (if (string-null? body) "No body here! :/" (field item "body"))
+                     #:size (theme-font-size 'normal) #:tone muted)
+          (row #:gap 8 #:wrap #t
+            (lifting `(command ((type . "dismiss") (id . ,id))) "Dismiss" (icon "close" #:size 16))
+            (if (and (active? item) (eq? #t (field item "actionable")))
+                (map (lambda (action)
+                       (lifting `(command ((type . "invoke") (id . ,id) (key . ,(field action "key"))))
+                                #f (text (clip (field action "label") 32))
+                                #:pad #(8 16 8 16) #:radius 999))
+                     (let ((actions (items (field item "actions"))))
+                       (take actions (min 4 (length actions)))))
+                '())
+            (lifting `(copy ,(field item "body")) "Copy text" (icon "content_copy" #:size 16)))))))
 
-;; About how tall a row comes out, for closing the list up.
-(define (row-height item expanded?)
-  (if (not expanded?)
-      18
-      (let ((body (markup-plain (field item "body") body-limit)))
-        (+ 24
-           (* 18 (text-lines (field item "summary") 294 13))
-           6
-           (* 18 (text-lines (if (string-null? body) "-" body) 336 13))
-           6
-           34))))
-
-(define (rows-of model app)
-  (or (hash-ref (row-motions model) app)
-      (let ((motion (make-motion slide-ms)))
-        (hash-set! (row-motions model) app motion)
-        motion)))
-
-;; Anything that came back starts at its place, not where it was swiped to.
-(define (unswipe! model keys)
-  (set-offsets! model (remove (lambda (entry) (member (car entry) keys)) (offsets model)))
-  (set-exits! model (remove (lambda (entry) (member (car entry) keys)) (exits model))))
-
-(define (group-nodes model group images? add!)
+(define (group-card model group images?)
   (let* ((app (car group))
          (all (cdr group))
-         (key (group-key app))
          (expanded? (and (member app (sidebar-expanded model)) #t))
-         (wanted (take all (min (length all) (if expanded? max-rows preview-count))))
-         (rows (rows-of model app))
-         (came (motion-sync! rows
-                             (map (lambda (item) (cons (field item "id") item)) wanted)
-                             ((clock model))))
-         (entries (motion-list rows))
-         (row-gap (if expanded? 4 0))
-         (heights (map (lambda (entry) (row-height (motion-value entry) expanded?)) entries))
-         (lifts (motion-lifts! rows heights row-gap))
          (critical? (= (urgency-of all) 2))
-         (pill-ink (theme-color (if critical? 'on-danger 'text-muted)))
-         (pill (string-append key "-pill"))
-         (small (theme-font-size 'smaller)))
-    (unswipe! model (map row-key came))
-    (add! pill `(expand ,app))
-    ;; (HEIGHT . NODES)
-    (cons
-     (+ 24 (fold (lambda (height sum) (+ sum row-gap height)) 30 heights))
-     (layout-column key '((padding . #(12 12 12 12)) (shrink . 0))
-       (layout-fill (string-append key "-bg") (theme-color 'surface-raised) #:input? #t)
-       (apply layout-column (string-append key "-column")
-              `((shrink . 0) (gap . ,row-gap))
-         (layout-row (string-append key "-header")
-                     '((gap . 8) (align . "center") (padding . #(0 0 4 0)))
-           (avatar-nodes model key all images?)
-           (layout-text (string-append key "-app") (clip (one-line app) 64) #:size small
-                        #:color (theme-color 'text-muted) #:style '((grow . 1) (shrink . 1)))
-           (layout-text (string-append key "-time")
-                        (time-text (field (car all) "created_at_ms") ((now model)))
-                        #:size small #:color (theme-color 'text-muted) #:style '((shrink . 0)))
-           (cons `((key . ,pill) (kind . "group") (order . 3) (input . #t) (input_role . "button")
-                   (layout . ((direction . "row") (align . "center") (gap . 4)
-                              (padding . #(2 8 2 10)) (shrink . 0)))
-                   (children . ,(vector (string-append pill "-count")
-                                        (string-append pill "-icon"))))
-                 (map (lambda (node) (acons 'parent pill node))
-                      (append
-                       (layout-fill (string-append pill "-bg")
-                                    (theme-color (if critical? 'danger 'surface)))
-                       (layout-text (string-append pill "-count") (number->string (length all))
-                                    #:size small #:color pill-ink)
-                       (icon-label (string-append pill "-icon")
-                                   (if expanded? "expand_less" "expand_more")
-                                   (if expanded? "▴" "▾") 16 pill-ink '())))))
-         (map (lambda (entry lift)
-                (let ((item (motion-value entry)))
-                  (placed model (row-key (motion-key entry))
-                          (row-nodes model item expanded? add!)
-                          (motion-phase entry) lift)))
-              entries lifts))))))
-
-;; The groups' nodes, closing up over what has left; #f when there are none.
-(define (list-nodes model snapshot groups add!)
-  (if (not snapshot)
-      ;; The first list after this appears in place, without sliding in.
-      (begin (set-group-motion! model (make-motion slide-ms))
-             (hash-clear! (row-motions model))
-             #f)
-      (let* ((motion (group-motion model))
-             (came (motion-sync! motion (map (lambda (group) (cons (car group) group)) groups)
-                                 ((clock model))))
-             (entries (motion-list motion)))
-        (unswipe! model (map group-key came))
-        (and (pair? entries)
-             (let* ((blocks
-                     (map (lambda (entry index)
-                            (group-nodes model (motion-value entry) (< index max-images) add!))
-                          entries (iota (length entries))))
-                    (lifts (motion-lifts! motion (map car blocks) card-gap)))
-               (map (lambda (entry block lift)
-                      (placed model (group-key (motion-key entry)) (cdr block)
-                              (motion-phase entry) lift))
-                    entries blocks lifts))))))
+         (ink (if critical? 'on-danger 'text-muted)))
+    (column #:input `(swipe ,app) #:pad 12 #:radius 14 #:shrink 0
+            #:fill 'surface-raised #:hover 'surface-raised
+            #:glide slide-ms #:enter slide-ms #:leave slide-ms
+      ;; Keyed by the fold, so that rows shown or folded away do not come in as arrivals.
+      (each (open? (list expanded?) #:key (if open? "open" "shut"))
+        (column #:gap (if open? 4 0)
+          (row #:gap 8 #:align "center" #:pad #(0 0 4 0)
+            (avatar model all images?)
+            (caption (clip (one-line app) 64) #:grow 1)
+            (caption (time-text (field (car all) "created_at_ms") ((now model))) #:shrink 0)
+            (row #:press `(toggle ,app) #:align "center" #:gap 4 #:pad #(2 8 2 10) #:radius 14
+                 #:shrink 0 #:fill (if critical? 'danger 'surface)
+              (text (length all) #:size 'smaller #:tone ink)
+              (icon (if open? "expand_less" "expand_more") #:size 16 #:tone ink)))
+          (each (item (take all (min (length all) (if open? max-rows preview-count)))
+                      #:key (field item "id"))
+            (item-row model app item open?)))))))
 
 ;; The scheme's colours have no "container low": halfway from the lowest to the container.
 (define (container-low)
@@ -482,7 +312,7 @@
                      (vector->list (theme-color 'background))
                      (vector->list (theme-color 'surface)))))
 
-;; The brass frame of Burl's OccultFrame: a line, a fainter one inside it and a
+;; The brass line of Burl's OccultFrame.
 (define (dock-outline)
   (list `((key . "dock-line") (kind . "rect") (order . -1) (color . ,(brass 0.0))
           (radius . ,dock-radius) ,(brass-border 0.45)
@@ -504,59 +334,72 @@
                            (width . ,width) (height . ,height)))))
         '())))
 
+(define (dock-art width height)
+  (define cover '(layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0))))
+  (cons `((key . "dock-art") (kind . "group") ,cover)
+        (map (lambda (node) (if (assq 'parent node) node (acons 'parent "dock-art" node)))
+             (append
+              (list `((key . "dock-bg") (kind . "rect") (order . -3) (color . ,(container-low))
+                      (radius . ,dock-radius) ,cover))
+              (parchment-nodes (- width (* 2 grain-inset)) (- height (* 2 grain-inset)))
+              (dock-outline)
+              (ornament-nodes "dock-art" "dock-frame" "notifications")))))
+
+(define (listed? groups target)
+  (match target
+    (('swipe app . id)
+     (let ((group (assoc app groups)))
+       (and group
+            (or (null? id)
+                (any (lambda (item) (eqv? (car id) (field item "id"))) (cdr group))))))))
+
+(define (groove)
+  (column #:shrink 0 (divider (tint 'bark 0.4)) (divider (tint 'primary 0.12))))
+
 (define (sidebar-nodes model)
-  (let* ((actions '())
-         (add! (lambda (key action) (set! actions (acons key action actions))))
-         (snapshot (notifications-snapshot (server model)))
+  (let* ((snapshot (notifications-snapshot (server model)))
          (groups (if snapshot (sidebar-groups snapshot) '()))
          (count (fold (lambda (g n) (+ n (length (cdr g)))) 0 groups))
          (shown (take groups (min max-groups (length groups))))
-         (brass (theme-color 'primary))
          (height (max 120 (- (if (viewport model) (cdr (viewport model)) 1080)
                              (if (foot model) (+ card-gap (foot model)) (* 2 card-gap)))))
-         (message (cond ((not snapshot) "Notification server unavailable")
-                        (else (status model))))
-         (blocks (list-nodes model snapshot shown add!))
-         (nodes
-          (layout-column "sidebar-card"
-              `((width . ,card-width) (height . ,height) (padding . #(6 6 6 16)) (gap . 12))
-            ;; The host draws the drawer's background; this only takes drags.
-            (layout-fill "sidebar-bg" #(0.0 0.0 0.0 0.0) #:input? #t #:order -2)
-            (layout-column "dock" '((grow . 1) (shrink . 1) (min_height . 0) (padding . 20) (gap . 12))
-              (layout-fill "dock-bg" (container-low) #:order -3 #:radius dock-radius)
-              (parchment-nodes (- card-width 22 (* 2 grain-inset)) (- height 28 (* 2 grain-inset)))
-              (dock-outline)
-              (ornament-nodes "dock" "dock-frame" "notifications")
-              (layout-row "title" '((gap . 4) (padding . 4) (shrink . 0))
-                (and (> count 0)
-                     (layout-text "title-count" (number->string count) #:color brass
-                                  #:size (theme-font-size 'larger) #:style '((shrink . 0))))
-                (layout-text "title-text"
-                             (cond ((zero? count) "Notifications")
-                                   ((= count 1) "notification")
-                                   (else "notifications"))
-                             #:color brass #:size (theme-font-size 'larger)
-                             #:style '((grow . 1) (shrink . 1)))
-                (and (> count 0)
-                     (begin
-                       (add! "clear-all" '(command ((type . "clear_all"))))
-                       (layout-button "clear-all" "Clear all" #t 'surface-raised
-                                      #:layout '((shrink . 0) (padding . #(4 12 4 12)))))))
-              (groove "title-groove")
-              (and message
-                   (layout-text "status" message #:color (theme-color 'danger) #:overflow "wrap"))
-              (if (not blocks)
-                  (layout-column "empty" '((grow . 1) (justify . "center") (gap . 28))
-                    (seal-nodes 84)
-                    (layout-text "empty-text" "All up to date!"
-                                 #:size (theme-font-size 'extra-large)
-                                 #:color (theme-color 'text-muted)
-                                 #:style '((self . "center"))))
-                  (apply layout-scroll "list" `((grow . 1) (shrink . 1) (min_height . 0) (gap . ,card-gap))
-                         blocks)))
-            (groove "foot-groove"))))
-    (set-actions! model actions)
-    (list->vector nodes)))
+         (dock-width (- card-width 22))
+         (dock-height (- height 26))     ; less the padding, the gap and the groove
+         (message (if snapshot (status model) "Notification server unavailable")))
+    ;; What has gone does not come back where it was swiped to.
+    (set-offsets! model (filter (lambda (entry) (listed? groups (car entry))) (offsets model)))
+    (drag-nodes
+     (panel-view-nodes!
+      (drawing model) "sidebar-card"
+      (column #:width card-width #:height height #:pad #(6 6 6 16) #:gap 12 #:input '(swipe)
+        (column #:grow 1 #:min-height 0 #:pad 20 #:gap 12
+          (embed (dock-art dock-width dock-height) #:at #(0 0) #:width "100%" #:height "100%")
+          (row #:gap 4 #:pad 4 #:shrink 0
+            (and (> count 0) (heading count #:tone 'primary #:shrink 0))
+            (heading (cond ((zero? count) "Notifications")
+                           ((= count 1) "notification")
+                           (else "notifications"))
+                     #:tone 'primary #:grow 1)
+            (and (> count 0)
+                 (button "Clear all" #:press '(command ((type . "clear_all"))) #:radius 999
+                         #:pad #(4 12 4 12) #:focus 'accent #:lift 1)))
+          (groove)
+          (and message (text message #:tone 'danger #:overflow "wrap"))
+          (if (null? shown)
+              (column #:grow 1 #:justify "center" #:gap 28
+                (embed (seal-nodes 84) #:width 84 #:height 84 #:self "center" #:shrink 0)
+                (text "All up to date!" #:size 'extra-large #:tone 'text-muted #:self "center"))
+              (scroll #:grow 1 #:min-height 0 #:gap card-gap
+                (each (entry (map cons (iota (length shown)) shown) #:key (cadr entry))
+                  (group-card model (cdr entry) (< (car entry) max-images))))))
+        (groove))
+      #:focus? #f)
+     (drawing model)
+     (lambda (action)
+       (match action
+         (('swipe _ . _) (or (assoc-ref (offsets model) action) 0))
+         (_ #f)))
+     (if (drag model) 0 slide-ms))))
 
 ;;; Input
 
@@ -573,105 +416,81 @@
            #t))))
 
 (define (toggle! model app expand?)
-  (unless (eq? expand? (and (member app (sidebar-expanded model)) #t))
-    ;; Rows shown or folded away do not animate as arrivals.
-    (hash-remove! (row-motions model) app)
-    (set-expanded! model (if expand?
-                             (cons app (sidebar-expanded model))
-                             (delete app (sidebar-expanded model))))))
+  (set-expanded! model (if expand?
+                           (lset-adjoin equal? (sidebar-expanded model) app)
+                           (delete app (sidebar-expanded model)))))
 
-;; Ends what the last scene started; #t when it has to be drawn again.
-(define (sidebar-step! model)
-  (let ((now ((clock model))))
-    (fold (lambda (motion changed?) (or (motion-step! motion now) changed?))
-          #f
-          (cons (group-motion model)
-                (hash-map->list (lambda (_app motion) motion) (row-motions model))))))
+(define (flip! model app)
+  (toggle! model app (not (member app (sidebar-expanded model))))
+  #t)
 
-(define (sidebar-activate! model key send)
-  (match (assoc-ref (actions model) key)
-    (('command command) (command! model command send))
-    (('expand app) (toggle! model app (not (member app (sidebar-expanded model)))) #t)
-    (('copy text) ((copy! model) text) #t)
-    (_ #f)))
-
-;; The group or notification a pointer-following node stands for.
-(define (drag-target model key)
-  (let* ((snapshot (notifications-snapshot (server model)))
-         (groups (if snapshot (sidebar-groups snapshot) '())))
-    (cond
-     ((equal? key "sidebar-bg") '(card))
-     ((string-prefix? "row-" key)
-      (let* ((id (string->number (car (string-split (substring key 4) #\-))))
-             (group (find (lambda (g) (any (lambda (n) (equal? id (field n "id"))) (cdr g))) groups)))
-        (and group
-             `(row ,(format #f "row-~a" id) ,(car group)
-                   ,(find (lambda (n) (equal? id (field n "id"))) (cdr group))))))
-     (else
-      (let ((group (find (lambda (g) (equal? key (string-append (group-key (car g)) "-bg"))) groups)))
-        (and group `(group ,(group-key (car group)) ,(car group))))))))
-
-(define (set-offset! model key value)
-  (set-offsets! model (let ((rest (filter (lambda (e) (not (equal? (car e) key))) (offsets model))))
-                        (if value (acons key value rest) rest))))
+(define (set-offset! model target value)
+  (set-offsets! model (let ((rest (remove (lambda (e) (equal? (car e) target)) (offsets model))))
+                        (if value (acons target value rest) rest))))
 
 ;; Dragging sideways dismisses past a fraction of the width, up or down folds a
-;; group, and dragging the drawer itself back to the edge closes it.
-(define (sidebar-input! model message send)
+;; group, and dragging the drawer itself, `(swipe)', back to the edge closes it.
+(define (swipe! model target message send)
   (let ((event (field message "event"))
-        (key (field message "key"))
         (x (field message "x"))
         (y (field message "y")))
     (cond
      ((equal? event "context")
-      (match (drag-target model key)
-        ((or ('row _ app _) ('group _ app))
-         (toggle! model app (not (member app (sidebar-expanded model))))
-         #t)
+      (match target
+        (('swipe app . _) (flip! model app))
         (_ #f)))
      ((equal? event "press")
-      (let ((target (drag-target model key)))
-        (and target (real? x) (real? y)
-             (begin (set-drag! model (list (if (pair? (cdr target)) (cadr target) key)
-                                           x y 0 target))
-                    #f))))
+      (when (and (real? x) (real? y))
+        (set-drag! model (list target x y 0)))
+      #f)
      ((not (drag model)) #f)
-     ((equal? event "cancel")
-      (set-offset! model (car (drag model)) #f)
-      (set-drag! model #f)
-      #t)
      (else
       (match (drag model)
-        ((node x0 y0 previous target)
+        ((held x0 y0 previous)
          (let ((dx (if (real? x) (- x x0) previous))
                (dy (if (real? y) (- y y0) 0)))
-           (match (cons event target)
-             (("drag" 'card)
+           (match (cons event held)
+             (("cancel" . _)
+              (set-offset! model held #f)
+              (set-drag! model #f)
+              #t)
+             (("drag" 'swipe)
               (when (> dx close-drag) (set-closing! model #t))
               #f)
-             (("drag" kind _ app . rest)
+             (("drag" 'swipe app . _)
               (cond ((and (> (abs dy) expand-threshold) (> (abs dy) (abs dx)))
                      (toggle! model app (> dy 0))
-                     (set-offset! model node #f))
-                    (else (set-offset! model node dx)))
-              (set-drag! model (list node x0 y0 dx target))
+                     (set-offset! model held #f))
+                    (else (set-offset! model held dx)))
+              (set-drag! model (list held x0 y0 dx))
               #t)
-             (("release" 'card) (set-drag! model #f) #f)
-             (("release" kind _ app . rest)
+             (("release" 'swipe) (set-drag! model #f) #f)
+             (("release" 'swipe app . id)
               (set-drag! model #f)
-              (let* ((command
-                      (and (>= (abs dx) (* clear-fraction card-width))
-                           (if (eq? kind 'group)
-                               `((type . "clear_group") (app_name . ,app))
-                               (let ((item (car rest)))
-                                 `((type . "dismiss") (id . ,(field item "id")))))))
-                     (sent? (and command (command! model command send))))
-                (when sent?
-                  (set-exits! model (acons node (if (> dx 0) card-width (- card-width))
-                                           (exits model))))
-                (set-offset! model node (and sent? (if (> dx 0) card-width (- card-width))))
-                #t))
+              (set-offset! model held
+                           (and (>= (abs dx) (* clear-fraction card-width))
+                                (command! model
+                                          (if (null? id)
+                                              `((type . "clear_group") (app_name . ,app))
+                                              `((type . "dismiss") (id . ,(car id))))
+                                          send)
+                                (if (> dx 0) card-width (- card-width))))
+              #t)
              (_ #f)))))))))
+
+(define (performer model send)
+  (lambda (action message)
+    (match action
+      (('command command) (command! model command send))
+      (('toggle app) (flip! model app))
+      (('copy text) ((copy! model) text) #t)
+      (('swipe . _) (swipe! model action message send)))))
+
+(define (sidebar-activate! model key send)
+  (panel-view-event! (drawing model) key (performer model send)))
+
+(define (sidebar-input! model message send)
+  (panel-view-event! (drawing model) message (performer model send)))
 
 ;;; Panel hooks
 
@@ -787,14 +606,13 @@
          (foot? (poll-foot! state now-ms))
          (received? (poll-server! state))
          (icon? (poll-icons! model))
-         (moved? (sidebar-step! model))
          (minute-now (quotient ((now model)) 60000))
          (aged? (not (eqv? minute-now (minute state)))))
     (set-minute! state minute-now)
     (reap-links!)
     (set-children! state
                    (filter (lambda (pid) (zero? (car (waitpid pid WNOHANG)))) (children state)))
-    (or foot? received? icon? moved? aged?)))
+    (or foot? received? icon? aged?)))
 
 (define (panel-viewport! state width height)
   (set-viewport! (panel-ui state) (cons width height)))

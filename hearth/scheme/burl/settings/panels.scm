@@ -1,15 +1,19 @@
 (define-module (burl settings panels)
   #:declarative? #f
+  #:use-module (burl panel-view)
   #:use-module (burl settings kit)
+  #:use-module (burl settings rows)
   #:use-module ((burl settings apps) #:select (parse-arguments format-arguments toggle-member))
   #:use-module (burl panel-kit)
+  #:use-module (hearth components)
+  #:use-module (hearth view)
   #:use-module (text-editor)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (page-id page-title page-icon make-page page-nodes page-activate! page-input!
-            page-tick! page-message! page-worker-specs page-show! page-subtitle page-back!
+            page-message! page-worker-specs page-show! page-subtitle page-back!
             keyword-for save-command source-keywords category-keyword))
 
 (define page-id "panels")
@@ -18,115 +22,6 @@
 
 ;; The apps page's worker: the shell starts one per name and tells both pages.
 (define worker "settings-desktop")
-
-;;; Settings shown as rows.
-
-(define (switch key label path default . subtext)
-  (list 'switch key label path default (and (pair? subtext) (car subtext))))
-(define (stepper key label path default from to step . subtext)
-  (list 'stepper key label path default from to step (and (pair? subtext) (car subtext))))
-(define (section text) (list 'section text))
-(define (link key icon label status target) (list 'link key icon label status target))
-
-(define (sidebar-items)
-  (list (section "General")
-        (switch "enabled" "Enabled" '("sidebar" "enabled") #t)
-        (stepper "drag" "Drag threshold" '("sidebar" "dragThreshold") 80 0 200 5
-                 "Pixels dragged before the sidebar opens")))
-
-(define (dashboard-items edge-gestures?)
-  (append
-   (list (section "General")
-         (switch "enabled" "Enabled" '("dashboard" "enabled") #t))
-   (if edge-gestures?
-       (list (switch "hover" "Show on hover" '("dashboard" "showOnHover") #t
-                     "Reveal when the cursor reaches the screen edge"))
-       '())
-   (list (section "Tabs")
-         (switch "tab-dashboard" "Dashboard" '("dashboard" "showDashboard") #t)
-         (switch "tab-media" "Media" '("dashboard" "showMedia") #t)
-         (switch "tab-performance" "Performance" '("dashboard" "showPerformance") #t)
-         (switch "tab-weather" "Weather" '("dashboard" "showWeather") #t)
-         (section "Performance widgets")
-         (switch "battery" "Battery" '("dashboard" "performance" "showBattery") #t)
-         (switch "gpu" "GPU" '("dashboard" "performance" "showGpu") #t)
-         (switch "cpu" "CPU" '("dashboard" "performance" "showCpu") #t)
-         (switch "memory" "Memory" '("dashboard" "performance" "showMemory") #t)
-         (switch "storage" "Storage" '("dashboard" "performance" "showStorage") #t)
-         (switch "network" "Network" '("dashboard" "performance" "showNetwork") #t))
-   (if edge-gestures?
-       (list (section "Behaviour")
-             (stepper "drag" "Drag threshold" '("dashboard" "dragThreshold") 50 0 200 5
-                      "Pixels dragged before the dashboard opens"))
-       '())))
-
-(define (taskbar-items)
-  (list (section "Behaviour")
-        (switch "persistent" "Persistent" '("bar" "persistent") #t
-                "Keep the bar visible at all times")
-        (switch "hover" "Show on hover" '("bar" "showOnHover") #t
-                "Reveal the bar when the cursor reaches the screen edge")
-        (stepper "drag" "Drag threshold" '("bar" "dragThreshold") 20 0 200 5
-                 "Pixels dragged before the bar reveals")
-        (section "Components")
-        (link "workspaces" "workspaces" "Workspaces" "Indicators, window icons" 'workspaces)
-        (link "activewindow" "web_asset" "Active window" "Title display, popout" 'activewindow)
-        (link "tray" "widgets" "Tray" "System tray icons" 'tray)
-        (link "status" "signal_cellular_alt" "Status icons" "Visible indicators" 'status)
-        (link "clock" "schedule" "Clock" "Date, icon, background" 'clock)
-        (section "Scroll actions")
-        (switch "scroll-workspaces" "Workspaces" '("bar" "scrollActions" "workspaces") #t
-                "Scroll over the workspace indicator to switch workspaces")
-        (switch "scroll-volume" "Volume" '("bar" "scrollActions" "volume") #t
-                "Scroll on the top half of the bar to adjust volume")
-        (switch "scroll-brightness" "Brightness" '("bar" "scrollActions" "brightness") #t
-                "Scroll on the bottom half of the bar to adjust brightness")))
-
-(define (bar-switch group key label field default . subtext)
-  (apply switch key label (list "bar" group field) default subtext))
-
-(define (component-items view)
-  (case view
-    ((workspaces)
-     (list (bar-switch "workspaces" "indicator" "Active indicator" "activeIndicator" #t)
-           (bar-switch "workspaces" "occupied" "Occupied background" "occupiedBg" #f)
-           (bar-switch "workspaces" "windows" "Show windows" "showWindows" #t
-                       "Show icons of open windows on each workspace")
-           (bar-switch "workspaces" "special" "Windows on special workspaces"
-                       "showWindowsOnSpecialWorkspaces" #t)
-           (bar-switch "workspaces" "per-monitor" "Per-monitor workspaces"
-                       "perMonitorWorkspaces" #t
-                       "Show each monitor's workspaces independently")))
-    ((activewindow)
-     (list (bar-switch "activeWindow" "compact" "Compact" "compact" #f)
-           (bar-switch "activeWindow" "inverted" "Inverted" "inverted" #f)
-           (bar-switch "activeWindow" "hover" "Show on hover" "showOnHover" #t
-                       "Only show the active window title while hovering")
-           (bar-switch "popouts" "popout" "Popout on hover" "activeWindow" #t
-                       "Show a window details popout when hovering")))
-    ((tray)
-     (list (bar-switch "tray" "background" "Background" "background" #f)
-           (bar-switch "tray" "recolour" "Recolour icons" "recolour" #f)
-           (bar-switch "tray" "compact" "Compact" "compact" #f)
-           (bar-switch "popouts" "popout" "Popout on hover" "tray" #t
-                       "Show the tray menu popout when hovering")))
-    ((status)
-     (list (section "Visible icons")
-           (bar-switch "status" "audio" "Speakers" "showAudio" #f)
-           (bar-switch "status" "microphone" "Microphone" "showMicrophone" #f)
-           (bar-switch "status" "keyboard" "Keyboard layout" "showKbLayout" #f)
-           (bar-switch "status" "network" "Network" "showNetwork" #t)
-           (bar-switch "status" "bluetooth" "Bluetooth" "showBluetooth" #t)
-           (bar-switch "status" "battery" "Battery" "showBattery" #t)
-           (bar-switch "status" "lock" "Caps lock" "showLockStatus" #t)
-           (section "Behaviour")
-           (bar-switch "popouts" "popout" "Popout on hover" "statusIcons" #t
-                       "Show a details popout when hovering the status icons")))
-    ((clock)
-     (list (bar-switch "clock" "background" "Background" "background" #f)
-           (bar-switch "clock" "date" "Show date" "showDate" #f)
-           (bar-switch "clock" "icon" "Show icon" "showIcon" #t)))
-    (else '())))
 
 (define view-titles
   '((dashboard . "Dashboard") (taskbar . "Taskbar") (launcher . "Launcher")
@@ -186,8 +81,8 @@
           (if (string-null? slug) program slug)))))
 
 (define (flag action key default)
-  (let ((value (kit-field-of action key)))
-    (if (boolean? value) value default)))
+  (let ((entry (and (list? action) (assoc key action))))
+    (if (and entry (boolean? (cdr entry))) (cdr entry) default)))
 
 (define (assoc-replace object key value)
   (if (assoc key object)
@@ -256,15 +151,16 @@
   (focus form-focus set-form-focus!))
 
 (define-record-type <panels-page>
-  (%make-panels context view form categories requested?)
+  (%make-panels context drawing view form categories requested?)
   panels-page?
   (context context)
+  (drawing drawing)
   (view view set-view!)
-  (form form set-form!)
+  (form editing set-form!)
   (categories categories set-categories!)
   (requested? requested? set-requested!))
 
-(define (make-page context) (%make-panels context 'main #f '() #f))
+(define (make-page context) (%make-panels context (make-panel-view) 'main #f '() #f))
 
 (define (page-worker-specs _model)
   (list (panel-worker worker "hearth-desktop" #())))
@@ -297,16 +193,6 @@
           ((real? default) (if (real? value) value default))
           ((string? default) (if (string? value) value default))
           (else value))))
-
-(define (edge-gestures? model)
-  (not (equal? (get model '("dashboard" "navStyle") "living") "living")))
-
-(define (items model)
-  (case (view model)
-    ((sidebar) (sidebar-items))
-    ((dashboard) (dashboard-items (edge-gestures? model)))
-    ((taskbar) (taskbar-items))
-    (else (component-items (view model)))))
 
 (define (hidden-sources model)
   (let ((value (get model '("launcher" "onlyShowWhenFiltered") #())))
@@ -388,7 +274,7 @@
   (context-set! (context model) '("launcher" "actions") (list->vector actions)))
 
 (define (save-form! model)
-  (let* ((form (form model))
+  (let* ((form (editing model))
          (fields (append (map (lambda (entry) (cons (car entry) (editor-text (cdr entry))))
                               (form-editors form))
                          (form-flags form)))
@@ -399,254 +285,299 @@
     #t))
 
 (define (delete-command! model)
-  (let ((index (form-index (form model)))
+  (let ((index (form-index (editing model)))
         (current (actions model)))
     (if (and (>= index 0) (< index (length current))
-             (equal? (list-ref current index) (form-original (form model))))
+             (equal? (list-ref current index) (form-original (editing model))))
         (begin
           (store-actions! model (append (take current index) (drop current (+ index 1))))
           (page-back! model #f))
-        (set-form-error! (form model)
-                         "This command changed elsewhere. Cancel and reopen it before saving."))
-    #t))
+        (set-form-error! (editing model)
+                         "This command changed elsewhere. Cancel and reopen it before saving."))))
 
-(define (form-activate! model key)
-  (let ((form (form model)))
-    (cond
-     ((equal? key "panels-command-save") (save-form! model))
-     ((equal? key "panels-command-cancel") (page-back! model #f) #t)
-     ((equal? key "panels-command-delete") (delete-command! model))
-     ((find (lambda (entry) (equal? key (string-append "panels-field-" (car entry))))
-            form-fields)
-      => (lambda (entry) (set-form-focus! form (car entry)) #t))
-     ((find (lambda (entry) (equal? key (string-append "panels-flag-" (car entry))))
-            (form-flags form))
-      => (lambda (entry)
-           (set-form-flags! form (map (lambda (other)
-                                        (if (equal? (car other) (car entry))
-                                            (cons (car other) (not (cdr other)))
-                                            other))
-                                      (form-flags form)))
-           #t))
-     (else #f))))
+(define (toggle-flag! model name)
+  (set-form-flags! (editing model)
+                   (map (match-lambda
+                          ((other . on?) (cons other (if (equal? other name) (not on?) on?))))
+                        (form-flags (editing model)))))
 
 (define (toggle-source! model source)
   (context-set! (context model) '("launcher" "onlyShowWhenFiltered")
                 (list->vector (toggle-member (hidden-sources model) source))))
 
-(define (launcher-activate! model key)
-  (cond
-   ((equal? key "panels-launcher-enabled")
-    (context-set! (context model) '("launcher" "enabled")
-                  (not (get model '("launcher" "enabled") #t))))
-   ((equal? key "panels-launcher-dangerous")
-    (context-set! (context model) '("launcher" "enableDangerousActions")
-                  (not (get model '("launcher" "enableDangerousActions") #f))))
-   ((equal? key "panels-launcher-fuzzy")
-    (context-set! (context model) '("launcher" "useFuzzy" "actions")
-                  (not (get model '("launcher" "useFuzzy" "actions") #f))))
-   ((kit-stepper-direction "panels-launcher-wallpapers" key)
-    => (lambda (direction)
-         (context-set! (context model) '("launcher" "maxWallpapers")
-                       (kit-step (get model '("launcher" "maxWallpapers") 9) direction 1 30 1))))
-   ((member key (map (lambda (s) (string-append "panels-source-" s)) source-keywords))
-    (toggle-source! model (substring key (string-length "panels-source-"))))
-   ((find (lambda (name) (equal? key (string-append "panels-category-" name)))
-          (shown-categories model))
-    => (lambda (name) (toggle-source! model (string-append "category:" name))))
-   ((equal? key "panels-command-add") (open-command! model -1) #t)
-   ((kit-suffix key "panels-action-")
-    => (lambda (index)
-         (and (< index (length (actions model)))
-              (begin (open-command! model index) #t))))
-   (else #f)))
-
-(define (item-activate! model key)
-  (any (lambda (item)
-         (match item
-           (('switch name _ path default _)
-            (and (equal? key (string-append "panels-" name))
-                 (context-set! (context model) path (not (get model path default)))))
-           (('stepper name _ path default from to step _)
-            (let ((direction (kit-stepper-direction (string-append "panels-" name) key)))
-              (and direction
-                   (context-set! (context model) path
-                                 (kit-step (get model path default) direction from to step)))))
-           (('link name _ _ _ target)
-            (and (equal? key (string-append "panels-" name))
-                 (begin (set-view! model target) #t)))
-           (_ #f)))
-       (items model)))
+(define (perform model)
+  (lambda (action _message)
+    (match action
+      (('open target) (set-view! model target))
+      (('source name) (toggle-source! model name))
+      (('add) (open-command! model -1))
+      (('edit index) (when (< index (length (actions model))) (open-command! model index)))
+      (('flag name) (toggle-flag! model name))
+      (('save) (save-form! model))
+      (('cancel) (page-back! model #f))
+      (('delete) (delete-command! model))
+      (_ (setting-perform! (context model) action)))
+    #t))
 
 (define (page-activate! model key _send!)
-  (case (view model)
-    ((main)
-     (let ((target (assoc key '(("panels-dashboard" . dashboard) ("panels-taskbar" . taskbar)
-                                ("panels-launcher" . launcher) ("panels-sidebar" . sidebar)))))
-       (and target (begin (set-view! model (cdr target)) #t))))
-    ((launcher) (launcher-activate! model key))
-    ((command) (form-activate! model key))
-    (else (item-activate! model key))))
+  (panel-view-event! (drawing model) key (perform model)))
 
+;; Only the command editor takes more than presses.
 (define (page-input! model message _send!)
-  (and (eq? (view model) 'command)
-       (let* ((form (form model))
-              (key (kit-field-of message "key"))
-              (tabbed (find (lambda (entry)
-                              (equal? key (string-append "panels-field-" (car entry))))
-                            form-fields)))
-         ;; Tab moves the renderer's focus without activating the field.
-         (when (and tabbed (member (kit-field-of message "event") '("text" "keypress")))
-           (set-form-focus! form (car tabbed)))
-         (let ((editor (assoc-ref (form-editors form) (form-focus form)))
-               (name (and (equal? (kit-field-of message "event") "keypress")
-                          (kit-field-of message "name"))))
-           (cond ((equal? name "Escape")
-                  (and editor (begin (set-form-focus! form #f) #t)))
-                 ((equal? name "Return") (save-form! model) #t)
-                 (else (and editor (kit-editor-message! editor message))))))))
-
-(define (page-tick! _model _now) #f)
+  (and
+   (eq? (view model) 'command)
+   (let* ((form (editing model))
+          (event (kit-field-of message "event"))
+          (name (and (equal? event "keypress") (kit-field-of message "name")))
+          (field (match (panel-view-action (drawing model) (kit-field-of message "key"))
+                   (('field field) field)
+                   (_ #f))))
+     ;; Tab moves the renderer's focus without pressing the field.
+     (when (and field (member event '("press" "text" "keypress")))
+       (set-form-focus! form field))
+     (let ((editor (assoc-ref (form-editors form) (form-focus form))))
+       (cond ((equal? event "press") (->bool field))
+             ((equal? name "Escape") (and editor (begin (set-form-focus! form #f) #t)))
+             ((equal? name "Return") (save-form! model))
+             (else (and editor (kit-editor-message! editor message))))))))
 
 ;;; Nodes
 
-(define (item-node model item index)
-  (match item
-    (('switch name label path default subtext)
-     (kit-toggle (string-append "panels-" name) label (get model path default) #:subtext subtext))
-    (('stepper name label path default from to step subtext)
-     (kit-stepper (string-append "panels-" name) label (get model path default)
-                  #:subtext subtext #:from from #:to to #:step step))
-    (('link name icon label status _)
-     (kit-nav (string-append "panels-" name) icon label #:status status))
-    (('section text)
-     (kit-section (format #f "panels-heading-~a" index) text #:first? (zero? index)))))
+(define* (toggle model path default label #:optional detail)
+  (setting-toggle (context model) path default label #:detail detail))
+
+(define (drag model path default detail)
+  (setting-stepper (context model) path default "Drag threshold" #:detail detail
+                   #:from 0 #:to 200 #:step 5))
+
+(define* (bar model group field default label #:optional detail)
+  (toggle model (list "bar" group field) default label detail))
 
 (define (enabled-text on?) (if on? "Enabled" "Disabled"))
 
-(define (main-nodes model)
-  (list
-   (kit-nav "panels-dashboard" "dashboard" "Dashboard"
-            #:status (enabled-text (get model '("dashboard" "enabled") #t)))
-   (kit-nav "panels-taskbar" "dock_to_bottom" "Taskbar"
-            #:status (cond ((get model '("bar" "persistent") #t) "Always visible")
-                           ((get model '("bar" "showOnHover") #t) "Reveal on hover")
-                           (else "Reveal on drag")))
-   (kit-nav "panels-launcher" "apps" "Launcher"
-            #:status (enabled-text (get model '("launcher" "enabled") #t)))
-   (kit-nav "panels-sidebar" "dock_to_right" "Sidebar"
-            #:status (enabled-text (get model '("sidebar" "enabled") #t)))))
+(define (main-view model)
+  (define (entry target glyph label status)
+    (form-link glyph label (list 'open target) #:detail status))
+  (form
+   #:gap 4
+   (entry 'dashboard "dashboard" "Dashboard"
+          (enabled-text (get model '("dashboard" "enabled") #t)))
+   (entry 'taskbar "dock_to_bottom" "Taskbar"
+          (cond ((get model '("bar" "persistent") #t) "Always visible")
+                ((get model '("bar" "showOnHover") #t) "Reveal on hover")
+                (else "Reveal on drag")))
+   (entry 'launcher "apps" "Launcher" (enabled-text (get model '("launcher" "enabled") #t)))
+   (entry 'sidebar "dock_to_right" "Sidebar" (enabled-text (get model '("sidebar" "enabled") #t)))))
 
-(define (launcher-nodes model)
+(define (sidebar-view model)
+  (form
+   #:gap 4
+   (section "General" #:first? #t)
+   (toggle model '("sidebar" "enabled") #t "Enabled")
+   (drag model '("sidebar" "dragThreshold") 80 "Pixels dragged before the sidebar opens")))
+
+(define (dashboard-view model)
+  (let ((edge-gestures? (not (equal? (get model '("dashboard" "navStyle") "living") "living"))))
+    (define (tab key label) (toggle model (list "dashboard" key) #t label))
+    (define (widget key label) (toggle model (list "dashboard" "performance" key) #t label))
+    (form
+     #:gap 4
+     (section "General" #:first? #t)
+     (tab "enabled" "Enabled")
+     (and edge-gestures?
+          (toggle model '("dashboard" "showOnHover") #t "Show on hover"
+                  "Reveal when the cursor reaches the screen edge"))
+     (section "Tabs")
+     (tab "showDashboard" "Dashboard")
+     (tab "showMedia" "Media")
+     (tab "showPerformance" "Performance")
+     (tab "showWeather" "Weather")
+     (section "Performance widgets")
+     (widget "showBattery" "Battery")
+     (widget "showGpu" "GPU")
+     (widget "showCpu" "CPU")
+     (widget "showMemory" "Memory")
+     (widget "showStorage" "Storage")
+     (widget "showNetwork" "Network")
+     (and edge-gestures?
+          (list (section "Behaviour")
+                (drag model '("dashboard" "dragThreshold") 50
+                      "Pixels dragged before the dashboard opens"))))))
+
+(define (taskbar-view model)
+  (define (component target glyph label status)
+    (form-link glyph label (list 'open target) #:detail status))
+  (define (scroll-action key label detail)
+    (bar model "scrollActions" key #t label detail))
+  (form
+   #:gap 4
+   (section "Behaviour" #:first? #t)
+   (toggle model '("bar" "persistent") #t "Persistent" "Keep the bar visible at all times")
+   (toggle model '("bar" "showOnHover") #t "Show on hover"
+           "Reveal the bar when the cursor reaches the screen edge")
+   (drag model '("bar" "dragThreshold") 20 "Pixels dragged before the bar reveals")
+   (section "Components")
+   (component 'workspaces "workspaces" "Workspaces" "Indicators, window icons")
+   (component 'activewindow "web_asset" "Active window" "Title display, popout")
+   (component 'tray "widgets" "Tray" "System tray icons")
+   (component 'status "signal_cellular_alt" "Status icons" "Visible indicators")
+   (component 'clock "schedule" "Clock" "Date, icon, background")
+   (section "Scroll actions")
+   (scroll-action "workspaces" "Workspaces"
+                  "Scroll over the workspace indicator to switch workspaces")
+   (scroll-action "volume" "Volume" "Scroll on the top half of the bar to adjust volume")
+   (scroll-action "brightness" "Brightness"
+                  "Scroll on the bottom half of the bar to adjust brightness")))
+
+(define (component-view model shown)
+  (form
+   #:gap 4
+   (case shown
+     ((workspaces)
+      (list
+       (bar model "workspaces" "activeIndicator" #t "Active indicator")
+       (bar model "workspaces" "occupiedBg" #f "Occupied background")
+       (bar model "workspaces" "showWindows" #t "Show windows"
+            "Show icons of open windows on each workspace")
+       (bar model "workspaces" "showWindowsOnSpecialWorkspaces" #t "Windows on special workspaces")
+       (bar model "workspaces" "perMonitorWorkspaces" #t "Per-monitor workspaces"
+            "Show each monitor's workspaces independently")))
+     ((activewindow)
+      (list
+       (bar model "activeWindow" "compact" #f "Compact")
+       (bar model "activeWindow" "inverted" #f "Inverted")
+       (bar model "activeWindow" "showOnHover" #t "Show on hover"
+            "Only show the active window title while hovering")
+       (bar model "popouts" "activeWindow" #t "Popout on hover"
+            "Show a window details popout when hovering")))
+     ((tray)
+      (list
+       (bar model "tray" "background" #f "Background")
+       (bar model "tray" "recolour" #f "Recolour icons")
+       (bar model "tray" "compact" #f "Compact")
+       (bar model "popouts" "tray" #t "Popout on hover" "Show the tray menu popout when hovering")))
+     ((status)
+      (list
+       (section "Visible icons" #:first? #t)
+       (bar model "status" "showAudio" #f "Speakers")
+       (bar model "status" "showMicrophone" #f "Microphone")
+       (bar model "status" "showKbLayout" #f "Keyboard layout")
+       (bar model "status" "showNetwork" #t "Network")
+       (bar model "status" "showBluetooth" #t "Bluetooth")
+       (bar model "status" "showBattery" #t "Battery")
+       (bar model "status" "showLockStatus" #t "Caps lock")
+       (section "Behaviour")
+       (bar model "popouts" "statusIcons" #t "Popout on hover"
+            "Show a details popout when hovering the status icons")))
+     ((clock)
+      (list
+       (bar model "clock" "background" #f "Background")
+       (bar model "clock" "showDate" #f "Show date")
+       (bar model "clock" "showIcon" #t "Show icon"))))))
+
+(define (launcher-view model)
   (let ((hidden (hidden-sources model))
         (mark (prefix model)))
-    (append
-     (list
-      (kit-section "panels-general" "General" #:first? #t)
-      (kit-toggle "panels-launcher-enabled" "Enabled" (get model '("launcher" "enabled") #t))
-      (kit-section "panels-display" "Display")
-      (kit-stepper "panels-launcher-wallpapers" "Max wallpapers"
-                   (get model '("launcher" "maxWallpapers") 9) #:from 1 #:to 30)
-      (kit-section "panels-behaviour" "Behaviour")
-      (kit-toggle "panels-launcher-dangerous" "Enable dangerous actions"
-                  (get model '("launcher" "enableDangerousActions") #f)
-                  #:subtext "Allow actions that shut down or log out")
-      (kit-section "panels-fuzzy" "Fuzzy search")
-      (kit-toggle "panels-launcher-fuzzy" "Actions"
-                  (get model '("launcher" "useFuzzy" "actions") #f))
-      (kit-section "panels-filtered" "Only show when filtered")
-      (kit-note "panels-filtered-note"
-                (string-append "Hide these sources from general search and the background "
-                               "graph. Select their filter to show them.")))
+    (define (source-toggle label source keyword)
+      (form-toggle label (->bool (member source hidden)) (list 'source source)
+                   #:detail (string-append mark keyword)))
+    (form
+     #:gap 4
+     (section "General" #:first? #t)
+     (toggle model '("launcher" "enabled") #t "Enabled")
+     (section "Display")
+     (setting-stepper (context model) '("launcher" "maxWallpapers") 9 "Max wallpapers"
+                      #:from 1 #:to 30)
+     (section "Behaviour")
+     (toggle model '("launcher" "enableDangerousActions") #f "Enable dangerous actions"
+             "Allow actions that shut down or log out")
+     (section "Fuzzy search")
+     (toggle model '("launcher" "useFuzzy" "actions") #f "Actions")
+     (section "Only show when filtered")
+     (note (string-append "Hide these sources from general search and the background "
+                          "graph. Select their filter to show them."))
      (map (lambda (source)
-            (kit-toggle (string-append "panels-source-" source)
-                        (or (assoc-ref source-labels source) source)
-                        (and (member source hidden) #t)
-                        #:subtext (string-append mark source)))
+            (source-toggle (or (assoc-ref source-labels source) source) source source))
           source-keywords)
-     (list
-      (kit-section "panels-categories" "Application categories")
-      (kit-note "panels-categories-note"
-                (format #f "Hide applications in these categories until you select the category or type its filter, such as ~agames. Category nodes stay available to select." mark)))
+     (section "Application categories")
+     (note (format #f "Hide applications in these categories until you select the category or type its filter, such as ~agames. Category nodes stay available to select." mark))
      (map (lambda (name)
-            (kit-toggle (string-append "panels-category-" name)
-                        (if (equal? name "game") "Games" (string-titlecase name))
-                        (and (member (string-append "category:" name) hidden) #t)
-                        #:subtext (string-append mark (category-keyword name))))
+            (source-toggle (if (equal? name "game") "Games" (string-titlecase name))
+                           (string-append "category:" name) (category-keyword name)))
           (shown-categories model))
-     (list
-      (kit-section "panels-commands" "Commands")
-      (kit-note "panels-commands-note"
-                (string-append "Run named commands from the launcher. "
-                               "Changes are saved in your Burl settings."))
-      (kit-button-row "panels-command-tools"
-                      (kit-button "panels-command-add" "Add command" #:icon "add")))
+     (section "Commands")
+     (note (string-append "Run named commands from the launcher. "
+                          "Changes are saved in your Burl settings."))
+     (button-row (form-button "Add command" '(add) #:glyph "add"))
      (map (lambda (action index)
             (let ((name (string-of action "name"))
-                  (icon (string-of action "icon"))
+                  (glyph (string-of action "icon"))
                   (description (string-of action "description")))
-              (kit-nav (format #f "panels-action-~a" index)
-                       (if (string-null? icon) "terminal" icon)
-                       (if (string-null? name) "Unnamed command" name)
-                       #:status
-                       (string-append mark (keyword-for action)
-                                      (if (flag action "enabled" #t) "" " · disabled")
-                                      (if (string-null? description)
-                                          ""
-                                          (string-append " · " description))))))
+              (form-link (if (string-null? glyph) "terminal" glyph)
+                         (if (string-null? name) "Unnamed command" name)
+                         (list 'edit index)
+                         #:detail
+                         (string-append mark (keyword-for action)
+                                        (if (flag action "enabled" #t) "" " · disabled")
+                                        (if (string-null? description)
+                                            ""
+                                            (string-append " · " description))))))
           (actions model) (iota (length (actions model)))))))
 
-(define (command-nodes model)
-  (let* ((form (form model))
-         (program (editor-text (assoc-ref (form-editors form) "executable")))
-         (internal? (and (member (string-trim-both program) internal-programs) #t))
-         (flag-row (lambda (name label subtext enabled?)
-                     (kit-toggle (string-append "panels-flag-" name) label
-                                 (assoc-ref (form-flags form) name)
-                                 #:subtext subtext #:enabled? enabled?))))
-    (append
-     (map (lambda (entry)
-            (let ((name (car entry)))
-              (kit-field (string-append "panels-field-" name)
-                         (assoc-ref (form-editors form) name)
-                         (equal? name (form-focus form))
-                         (if (and internal? (equal? name "executable"))
-                             "Built-in operation"
-                             (cdr entry))
-                         #:supporting
-                         (cond ((equal? name "executable")
-                                (if internal?
-                                    "Burl handles this operation internally."
-                                    "Program name or absolute path"))
-                               ((equal? name "arguments")
-                                (string-append "Quote arguments containing spaces. Variables, "
-                                               "pipes and substitutions stay literal."))
-                               (else #f)))))
-          form-fields)
-     (list
-      (flag-row "acceptArgs" "Allow extra arguments"
-                (if internal?
-                    "This built-in operation does not accept extra arguments."
-                    "Append text typed after the exact keyword")
-                (not internal?))
-      (flag-row "enabled" "Enabled" #f #t)
-      (flag-row "dangerous" "Requires dangerous actions enabled"
-                "For commands that shut down or log out" #t)
-      (and (form-error form)
-           (kit-note "panels-command-error" (form-error form) #:color (kit-color "error")))
-      (kit-button-row "panels-command-actions"
-                      (kit-button "panels-command-save" "Save" #:icon "save" #:style 'primary)
-                      (kit-button "panels-command-cancel" "Cancel" #:icon "close")
-                      (and (>= (form-index form) 0)
-                           (kit-button "panels-command-delete" "Delete" #:icon "delete"
-                                       #:style 'danger)))))))
+(define (command-view model)
+  (let* ((draft (editing model))
+         (program (editor-text (assoc-ref (form-editors draft) "executable")))
+         (internal? (and (member (string-trim-both program) internal-programs) #t)))
+    (define (field-row entry)
+      (match entry
+        ((name . label)
+         (let ((editor (assoc-ref (form-editors draft) name)))
+           (form-field
+            (if (and internal? (equal? name "executable")) "Built-in operation" label)
+            (editor-text editor)
+            (and (equal? name (form-focus draft)) (editor-cursor editor))
+            (list 'field name)
+            #:detail
+            (cond ((equal? name "executable")
+                   (if internal?
+                       "Burl handles this operation internally."
+                       "Program name or absolute path"))
+                  ((equal? name "arguments")
+                   (string-append "Quote arguments containing spaces. Variables, "
+                                  "pipes and substitutions stay literal."))
+                  (else #f)))))))
+    (define (flag-row name label detail enabled?)
+      (form-toggle label (assoc-ref (form-flags draft) name) (and enabled? (list 'flag name))
+                   #:detail detail))
+    (form
+     #:gap 4
+     (map field-row form-fields)
+     (flag-row "acceptArgs" "Allow extra arguments"
+               (if internal?
+                   "This built-in operation does not accept extra arguments."
+                   "Append text typed after the exact keyword")
+               (not internal?))
+     (flag-row "enabled" "Enabled" #f #t)
+     (flag-row "dangerous" "Requires dangerous actions enabled"
+               "For commands that shut down or log out" #t)
+     (and (form-error draft) (note (form-error draft) #:tone 'danger))
+     (button-row
+      (form-button "Save" '(save) #:glyph "save" #:tone 'primary)
+      (form-button "Cancel" '(cancel) #:glyph "close")
+      (and (>= (form-index draft) 0)
+           (form-button "Delete" '(delete) #:glyph "delete" #:tone 'danger))))))
 
+;; Keyed by view so that the switches of one do not slide into those of the next.
 (define (page-nodes model)
-  (apply kit-column "panels-page-body" `((width . ,(kit-width)) (gap . 4) (shrink . 0))
-         (case (view model)
-           ((main) (main-nodes model))
-           ((launcher) (launcher-nodes model))
-           ((command) (command-nodes model))
-           (else (let ((rows (items model)))
-                   (map (lambda (item index) (item-node model item index))
-                        rows (iota (length rows))))))))
+  (page-view-nodes!
+   (drawing model) page-id
+   (column
+     (each (shown (list (view model)) #:key shown)
+       (case shown
+         ((main) (main-view model))
+         ((sidebar) (sidebar-view model))
+         ((dashboard) (dashboard-view model))
+         ((taskbar) (taskbar-view model))
+         ((launcher) (launcher-view model))
+         ((command) (command-view model))
+         (else (component-view model shown)))))))

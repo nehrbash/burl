@@ -1,6 +1,6 @@
 (use-modules (burl tokens)) (install-tokens!)
 (use-modules (burl panels weather) (hearth ui) (json) (srfi srfi-1))
-(define (check value message) (unless value (error message)))
+(use-modules (view-driver))
 (define (wire value) (json-string->scm (scm->json-string value)))
 
 (define forecast
@@ -29,6 +29,6 @@
             '("Home" "7:10 AM" "45°F" "Light rain" "34° / 46°")))
 (check (weather-ui-message! model (agenda 'null "Location not found")) "failure ignored")
 (check (string-contains (scene) "Location not found") "failure hidden")
-(check (weather-ui-activate! model "weather-retry" send) "retry ignored")
+(check (weather-ui-activate! model (key-of (weather-ui-nodes model) "Retry") send) "retry ignored")
 (check (equal? "weather_refresh" (ui-field (ui-field (car sent) "request") "action")) "retry action")
 (display "Weather UI tests passed\n")

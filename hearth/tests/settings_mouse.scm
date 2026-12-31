@@ -1,0 +1,31 @@
+(use-modules (settings-driver))
+
+(define options
+  '(("accel_profile" . "{\"str\":\"adaptive\"}") ("sensitivity" . "{\"float\":0.1}")
+    ("natural_scroll" . "{\"bool\":false}") ("left_handed" . "{\"bool\":false}")))
+(answer-with!
+ (lambda (argv)
+   (if (and (= (length argv) 4) (equal? (caddr argv) "getoption"))
+       (list #t (assoc-ref options (substring (cadddr argv) (string-length "input:"))))
+       '(#t "ok"))))
+
+(define page (load-page 'mouse))
+(define model (make-page page))
+((page 'page-show!) model send!)
+(settle page model)
+(check (shown? page model "10") "sensitivity is shown in percent")
+(forget-runs!)
+(press! page model "More")
+(settle page model)
+(check (ran? "hyprctl" "eval" "hl.config({ input = { sensitivity = 0.15 } })")
+       "stepper writes the new speed")
+(check (shown? page model "The compositor did not accept the mouse settings.")
+       "an ignored write is reported")
+(check (eq? 'unset (stored "mouse" "sensitivity")) "an ignored write is not saved")
+(press! page model "Natural scrolling")
+(set! options (assoc-set! (map (lambda (e) (cons (car e) (cdr e))) options)
+                          "natural_scroll" "{\"bool\":true}"))
+(settle page model)
+(check (eq? #t (stored "mouse" "natural_scroll")) "an accepted write is saved")
+
+(display "Mouse page tests passed\n")

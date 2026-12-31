@@ -1,13 +1,14 @@
 (define-module (burl panels windowinfo)
   #:declarative? #f
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl hypr-ipc)
   #:use-module (burl panels switcher)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
+  #:use-module (burl panels windowinfo-view)
+  #:use-module (hearth view)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:use-module (srfi srfi-13)
   #:export (make-windowinfo windowinfo-nodes windowinfo-activate! windowinfo-tick!
             windowinfo-message! windowinfo-start! windowinfo-viewport! details-lines))
 
@@ -18,20 +19,20 @@
 (define height-multiplier 7/10)
 
 (define-record-type <windowinfo>
-  (%make-windowinfo address client monitor active-workspace expanded viewport previews
-                    query dispatch send queried)
+  (%make-windowinfo address client monitor active-workspace viewport previews
+                    query dispatch send queried drawing)
   windowinfo?
   (address address)
   (client client set-client!)
   (monitor monitor set-monitor!)
   (active-workspace active-workspace set-active-workspace!)
-  (expanded expanded set-expanded!)
   (viewport viewport set-viewport!)
   (previews previews)
   (query query)
   (dispatch dispatch)
   (send send-proc set-send!)
-  (queried queried set-queried!))
+  (queried queried set-queried!)
+  (drawing drawing))
 
 ;; QUERY answers `j/` requests the way hypr-json does.
 (define (refresh! model)
@@ -56,8 +57,8 @@
 ;; ADDRESS is the window to describe, or #f for the focused one.
 (define* (make-windowinfo address #:key (query hypr-json) (dispatch hypr-dispatch!))
   (let* ((address (or address (field (query "activewindow") "address")))
-         (model (%make-windowinfo address #f #f 1 #f '(1920 . 1080) (make-previews)
-                                  query dispatch #f 0)))
+         (model (%make-windowinfo address #f #f 1 '(1920 . 1080) (make-previews)
+                                  query dispatch #f 0 (make-panel-view))))
     (refresh! model)
     model))
 
@@ -72,7 +73,7 @@
 
 (define (flag? model key) (eq? #t (field (client model) key)))
 
-(define (text model key)
+(define (text-of model key)
   (let ((value (field (client model) key)))
     (cond ((string? value) value)
           ((number? value) (number->string value))
@@ -97,9 +98,9 @@
                (format #f "Monitor: ~a (~a) at ~a, ~a" (field mon "name") (field mon "id")
                        (field mon "x") (field mon "y"))
                "Monitor: unknown"))
-     (list "page_header" 'accent (string-append "Initial title: " (text model "initialTitle")))
-     (list "category" 'text (string-append "Initial class: " (text model "initialClass")))
-     (list "account_tree" 'primary (string-append "Process id: " (text model "pid")))
+     (list "page_header" 'accent (string-append "Initial title: " (text-of model "initialTitle")))
+     (list "category" 'text (string-append "Initial class: " (text-of model "initialClass")))
+     (list "account_tree" 'primary (string-append "Process id: " (text-of model "pid")))
      (list "picture_in_picture_center" 'primary (string-append "Floating: " (yes "floating")))
      (list "gradient" 'text (string-append "Xwayland: " (yes "xwayland")))
      (list "keep" 'primary (string-append "Pinned: " (yes "pinned")))
@@ -114,37 +115,35 @@
 (define (workspace-base model)
   (* 10 (quotient (- (max 1 (active-workspace model)) 1) 10)))
 
-(define (commands model key)
+(define (commands model action)
   (let ((target (and (client model) (string-append "address:" (address model)))))
     (and
      target
      (window-commands 'focus (address model))
-     (cond
-      ((equal? key "winfo-float")
-       (list (list (string-append "hl.dsp.window.float({ window = \"" target "\" })")
-                   (string-append "togglefloating " target))))
-      ((and (equal? key "winfo-pin") (flag? model "floating"))
-       (list (list (string-append "hl.dsp.window.pin({ window = \"" target "\" })")
-                   (string-append "pin " target))))
-      ((equal? key "winfo-kill") (window-commands 'kill (address model)))
-      ((string-prefix? "winfo-ws-" key)
-       (let ((id (string->number (substring key (string-length "winfo-ws-")))))
-         (and (exact-integer? id) (> id 0)
-              (not (equal? id (field (field (client model) "workspace") "id")))
-              (list (list (format #f "hl.dsp.window.move({ window = \"~a\", workspace = \"~a\", follow = true })"
-                                  target id)
-                          (format #f "movetoworkspace ~a,~a" id target))))))
-      (else #f)))))
+     (match action
+       ('float
+        (list (list (string-append "hl.dsp.window.float({ window = \"" target "\" })")
+                    (string-append "togglefloating " target))))
+       ('pin
+        (and (flag? model "floating")
+             (list (list (string-append "hl.dsp.window.pin({ window = \"" target "\" })")
+                         (string-append "pin " target)))))
+       ('kill (window-commands 'kill (address model)))
+       (('move id)
+        (and (not (equal? id (field (field (client model) "workspace") "id")))
+             (list (list (format #f "hl.dsp.window.move({ window = \"~a\", workspace = \"~a\", follow = true })"
+                                 target id)
+                         (format #f "movetoworkspace ~a,~a" id target)))))
+       (_ #f)))))
 
 (define (windowinfo-activate! model key)
-  (cond
-   ((equal? key "winfo-move") (set-expanded! model (not (expanded model))) #t)
-   (else
-    (let ((commands (and (string? key) (commands model key))))
-      (and commands
-           (begin ((dispatch model) commands)
-                  (set-queried! model 0)
-                  #t))))))
+  (panel-view-event! (drawing model) key
+    (lambda (action _)
+      (let ((commands (commands model action)))
+        (and commands
+             (begin ((dispatch model) commands)
+                    (set-queried! model 0)
+                    #t))))))
 
 ;;; Preview
 
@@ -192,107 +191,56 @@
 
 ;;; Scene
 
-(define (icon-line key icon tint label)
-  (layout-row key '((gap . 12) (align . "center") (padding . #(0 16 0 16)))
-    (list (glyph-node (string-append key "-icon") icon "•" #:color (theme-color tint)))
-    (layout-text (string-append key "-text") label #:style '((grow . 1) (min_width . 0)))))
-
 (define (preview-column model width height)
-  (let ((image (and (client model)
-                    (previews-image (previews model) "window" (identifier model)))))
-    (layout-column "winfo-preview-column"
-                   `((width . ,(+ width 32)) (gap . 12) (align . "center") (justify . "between"))
-      (layout-column "winfo-preview"
-                     `((width . ,width) (height . ,(- height 40)) (align . "center")
-                       (justify . "center") (gap . 8))
-        (layout-fill "winfo-preview-bg" (theme-color 'surface-raised))
+  (let ((shot (and (client model)
+                   (previews-image (previews model) "window" (identifier model)))))
+    (column #:width (+ width 32) #:gap 12 #:align "center" #:justify "between"
+      (column #:width width #:height (- height 40) #:align "center" #:justify "center" #:gap 8
+              #:fill 'surface-raised #:radius 14
         (cond
-         (image
-          (let ((size (fit-size (assq-ref image 'width) (assq-ref image 'height)
-                                width (- height 40))))
-            (list (car (layout-image "winfo-preview-image" (preview-source image)
-                                     #:style `((width . ,(car size)) (height . ,(cdr size))
-                                               (self . "center")))))))
+         (shot
+          (let ((size (fit-size (assq-ref shot 'width) (assq-ref shot 'height) width (- height 40))))
+            (image (preview-source shot) #:width (car size) #:height (cdr size) #:self "center")))
          ((not (client model))
-          (append
-           (list (glyph-node "winfo-empty-icon" "web_asset_off" "No window" #:size 72
-                             #:color (theme-color 'text-muted)))
-           (layout-text "winfo-empty" "No active client" #:size (theme-font-size 'extra-large)
-                        #:color (theme-color 'text-muted))
-           (layout-text "winfo-empty-hint" "Try switching to a window"
-                        #:size (theme-font-size 'large) #:color (theme-color 'text-muted))))
-         (else '())))
-      (layout-text "winfo-label"
-                   (if (client model)
-                       (format #f "~a on monitor ~a at ~a, ~a" (text model "title")
-                               (or (field (monitor model) "name") "unknown")
-                               (car (pair-of model "at")) (cdr (pair-of model "at")))
-                       "No active client")
-                   #:style `((max_width . ,width))))))
+          (list (icon "web_asset_off" #:size 72 #:tone 'text-muted)
+                (text "No active client" #:size 'extra-large #:tone 'text-muted)
+                (text "Try switching to a window" #:size 'large #:tone 'text-muted)))
+         (else #f)))
+      (text (if (client model)
+                (format #f "~a on monitor ~a at ~a, ~a" (text-of model "title")
+                        (or (field (monitor model) "name") "unknown")
+                        (car (pair-of model "at")) (cdr (pair-of model "at")))
+                "No active client")
+            #:max-width width))))
 
 (define (details-column model)
-  (layout-column "winfo-details" '((gap . 8) (padding . #(24 0 16 0)) (grow . 1))
-    (layout-fill "winfo-details-bg" (theme-color 'surface-raised))
-    (layout-text "winfo-title" (if (client model) (text model "title") "No active client")
-                 #:size (theme-font-size 'large) #:overflow "wrap"
-                 #:style '((self . "center") (max_width . 468)))
-    (layout-text "winfo-class" (if (client model) (text model "class") "No active client")
-                 #:color (theme-color 'accent) #:size (theme-font-size 'large)
-                 #:style '((self . "center")))
-    (layout-row "winfo-rule" '((padding . #(0 32 0 32)))
-      (layout-row "winfo-rule-line" '((height . 1) (grow . 1))
-        (layout-fill "winfo-rule-fill" (theme-color 'primary))))
-    (if (client model)
-        (apply append
-               (map (lambda (line index)
-                      (icon-line (format #f "winfo-detail-~a" index)
-                                 (car line) (cadr line) (caddr line)))
-                    (details-lines model) (iota (length (details-lines model)))))
-        '())))
-
-(define (button key label style enabled?)
-  (layout-button key label enabled? style #:layout '((grow . 1))))
-
-(define (buttons-column model)
-  (let ((base (workspace-base model))
-        (current (field (field (client model) "workspace") "id"))
-        (floating? (flag? model "floating")))
-    (layout-column "winfo-buttons" '((gap . 8) (padding . 16) (shrink . 0))
-      (layout-fill "winfo-buttons-bg" (theme-color 'surface-raised))
-      (layout-row "winfo-move-row" '((gap . 12) (align . "center"))
-        (layout-text "winfo-move-label" "Move to workspace" #:style '((grow . 1)))
-        (layout-button "winfo-move" (if (expanded model) "v" ">") #t 'primary))
-      (and (expanded model)
-           (apply layout-column "winfo-workspaces" '((gap . 8))
-                  (map (lambda (row)
-                         (apply layout-row (format #f "winfo-workspace-row-~a" row) '((gap . 8))
-                                (map (lambda (column)
-                                       (let ((id (+ base 1 (* 5 row) column)))
-                                         (button (format #f "winfo-ws-~a" id) (number->string id)
-                                                 (if (equal? id current) 'surface 'primary-soft)
-                                                 (and (client model) (not (equal? id current))))))
-                                     (iota 5))))
-                       (iota 2))))
-      (layout-row "winfo-actions" '((gap . 8))
-        (button "winfo-float" (if floating? "Tile" "Float") 'primary-soft (and (client model) #t))
-        (and floating?
-             (button "winfo-pin" (if (flag? model "pinned") "Unpin" "Pin") 'primary-soft #t))
-        (button "winfo-kill" "Kill" 'danger (and (client model) #t))))))
+  (column #:gap 8 #:pad #(24 0 16 0) #:grow 1 #:fill 'surface-raised #:radius 14
+    (text (if (client model) (text-of model "title") "No active client")
+          #:size 'large #:overflow "wrap" #:self "center" #:max-width 468)
+    (text (if (client model) (text-of model "class") "No active client")
+          #:tone 'accent #:size 'large #:self "center")
+    (row #:pad #(0 32 0 32)
+      (row #:height 1 #:grow 1 #:fill 'primary))
+    (and (client model)
+         (map (match-lambda
+                ((glyph tone label)
+                 (row #:gap 12 #:align "center" #:pad #(0 16 0 16)
+                   (icon glyph #:tone tone)
+                   (text label #:grow 1 #:min-width 0))))
+              (details-lines model)))))
 
 (define (windowinfo-nodes model)
   (call-with-values (lambda () (geometry model))
     (lambda (panel-height width height)
-      (list->vector
-       (cons
-        `((key . "winfo-focus") (parent . "winfo-panel") (kind . "rect")
-          (bounds . #(0 0 1 1)) (color . #(0 0 0 0)) (input . #t) (autofocus . #t))
-        (layout-row "winfo-panel"
-                    `((width . ,(+ width 32 details-width 44)) (height . ,panel-height)
-                      (padding . 16) (gap . 12))
+      (panel-view-nodes! (drawing model) "winfo-panel"
+        (row #:width (+ width 32 details-width 44) #:height panel-height #:pad 16 #:gap 12
           (preview-column model width height)
-          (layout-column "winfo-side" `((width . ,details-width) (gap . 12))
+          (column #:width details-width #:gap 12
             (details-column model)
-            (buttons-column model))))))))
+            (window-controls (workspace-base model)
+                             (field (field (client model) "workspace") "id")
+                             (->bool (client model)) (flag? model "floating")
+                             (flag? model "pinned"))))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

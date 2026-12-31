@@ -1,0 +1,36 @@
+(use-modules (settings-driver) (json) (srfi srfi-1))
+
+(define (wire value) (json-string->scm (scm->json-string value)))
+(define (audio-node id kind name)
+  `((id . ,id) (serial . ,(+ 100 id)) (device_id . null) (kind . ,kind) (name . ,name)
+    (description . ,name) (application_name . null) (state . "idle") (ready . #t)
+    (channels . #(3 4)) (channel_volumes_linear . #(0.125 0.125)) (mute . #f)
+    (capabilities . ((volume . #t) (mute . #t) (default . ,(not (equal? kind "playback")))))))
+
+(define page (load-page 'audio))
+(define model (make-page page))
+((page 'page-message!)
+ model "audio"
+ (wire `((version . 1) (service . "pipewire") (status . "available") (observed_at_ms . 1)
+         (error . null)
+         (state . ((session . "s") (core_cookie . 1) (devices . #())
+                   (defaults . ((sink . "speakers") (source . "mic")
+                                (configured_sink . null) (configured_source . null)))
+                   (nodes . ,(vector (audio-node 1 "sink" "speakers")
+                                     (audio-node 2 "source" "mic")
+                                     (audio-node 6 "playback" "player")))))))
+ send!)
+
+(check (shown? page model "player") "a playing app is listed")
+(check (shown? page model "Output") "with an output picker")
+(press! page model "Muted")
+(define (request) (assq-ref (cdar sent) 'request))
+(check (and (equal? "audio" (caar sent)) (equal? "mute" (assq-ref (assq-ref (request) 'action) 'action)))
+       "mute reaches the audio worker")
+
+((page 'page-hide!) model send!)
+(forget-runs!)
+((page 'page-tick!) model 1000000)
+(check (null? ran) "hidden pages start no programs")
+
+(display "Audio page tests passed\n")

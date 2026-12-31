@@ -2,16 +2,15 @@
   #:declarative? #f
   #:use-module (burl agenda-worker)
   #:use-module (burl panel-kit)
-  #:use-module ((burl panels calendar)
-                #:select (field-of vector-items icon-node pill-button card))
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
+  #:use-module (burl panel-view)
+  #:use-module ((burl panels calendar) #:select (field-of vector-items chip))
+  #:use-module (hearth view)
+  #:use-module ((hearth components) #:select (panel-body caption))
   #:use-module (ice-9 match)
-  #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (weather-icon-name temperature-text weather-clock
             make-weather-ui weather-ui-message! weather-ui-activate! weather-ui-tick!
-            weather-ui-nodes weather-view-nodes))
+            weather-ui-nodes))
 
 (define (finite-number? value) (and (real? value) (finite? value)))
 (define field field-of)
@@ -47,109 +46,85 @@
   (let ((ms (iso->ms date)))
     (if ms (strftime format-string (localtime (quotient ms 1000))) "")))
 
-(define (size name) (theme-font-size name))
-(define (muted) (theme-color 'text-muted))
-(define (surface) (theme-color 'surface-raised))
+(define (stat glyph size tone label value . gap)
+  (row #:gap (if (pair? gap) (car gap) 8) #:align "center" #:shrink 0
+    (icon glyph #:size size #:tone tone)
+    (column (caption label) (text value))))
 
-(define (icon-or-text key name pixels color fallback)
-  (or (icon-node key name pixels color)
-      (layout-text key fallback #:size (size 'smaller) #:color color #:overflow "wrap")))
-
-(define (sun-stat key icon label value)
-  (layout-row key '((gap . 8) (align . "center") (shrink . 0))
-    (icon-node (string-append key "-icon") icon 32 (theme-color 'accent))
-    (layout-column (string-append key "-text") '()
-      (layout-text (string-append key "-label") label #:size (size 'smaller) #:color (muted))
-      (layout-text (string-append key "-value") value #:size (size 'normal)))))
-
-(define (detail key icon label value)
-  (card key (surface) '((grow . 1) (basis . 0) (height . 60) (justify . "center") (align . "center"))
-    (layout-row (string-append key "-row") '((gap . 12) (align . "center"))
-      (icon-node (string-append key "-icon") icon 24 (theme-color 'primary))
-      (layout-column (string-append key "-text") '()
-        (layout-text (string-append key "-label") label #:size (size 'smaller) #:color (muted))
-        (layout-text (string-append key "-value") value #:size (size 'normal))))))
+(define (detail glyph label value)
+  (column #:grow 1 #:basis 0 #:height 60 #:justify "center" #:align "center"
+          #:fill 'surface-raised #:radius 14
+    (stat glyph 24 'primary label value 12)))
 
 (define (day-card day index unit)
-  (let ((key (format #f "weather-day-~a" index)))
-    (card key (surface) '((grow . 1) (basis . 0) (align . "center") (gap . 8) (padding . #(12 4 12 4)))
-      (layout-text (string-append key "-name")
-                   (if (= index 0) "Today" (day-label (field day "date") "%a"))
-                   #:size (size 'larger) #:color (theme-color 'primary))
-      (layout-text (string-append key "-date") (day-label (field day "date") "%b %-d")
-                   #:size (size 'smaller) #:color (muted))
-      (icon-or-text (string-append key "-icon") (weather-icon-name (field day "code")) 36
-                    (theme-color 'accent) (weather-description (field day "code")))
-      (layout-text (string-append key "-range")
-                   (string-append (temperature-text (field day "min") unit) " / "
-                                  (temperature-text (field day "max") unit))
-                   #:size (size 'normal) #:color (theme-color 'accent)))))
+  (column #:grow 1 #:basis 0 #:align "center" #:gap 8 #:pad #(12 4 12 4)
+          #:fill 'surface-raised #:radius 14
+    (text (if (= index 0) "Today" (day-label (field day "date") "%a"))
+          #:size 'larger #:tone 'primary)
+    (caption (day-label (field day "date") "%b %-d"))
+    (icon (weather-icon-name (field day "code")) #:size 36 #:tone 'accent)
+    (text (temperature-text (field day "min") unit) " / "
+          (temperature-text (field day "max") unit)
+          #:tone 'accent)))
 
-;; The tab for STATE, the agenda worker's state or #f.
-(define (weather-view-nodes state now-ms)
+;; STATE is the agenda worker's state or #f.
+(define (weather-view state now-ms)
   (let* ((weather (field-of state "weather"))
          (weather (and (pair? weather) weather))
          (failure (field-of state "weather_error"))
          (unit (or (field-of state "unit") "C"))
          (twelve-hour? (eq? #t (field-of state "twelve_hour")))
          (current (field-of weather "current"))
-         (code (field-of current "code"))
          (wind (field-of current "wind_kmh"))
          (degree (lambda (value)
                    (string-append (temperature-text value unit) unit))))
-    (layout-column "weather-view" '((gap . 12))
-      (layout-row "weather-header" '((align . "center") (gap . 20))
-        (layout-column "weather-place" '((gap . 4) (grow . 1) (basis . 0))
-          (layout-text "weather-city" (if weather (field weather "city") "Loading...")
-                       #:size (size 'extra-large))
-          (layout-text "weather-date"
-                       (strftime "%A, %B %-d" (localtime (quotient now-ms 1000)))
-                       #:size (size 'smaller) #:color (muted)))
-        (sun-stat "weather-sunrise" "wb_twilight" "Sunrise"
-                  (weather-clock (field-of weather "sunrise") twelve-hour?))
-        (sun-stat "weather-sunset" "bedtime" "Sunset"
-                  (weather-clock (field-of weather "sunset") twelve-hour?)))
+    (column #:gap 12
+      (row #:align "center" #:gap 20
+        (column #:gap 4 #:grow 1 #:basis 0
+          (text (if weather (field weather "city") "Loading...") #:size 'extra-large)
+          (caption (strftime "%A, %B %-d" (localtime (quotient now-ms 1000)))))
+        (stat "wb_twilight" 32 'accent "Sunrise"
+              (weather-clock (field-of weather "sunrise") twelve-hour?))
+        (stat "bedtime" 32 'accent "Sunset"
+              (weather-clock (field-of weather "sunset") twelve-hour?)))
       (and (string? failure)
-           (layout-row "weather-failure" '((gap . 12) (align . "center"))
-             (layout-text "weather-error" failure #:color (theme-color 'danger) #:overflow "wrap"
-                          #:style '((grow . 1) (basis . 0)))
-             (pill-button "weather-retry" #:label "Retry")))
-      (card "weather-now" (surface) '((align . "center") (padding . 12))
-        (layout-row "weather-now-row" '((gap . 24) (align . "center"))
-          (icon-or-text "weather-now-icon" (if weather (weather-icon-name code) "cloud_alert") 96
-                        (theme-color 'accent) "")
-          (layout-column "weather-now-text" '()
-            (layout-text "weather-temperature"
-                         (degree (field-of current "temperature"))
-                         #:size 56 #:color (theme-color 'primary) #:overflow "clip")
-            (layout-text "weather-description"
-                         (if weather (field current "description") "No weather")
-                         #:size (size 'larger) #:color (muted)))))
-      (layout-row "weather-details" '((gap . 12))
-        (detail "weather-humidity" "water_drop" "Humidity"
+           (row #:gap 12 #:align "center"
+             (text failure #:tone 'danger #:overflow "wrap" #:grow 1 #:basis 0)
+             (chip "Retry" 'retry)))
+      (column #:align "center" #:pad 12 #:fill 'surface-raised #:radius 14
+        (row #:gap 24 #:align "center"
+          (icon (if weather (weather-icon-name (field current "code")) "cloud_alert")
+                #:size 96 #:tone 'accent)
+          (column
+            (text (degree (field-of current "temperature"))
+                  #:size 56 #:tone 'primary #:overflow "clip")
+            (text (if weather (field current "description") "No weather")
+                  #:size 'larger #:tone 'text-muted))))
+      (row #:gap 12
+        (detail "water_drop" "Humidity"
                 (format #f "~a%" (if weather (round-half-up (field current "humidity")) 0)))
-        (detail "weather-feels" "thermostat" "Feels Like" (degree (field-of current "apparent")))
-        (detail "weather-wind" "air" "Wind"
+        (detail "thermostat" "Feels Like" (degree (field-of current "apparent")))
+        (detail "air" "Wind"
                 (if (and (real? wind) (not (zero? wind))) (format #f "~a km/h" wind) "--")))
-      (and weather
-           (layout-text "weather-forecast-title" "7-Day Forecast" #:size (size 'larger)))
+      (and weather (text "7-Day Forecast" #:size 'larger))
       (and weather
            (let ((days (vector-items (field weather "days"))))
-             (apply layout-row "weather-days" '((gap . 12))
-                    (map (lambda (day index) (day-card day index unit))
-                         days (iota (length days)))))))))
+             (row #:gap 12
+               (map (lambda (day index) (day-card day index unit))
+                    days (iota (length days)))))))))
 
 ;;; The weather panel
 
 (define-record-type <weather-ui>
-  (%make-weather-ui client now closed?)
+  (%make-weather-ui client now drawing closed?)
   weather-ui?
   (client client)
   (now now set-now!)
+  (drawing drawing)
   (closed? closed? set-closed!))
 
 (define* (make-weather-ui #:optional (now-ms (panel-wall-ms)))
-  (%make-weather-ui (make-agenda-client) now-ms #f))
+  (%make-weather-ui (make-agenda-client) now-ms (make-panel-view) #f))
 
 (define (weather-ui-message! model message)
   (agenda-client-message! (client model) message))
@@ -162,20 +137,19 @@
     changed?))
 
 (define (weather-ui-activate! model key send)
-  (and (equal? key "weather-retry")
-       (agenda-client-request! (client model) send '((action . "weather_refresh")))
-       #t))
+  (panel-view-event!
+   (drawing model) key
+   (lambda (action _message)
+     (match action
+       ('retry (and (agenda-client-request! (client model) send '((action . "weather_refresh")))
+                    #t))))))
 
 (define (weather-ui-nodes model)
-  (list->vector
-   (cons `((key . "weather-focus") (parent . "weather-panel") (kind . "rect")
-           (bounds . #(0 0 1 1)) (color . ,(theme-color 'surface)) (input . #t) (autofocus . #t))
-         (layout-column "weather-panel" '((width . 840) (padding . 26) (gap . 12))
-           (let ((problem (agenda-client-error (client model))))
-             (and problem
-                  (layout-text "weather-status" problem #:color (theme-color 'danger)
-                               #:overflow "wrap")))
-           (weather-view-nodes (agenda-client-state (client model)) (now model))))))
+  (let ((problem (agenda-client-error (client model))))
+    (panel-view-nodes! (drawing model) "weather-panel"
+      (panel-body 840 #:gap 12
+        (and problem (text problem #:tone 'danger #:overflow "wrap"))
+        (weather-view (agenda-client-state (client model)) (now model))))))
 
 ;;; Panel hooks for (hearth panel-host)
 

@@ -1,12 +1,12 @@
 (define-module (burl panels clockin)
   #:declarative? #f
-  #:use-module (burl icons)
   #:use-module (burl panel-kit)
+  #:use-module (burl panel-view)
   #:use-module (burl tabs)
   #:use-module (burl task-nudge)
   #:use-module (burl tasks-worker)
-  #:use-module (hearth controls)
   #:use-module (hearth theme)
+  #:use-module (hearth view)
   #:use-module (text-editor)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
@@ -31,7 +31,7 @@
 (define-record-type <clockin>
   (%make-clockin state search add active selected scroll-top scroll-id pending error
                  report report-loading report-error fetched sequence signals closed
-                 width height shown defer)
+                 width height shown defer drawing)
   clockin?
   (state model-state set-state!)
   (search search set-search!)
@@ -52,7 +52,8 @@
   (width width set-width!)
   (height height set-height!)
   (shown shown set-shown!)
-  (defer defer set-defer!))
+  (defer defer set-defer!)
+  (drawing drawing))
 
 ;; (burl task-nudge) looks these up at run time, which a record accessor, being
 ;; syntax, does not survive.
@@ -60,13 +61,13 @@
 (define (clockin-set-defer! model minutes) (set-defer! model minutes))
 
 (define (make-clockin)
-  (%make-clockin #f (make-text-editor) (make-text-editor) "clockin-search" 0 0 0 #f #f
-                 '() #f #f #f 0 '() #f 1920 1080 #f (read-defer-minutes)))
+  (%make-clockin #f (make-text-editor) (make-text-editor) 'search 0 0 0 #f #f
+                 '() #f #f #f 0 '() #f 1920 1080 #f (read-defer-minutes) (make-panel-view)))
 
 (define (clockin-reset! model)
   (set-search! model (make-text-editor))
   (set-add-editor! model (make-text-editor))
-  (set-active! model "clockin-search")
+  (set-active! model 'search)
   (set-selected! model 0)
   (set-scroll-top! model 0)
   (set-error! model #f)
@@ -199,8 +200,30 @@
             (not (equal? state (clockin-snapshot model)))
             (apply-snapshot! model state send!))))))
 
-(define (row-index key)
-  (and (string-prefix? "clockin-task-" key) (string->number (substring key 13))))
+(define (perform model action send!)
+  (match action
+    ((or 'search 'add) (set-active! model action) #t)
+    ('backdrop (and (not (on-break? model)) (dismiss! model)))
+    (('pick index)
+     (and (< index (length (clockin-matching model)))
+          (begin (set-selected! model index) (choose! model send!))))
+    ('submit (choose! model send!))
+    ('clock-out (request! model send! "clock-out") #t)
+    ('defer (dismiss! model))
+    ('stop-reminders
+     (when (snapshot-reminders? (clockin-snapshot model))
+       (request! model send! "toggle-clock-in-reminders"))
+     (signal! model 'stop-reminders)
+     (set-closed! model #t)
+     #t)
+    ('stop-break
+     (signal! model 'break-dismissed)
+     (request! model send! "stop-pomodoro")
+     #t)
+    ('restart (end-break! model send!))
+    (('toggle name) (request! model send! name) #t)
+    (('filter filter) (request! model send! "set-filter" (cons 'filter filter)) #t)
+    (_ #f)))
 
 (define (panel-activate! model key send!)
   (let ((outcome (clockin-activate! model key send!)))
@@ -208,35 +231,12 @@
     outcome))
 
 (define (clockin-activate! model key send!)
-  (cond
-   ((not (string? key)) #f)
-   ((member key '("clockin-search" "clockin-add")) (set-active! model key) #t)
-   ((equal? key "clockin-backdrop") (and (not (on-break? model)) (dismiss! model)))
-   ((row-index key)
-    => (lambda (index)
-         (and (< index (length (clockin-matching model)))
-              (begin (set-selected! model index) (choose! model send!)))))
-   ((equal? key "clockin-submit") (choose! model send!))
-   ((equal? key "clockin-clock-out") (request! model send! "clock-out") #t)
-   ((equal? key "clockin-defer") (dismiss! model))
-   ((equal? key "clockin-stop-reminders")
-    (when (snapshot-reminders? (clockin-snapshot model))
-      (request! model send! "toggle-clock-in-reminders"))
-    (signal! model 'stop-reminders)
-    (set-closed! model #t)
-    #t)
-   ((equal? key "clockin-stop-break")
-    (signal! model 'break-dismissed)
-    (request! model send! "stop-pomodoro")
-    #t)
-   ((equal? key "clockin-restart") (end-break! model send!))
-   ((equal? key "clockin-pref-pomodoro") (request! model send! "toggle-pomodoro-on-clock-in") #t)
-   ((equal? key "clockin-pref-reminders") (request! model send! "toggle-clock-in-reminders") #t)
-   ((member key '("clockin-filter-work" "clockin-filter-personal"))
-    (request! model send! "set-filter"
-              (cons 'filter (if (equal? key "clockin-filter-work") "@work" "@personal")))
-    #t)
-   (else #f)))
+  (let ((action (match key
+                  ;; The tab strip's keys are its own.
+                  ("clockin-filter-work" '(filter "@work"))
+                  ("clockin-filter-personal" '(filter "@personal"))
+                  (_ (panel-view-action (drawing model) key)))))
+    (and action (perform model action send!))))
 
 (define (move-selection! model delta)
   (and (not (on-break? model))
@@ -252,7 +252,7 @@
 
 (define (edit! model change)
   (and (not (on-break? model))
-       (let* ((searching? (equal? (active model) "clockin-search"))
+       (let* ((searching? (eq? (active model) 'search))
               (editor (if searching? (search model) (add-editor model)))
               (before (editor-text editor)))
          (and (change editor)
@@ -266,8 +266,8 @@
 (define (clockin-input! model message send!)
   (let ((event (task-field message "event"))
         (name (task-field message "name"))
-        (key (task-field message "key")))
-    (when (member key '("clockin-search" "clockin-add")) (set-active! model key))
+        (field (panel-view-action (drawing model) (task-field message "key"))))
+    (when (memq field '(search add)) (set-active! model field))
     (cond
      ((equal? event "text")
       (let ((value (task-field message "text")))
@@ -281,7 +281,7 @@
      ((equal? name "Up") (move-selection! model -1))
      ((equal? name "Down") (move-selection! model 1))
      ((equal? name "Return")
-      (if (equal? (active model) "clockin-add")
+      (if (eq? (active model) 'add)
           (submit-new-task! model send!)
           (choose! model send!)))
      (else (edit! model (lambda (editor) (editor-key! editor message)))))))
@@ -304,31 +304,12 @@
 
 ;;; Scene
 
-(define (linear v)
-  (if (<= v 0.04045) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4)))
-(define (with-alpha color alpha)
-  (vector (vector-ref color 0) (vector-ref color 1) (vector-ref color 2) alpha))
-(define clear #(0.0 0.0 0.0 0.0))
-(define selected-fill
-  (vector (linear (/ 61 255.0)) (linear (/ 71 255.0)) (linear (/ 91 255.0)) 1.0))
-
-(define (size name) (theme-font-size name))
-
-(define* (label key text #:key (size (size 'normal)) (color (theme-color 'text))
-                (style '()) (overflow "ellipsis") (family #f) (spacing #f))
-  (let ((node (car (layout-text key text #:size size #:color color #:style style
-                                #:overflow overflow))))
-    (list (append node
-                  (if family `((font_family . ,family)) '())
-                  (if spacing `((letter_spacing . ,spacing)) '())))))
-
-(define (icon key name fallback color)
-  (let ((glyph (false-if-exception (icon-text name))))
-    (label key (or glyph fallback) #:size 18 #:color color #:family (and glyph (icon-family #f))
-           #:style '((shrink . 0)))))
-
-(define (button key caption enabled? style)
-  (layout-button key caption enabled? style #:text-size (size 'larger)))
+(define* (action-button caption action #:optional (tone 'surface-raised) #:key autofocus)
+  (row #:press action #:autofocus autofocus #:fill tone #:hover tone #:focus 'accent
+       #:lift (and action 1) #:radius 999 #:pad #(8 16 8 16) #:align "center"
+       #:justify "center" #:shrink 0
+    (text caption #:size 'larger #:focus 'background
+          #:tone (cond ((eq? tone 'primary) 'on-primary) (action 'text) (else 'text-muted)))))
 
 (define (header model now)
   (let* ((state (clockin-snapshot model))
@@ -337,73 +318,59 @@
          (brass (theme-color 'primary))
          (break? (on-break? model))
          (remaining (countdown-text (live-remaining state now))))
-    (layout-row "clockin-header" '((gap . 16) (align . "center"))
-      (apply layout-column "clockin-dial"
-             '((width . 92) (height . 92) (shrink . 0) (justify . "center") (align . "center"))
-             (append
-              (map list (seal-nodes "clockin-seal" 0 0 92 brass 0.5))
-              (map list (progress-nodes "clockin-progress" 0 0 92 8 2 (ring-value state now)
-                                        (if break? (theme-color 'accent) brass)
-                                        (with-alpha brass 0.12)))
-              (list (label "clockin-time" (if enabled? remaining "FOCUS")
-                           #:size (if enabled? 20 13) #:family "Iosevka"))))
-      (layout-column "clockin-heading" '((gap . 6) (grow . 1) (basis . 0))
-        (label "clockin-kicker" (if break? "REST & REFLECT" "CHOOSE YOUR TASK")
-               #:size (size 'smaller) #:color brass #:spacing 2)
-        (label "clockin-title" (cond (break? "Take a break")
-                                     ((snapshot-clocked-in? state) "Switch your focus")
-                                     (else "Begin a focus session"))
-               #:size 24 #:overflow "wrap")
-        (label "clockin-subtitle"
-               (cond (break? (format #f "Relax your hands. ~a remaining." remaining))
-                     ((snapshot-clocked-in? state)
-                      (format #f "Current: ~a" (or (task-field pomodoro "task") "")))
-                     (else "Search tasks or projects, then press Enter to clock in."))
-               #:color (theme-color 'text-muted))))))
+    (row #:gap 16 #:align "center"
+      (column #:width 92 #:height 92 #:shrink 0 #:justify "center" #:align "center"
+        (embed (append (seal-nodes "clockin-seal" 0 0 92 brass 0.5)
+                       (progress-nodes "clockin-progress" 0 0 92 8 2 (ring-value state now)
+                                       (if break? (theme-color 'accent) brass)
+                                       (vector (vector-ref brass 0) (vector-ref brass 1)
+                                               (vector-ref brass 2) 0.12)))
+               #:at #(0 0) #:width 92 #:height 92)
+        (text (if enabled? remaining "FOCUS") #:size (if enabled? 20 13) #:family "Iosevka"))
+      (column #:gap 6 #:grow 1 #:basis 0
+        (text (if break? "REST & REFLECT" "CHOOSE YOUR TASK")
+              #:size 'smaller #:tone 'primary #:spacing 2)
+        (text (cond (break? "Take a break")
+                    ((snapshot-clocked-in? state) "Switch your focus")
+                    (else "Begin a focus session"))
+              #:size 24 #:overflow "wrap")
+        (text (cond (break? (format #f "Relax your hands. ~a remaining." remaining))
+                    ((snapshot-clocked-in? state)
+                     (format #f "Current: ~a" (or (task-field pomodoro "task") "")))
+                    (else "Search tasks or projects, then press Enter to clock in."))
+              #:tone 'text-muted)))))
 
 (define (caret editor)
   (let ((text (editor-text editor)) (at (editor-cursor editor)))
     (string-append (substring text 0 at) "▏" (substring text at))))
 
-(define* (field-nodes model key editor icon-name fallback placeholder #:key autofocus?)
-  (let* ((active? (equal? (active model) key))
-         (empty? (string-null? (editor-text editor)))
-         (nodes (layout-row key '((gap . 8) (align . "center") (padding . #(10 14 10 14)) (shrink . 0))
-                  (layout-fill (string-append key "-bg") (theme-color 'surface-raised))
-                  (icon (string-append key "-icon") icon-name fallback (theme-color 'primary))
-                  (label (string-append key "-text")
-                         (cond ((not empty?) (if active? (caret editor) (editor-text editor)))
-                               (active? (string-append "▏" placeholder))
-                               (else placeholder))
-                         #:color (theme-color (if empty? 'text-muted 'text))
-                         #:size (size 'larger) #:style '((grow . 1) (basis . 0))))))
-    (cons (append (car nodes) `((input . #t) ,@(if autofocus? '((autofocus . #t)) '())))
-          (cdr nodes))))
+(define (field model name editor glyph placeholder)
+  (let ((active? (eq? (active model) name))
+        (empty? (string-null? (editor-text editor))))
+    (row #:input name #:autofocus (eq? name 'search) #:gap 8 #:align "center"
+         #:pad #(10 14 10 14) #:shrink 0 #:fill 'surface-raised #:radius 14
+      (icon glyph #:tone 'primary)
+      (text (cond ((not empty?) (if active? (caret editor) (editor-text editor)))
+                  (active? (string-append "▏" placeholder))
+                  (else placeholder))
+            #:tone (if empty? 'text-muted 'text) #:size 'larger #:grow 1 #:basis 0))))
 
 (define (task-row task index selected?)
-  (let* ((key (format #f "clockin-task-~a" index))
-         (sub (lambda (suffix) (string-append key suffix)))
-         (tags (task-field task "tags"))
+  (let* ((tags (task-field task "tags"))
          (detail (string-join
                   (filter (lambda (s) (and (string? s) (not (string-null? s))))
                           (cons (task-field task "project")
                                 (if (vector? tags) (vector->list tags) '())))
                   " · ")))
-    (layout-row (sub "-row")
-      `((gap . 14) (align . "center") (padding . #(6 11 6 11)) (height . ,row-height) (shrink . 0))
-      (list `((key . ,key) (kind . "rect") (order . -1) (input . #t) (input_role . "button")
-              (color . ,(if selected? selected-fill clear))
-              (states . ((hover . ((color . ,(if selected? selected-fill
-                                                 (theme-color 'surface-raised)))))
-                         (focus . ((color . ,selected-fill)))))
-              (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))))
-      (label (sub "-state") (or (task-field task "state") "") #:size (size 'small)
-             #:color (theme-color 'primary) #:style '((width . 64) (shrink . 0)))
-      (layout-column (sub "-info") '((gap . 4) (grow . 1) (basis . 0))
-        (label (sub "-title") (or (task-field task "title") "") #:size (size 'larger))
-        (and (not (string-null? detail))
-             (label (sub "-detail") detail #:color (theme-color 'text-muted))))
-      (icon (sub "-play") "play_arrow" "▶" (theme-color 'primary)))))
+    (row #:press (list 'pick index) #:gap 14 #:align "center" #:pad #(6 11 6 11)
+         #:height row-height #:shrink 0 #:radius 14
+         #:fill (and selected? 'row-selected)
+         #:hover (if selected? 'row-selected 'surface-raised) #:focus 'row-selected
+      (text (or (task-field task "state") "") #:size 'small #:tone 'primary #:width 64 #:shrink 0)
+      (column #:gap 4 #:grow 1 #:basis 0
+        (text (or (task-field task "title") "") #:size 'larger)
+        (and (not (string-null? detail)) (text detail #:tone 'text-muted)))
+      (icon "play_arrow" #:tone 'primary))))
 
 (define (card-width model) (max 320 (min 840 (- (width model) 48))))
 (define (card-height model)
@@ -415,24 +382,18 @@
   (let* ((matching (clockin-matching model))
          (rows (take matching (min max-rows (length matching))))
          (filter-name (or (task-field (clockin-snapshot model) "filter") "@work")))
-    (with-scroll
-     (apply layout-scroll "clockin-list" `((gap . ,row-gap) (height . ,(list-height model)))
-            (append
-             (map (lambda (task index)
-                    (task-row task index (= index (clockin-selected model))))
-                  rows (iota (length rows)))
-             (list (and (null? rows)
-                        (label "clockin-empty"
-                               (if (string-null? (clockin-query model))
-                                   (format #f "No available tasks in ~a" filter-name)
-                                   "No matching tasks")
-                               #:color (theme-color 'text-muted) #:overflow "wrap"
-                               #:style '((self . "center"))))
-                   (and (> (length matching) max-rows)
-                        (label "clockin-more"
-                               (format #f "~a more — refine the search" (- (length matching) max-rows))
-                               #:color (theme-color 'text-muted))))))
-     "offset" (scroll-id model) #:pixels (scroll-top model))))
+    (scroll #:gap row-gap #:height (list-height model)
+      (map (lambda (task index)
+             (task-row task index (= index (clockin-selected model))))
+           rows (iota (length rows)))
+      (and (null? rows)
+           (text (if (string-null? (clockin-query model))
+                     (format #f "No available tasks in ~a" filter-name)
+                     "No matching tasks")
+                 #:tone 'text-muted #:overflow "wrap" #:self "center"))
+      (and (> (length matching) max-rows)
+           (text (format #f "~a more — refine the search" (- (length matching) max-rows))
+                 #:tone 'text-muted)))))
 
 (define (duration-label seconds)
   (let ((minutes (inexact->exact (round (/ seconds 60)))))
@@ -457,98 +418,73 @@
          (strftime "%A, %b %e" (cdr (mktime parsed)))))
       day))
 
-(define (report-nodes model)
+(define (report-row entry)
+  (let ((title (task-field entry "title"))
+        (project (task-field entry "project")))
+    (row #:gap 20 #:pad 12 #:align "center" #:fill (tint 'primary 0.07) #:radius 14
+      (column #:gap 2 #:grow 1 #:basis 0
+        (text title #:size 'larger #:overflow "wrap")
+        (and (not (equal? project title)) (text project #:tone 'text-muted)))
+      (text (duration-label (task-field entry "seconds")) #:size 'large #:tone 'primary))))
+
+(define (report-list model)
   (let ((message (cond ((report-loading model) "Loading time…")
                        ((report-error model))
                        ((null? (report model)) "No recorded time in this period.")
-                       (else #f)))
-        (primary (theme-color 'primary)))
-    (apply layout-scroll "clockin-report" `((gap . 12) (height . ,(max 80 (- (card-height model) 225))))
-           (cons
-            (and message (label "clockin-report-status" message #:overflow "wrap"))
-            (map (lambda (group g)
-                   (match group
-                     ((day tag seconds rows)
-                      (let ((base (format #f "clockin-day-~a" g)))
-                        (apply layout-column base '((gap . 8) (shrink . 0))
-                               (layout-row (string-append base "-head") '((gap . 12))
-                                 (label (string-append base "-name")
-                                        (format #f "~a · ~a" (day-label day)
-                                                (if (equal? tag "@work") "Work" "Personal"))
-                                        #:size (size 'large) #:style '((grow . 1) (basis . 0)))
-                                 (label (string-append base "-total") (duration-label seconds)
-                                        #:size (size 'large) #:color primary))
-                               (map (lambda (row r)
-                                      (let ((key (format #f "~a-row-~a" base r))
-                                            (title (task-field row "title"))
-                                            (project (task-field row "project")))
-                                        (layout-row key '((gap . 20) (padding . 12) (align . "center"))
-                                          (layout-fill (string-append key "-bg") (with-alpha primary 0.07))
-                                          (layout-column (string-append key "-info")
-                                                         '((gap . 2) (grow . 1) (basis . 0))
-                                            (label (string-append key "-title") title
-                                                   #:size (size 'larger) #:overflow "wrap")
-                                            (and (not (equal? project title))
-                                                 (label (string-append key "-project") project
-                                                        #:color (theme-color 'text-muted))))
-                                          (label (string-append key "-time")
-                                                 (duration-label (task-field row "seconds"))
-                                                 #:size (size 'large) #:color primary))))
-                                    rows (iota (length rows))))))))
-                 (report-groups (report model))
-                 (iota (length (report-groups (report model)))))))))
+                       (else #f))))
+    (scroll #:gap 12 #:height (max 80 (- (card-height model) 225))
+      (and message (text message #:overflow "wrap"))
+      (map (match-lambda
+             ((day tag seconds rows)
+              (column #:gap 8 #:shrink 0
+                (row #:gap 12
+                  (text (day-label day) " · " (if (equal? tag "@work") "Work" "Personal")
+                        #:size 'large #:grow 1 #:basis 0)
+                  (text (duration-label seconds) #:size 'large #:tone 'primary))
+                (map report-row rows))))
+           (report-groups (report model))))))
 
 (define (picker model)
   (let* ((state (clockin-snapshot model))
-         (filter-name (or (task-field state "filter") "@work")))
+         (filter-name (or (task-field state "filter") "@work"))
+         (prefs (task-field state "prefs"))
+         (pref (lambda (caption name action)
+                 (action-button caption (list 'toggle action)
+                                (if (eq? #f (task-field prefs name)) 'surface-raised 'primary-soft)))))
     (list
-     (layout-row "clockin-counts" '((gap . 8) (align . "center"))
-       (label "clockin-count"
-              (format #f "~a of ~a available tasks" (length (clockin-matching model))
-                      (length (available-tasks state)))
-              #:color (theme-color 'text-muted) #:style '((grow . 1) (basis . 0)))
-       (tab-strip "clockin-filters"
-                  '(("clockin-filter-work" "Work" "work")
-                    ("clockin-filter-personal" "Personal" "person"))
-                  (string-append "clockin-filter-" (string-trim filter-name #\@))
-                  240 #:small? #t))
-     (field-nodes model "clockin-search" (search model) "search" "›""Search tasks, projects or tags"
-                  #:autofocus? #t)
+     (row #:gap 8 #:align "center"
+       (text (length (clockin-matching model)) " of " (length (available-tasks state))
+             " available tasks" #:tone 'text-muted #:grow 1 #:basis 0)
+       (embed (tab-strip "clockin-filters"
+                         '(("clockin-filter-work" "Work" "work")
+                           ("clockin-filter-personal" "Personal" "person"))
+                         (string-append "clockin-filter-" (string-trim filter-name #\@))
+                         240 #:small? #t)))
+     (field model 'search (search model) "search" "Search tasks, projects or tags")
      (task-list model)
-     (field-nodes model "clockin-add" (add-editor model) "add" "+"
-                  (format #f "New task in ~a" filter-name))
-     (let ((prefs (task-field state "prefs")))
-       (define (pill key name pref)
-         (button key name #t (if (eq? #f (task-field prefs pref)) 'surface-raised 'primary-soft)))
-       (layout-row "clockin-prefs" '((gap . 8) (wrap . #t))
-         (pill "clockin-pref-pomodoro" "Pomodoro on clock-in" "pomodoro-on-clock-in")
-         (pill "clockin-pref-reminders" "Clock-in reminders" "clock-in-reminders"))))))
+     (field model 'add (add-editor model) "add" (format #f "New task in ~a" filter-name))
+     (row #:gap 8 #:wrap #t
+       (pref "Pomodoro on clock-in" "pomodoro-on-clock-in" "toggle-pomodoro-on-clock-in")
+       (pref "Clock-in reminders" "clock-in-reminders" "toggle-clock-in-reminders")))))
 
-(define (actions model defer-minutes)
+(define (actions model)
   (let ((state (clockin-snapshot model)))
-    (apply layout-row "clockin-actions" '((gap . 8) (wrap . #t))
-           (if (on-break? model)
-               (list (button "clockin-stop-break" "End break & stop" #t 'surface-raised)
-                     (map (lambda (node)
-                            (if (equal? (assq-ref node 'key) "clockin-restart")
-                                (acons 'autofocus #t node)
-                                node))
-                          (button "clockin-restart" "End break & restart" #t 'primary)))
-               (list (button "clockin-submit"
-                             (cond ((pending model) "Clocking in…")
-                                   ((snapshot-clocked-in? state) "Switch task")
-                                   (else "Clock in"))
-                             (and (pair? (clockin-matching model)) (not (pending model)))
-                             'primary)
-                     (and (snapshot-clocked-in? state)
-                          (button "clockin-clock-out" "Clock out" #t 'surface-raised))
-                     (button "clockin-defer"
-                             (if (positive? defer-minutes)
-                                 (format #f "Defer ~a min (Esc)" defer-minutes)
-                                 "Dismiss (Esc)")
-                             #t 'surface-raised)
-                     (and (snapshot-reminders? state)
-                          (button "clockin-stop-reminders" "Stop reminders" #t 'surface-raised)))))))
+    (row #:gap 8 #:wrap #t
+      (if (on-break? model)
+          (list (action-button "End break & stop" 'stop-break)
+                (action-button "End break & restart" 'restart 'primary #:autofocus #t))
+          (list (action-button (cond ((pending model) "Clocking in…")
+                                     ((snapshot-clocked-in? state) "Switch task")
+                                     (else "Clock in"))
+                               (and (pair? (clockin-matching model)) (not (pending model)) 'submit)
+                               'primary)
+                (and (snapshot-clocked-in? state) (action-button "Clock out" 'clock-out))
+                (action-button (if (positive? (defer model))
+                                   (format #f "Defer ~a min (Esc)" (defer model))
+                                   "Dismiss (Esc)")
+                               'defer)
+                (and (snapshot-reminders? state)
+                     (action-button "Stop reminders" 'stop-reminders)))))))
 
 (define (read-defer-minutes)
   (let ((home (getenv "HOME")) (config (getenv "XDG_CONFIG_HOME")))
@@ -558,36 +494,44 @@
                (string-append (or config (string-append home "/.config")) "/burl/shell.json")
              (@ (ice-9 textual-ports) get-string-all)))))))
 
+;; The theme's ornaments without its surface, which the card draws.
+(define (ornaments key width height)
+  (filter-map (lambda (node)
+                (and (not (eqv? -100 (assq-ref node 'order)))
+                     (if (equal? key (assq-ref node 'parent)) (alist-delete 'parent node) node)))
+              (theme-frame key width height)))
+
+;; A view's scroll cannot be told where to go.
+(define (follow-selection model nodes)
+  (list->vector
+   (map (lambda (node)
+          (if (equal? "scroll" (assq-ref (or (assq-ref node 'layout) '()) 'overflow))
+              (acons 'scroll `((to . "offset") (id . ,(scroll-id model))
+                               (pixels . ,(scroll-top model)))
+                     node)
+              node))
+        (vector->list nodes))))
+
 (define (panel-nodes model)
   (set-shown! model (live-remaining (clockin-snapshot model) (panel-wall-ms)))
   (let* ((w (card-width model))
          (h (card-height model))
-         (card (apply layout-column "clockin-card"
-                      `((width . ,w) (height . ,h) (padding . 28) (gap . 12))
-                      (append
-                       (list (layout-fill "clockin-card-bg" (theme-color 'surface) #:input? #t)
-                             (header model (panel-wall-ms)))
-                       (if (on-break? model) (list (report-nodes model)) (picker model))
-                       (list (list `((key . "clockin-rule") (kind . "rect")
-                                     (color . ,(with-alpha (theme-color 'primary) 0.24))
-                                     (layout . ((height . 1) (shrink . 0)))))
-                             (and (clockin-error model)
-                                  (label "clockin-error" (clockin-error model)
-                                         #:color (theme-color 'danger) #:overflow "wrap"
-                                         #:style '((max_height . 54))))
-                             (actions model (defer model))))))
-         (root (acons 'bounds (vector (quotient (inexact->exact (round (- (width model) w))) 2)
-                                      (quotient (inexact->exact (round (- (height model) h))) 2)
-                                      0 0)
-                      (car card))))
-    (list->vector
-     (append
-      (list `((key . "clockin-backdrop") (kind . "rect") (input . #t)
-              (bounds . ,(vector 0 0 (width model) (height model)))
-              (color . ,(with-alpha (theme-color 'background) 0.72))))
-      (cons root (cdr card))
-      (map (lambda (node) (if (assq 'parent node) node (acons 'parent "clockin-card" node)))
-           (theme-frame "clockin-card" w h))))))
+         (nodes
+          (panel-view-nodes! (drawing model) "clockin-backdrop"
+            (column #:width (width model) #:height (height model) #:align "center"
+                    #:justify "center" #:input 'backdrop #:fill (tint 'background 0.72)
+              ;; Takes the clicks that would reach the backdrop.
+              (column #:input 'card #:width w #:height h #:shrink 0 #:pad 28 #:gap 12
+                      #:fill 'surface #:radius 14
+                (header model (panel-wall-ms))
+                (if (on-break? model) (report-list model) (picker model))
+                (divider (tint 'primary 0.24))
+                (and (clockin-error model)
+                     (text (clockin-error model) #:tone 'danger #:overflow "wrap" #:max-height 54))
+                (actions model)
+                (embed (ornaments "clockin-card" w h) #:at #(0 0) #:width w #:height h)))
+            #:focus? #f)))
+    (if (on-break? model) nodes (follow-selection model nodes))))
 
 ;;; Panel hooks for (hearth panel-host)
 

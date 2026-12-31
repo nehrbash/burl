@@ -1,6 +1,5 @@
 (use-modules (burl tokens)) (install-tokens!)
-(use-modules (burl panels kblayout) (json) (srfi srfi-1))
-(define (check value message) (unless value (error message)))
+(use-modules (burl panels kblayout) (view-driver))
 
 (define rules "<xkbConfigRegistry><layoutList>
   <layout><configItem><name>us</name><shortDescription>en</shortDescription>
@@ -31,33 +30,23 @@
                     #:switch (lambda (index) (set! switched (cons index switched))
                                (set! active index) #t)
                     #:rules (lambda () rules)))
-(define (node key)
-  (find (lambda (n) (equal? (assq-ref n 'key) key)) (vector->list (kblayout-nodes model))))
+(define (nodes) (kblayout-nodes model))
+(define (press! label) (kblayout-activate! model (key-of (nodes) label)))
 
 (check (kblayout-refresh! model) "first read")
 (check (not (kblayout-refresh! model)) "unchanged read reported a change")
 (check (equal? (kblayout-active-label model) "US - English (US)") "main keyboard's layout")
-(check (not (node "kblayout-switch-0")) "the active layout is listed")
-(check (not (node "kblayout-switch-5")) "duplicates were not removed")
-(check (not (assq-ref (node "kblayout-switch-4") 'input)) "a fifth layout is selectable")
+(check (not (key-of (nodes) "US - English (US)")) "the active layout is offered")
+(check (equal? (picture-of (nodes))
+               '("Keyboard Layouts" "DE - German" "GB - English (UK)" "FR - fr" "ES - es (XKB allows four)"
+                 "\ue312" "US - English (US)"))
+       "duplicates are removed and a fifth layout is listed")
+(check (not (key-of (nodes) "ES - es (XKB allows four)")) "a fifth layout is selectable")
 
-(check (not (kblayout-activate! model "kblayout-switch-4")) "switched past XKB's limit")
-(check (not (kblayout-activate! model "kblayout-switch-9")) "switched to an unlisted layout")
-(check (null? switched) "a refused switch reached the compositor")
-(check (kblayout-activate! model "kblayout-switch-1") "switch")
+(press! "DE - German")
 (check (equal? switched '(1)) "switch index")
-(check (equal? (assq-ref (node "kblayout-active-label") 'text) "DE - German")
-       "active label follows")
-
-(kblayout-animate! model)
-(kblayout-settle! model)
-(kblayout-nodes model)
-(check (kblayout-settle! model) "rows did not come in")
-(kblayout-nodes model)
-(check (kblayout-activate! model "kblayout-switch-0") "switch back")
-(kblayout-nodes model)
-(check (kblayout-settle! model) "nothing to settle after a switch")
-(check (not (kblayout-settle! model)) "a settled panel kept redrawing")
+(check (shows? (nodes) "DE - German") "active label follows")
+(check (key-of (nodes) "US - English (US)") "the layout left behind is offered again")
 
 (define broken
   (make-kblayout-ui #:query (const #f) #:switch (const #f) #:rules (lambda () "")))

@@ -1,19 +1,20 @@
 (define-module (burl panels cheatsheet)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (hearth ui)
-  #:use-module (text-editor)
+  #:use-module (burl panel-view)
+  #:use-module (hearth view)
   #:use-module (hearth controls)
   #:use-module (hearth theme)
+  #:use-module (text-editor)
   #:use-module (burl frame)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
   #:export (make-cheatsheet-ui cheatsheet-inventory! cheatsheet-open! cheatsheet-closed?
-            cheatsheet-input! cheatsheet-pointer! cheatsheet-viewport! cheatsheet-query
+            cheatsheet-input! cheatsheet-viewport! cheatsheet-query
             cheatsheet-selected cheatsheet-status cheatsheet-count cheatsheet-truncated?
-            cheatsheet-scroll cheatsheet-view cheatsheet-nodes cheatsheet-data panel-viewport!))
+            cheatsheet-scroll cheatsheet-nodes cheatsheet-data panel-viewport!))
 
 (define max-bindings 1024)
 (define max-key-length 128)
@@ -34,14 +35,14 @@
 (define footer-height 20)
 
 (define (field value key)
-  (and (list? value) (ui-field value key)))
+  (and (list? value) (panel-field value key)))
 
 (define (clean-text value)
   (string-join (string-tokenize value) " "))
 
 (define-record-type <cheatsheet-ui>
   (%make-cheatsheet-ui bindings editor selected scroll scroll-seq width height truncated malformed?
-                       status view closed?)
+                       status drawing closed?)
   cheatsheet-ui?
   (bindings bindings set-bindings!)
   (editor editor)
@@ -53,12 +54,12 @@
   (truncated cheatsheet-truncated? set-truncated!)
   (malformed? malformed? set-malformed!)
   (status cheatsheet-status set-status!)
-  (view view set-view!)
+  (drawing drawing)
   (closed? cheatsheet-closed? set-closed!))
 
 (define (make-cheatsheet-ui)
   (%make-cheatsheet-ui '() (make-text-editor) #f 0 0 1200 800 #f #f
-                       "Waiting for keybind inventory" 0 #t))
+                       "Waiting for keybind inventory" (make-panel-view) #t))
 
 ;; Rust owns the wheel offset; the model's scroll is only the offset it last asked for,
 ;; and a new sequence number makes Rust apply it again.
@@ -90,14 +91,7 @@
            (and (not (string-null? text)) text)))))
 
 (define (normalize-inventory value)
-  (let ((rows '()) (group-ids '()) (text-size 0) (malformed? #f) (truncated? #f))
-    (define (group-id name)
-      (let ((known (assoc name group-ids)))
-        (if known
-            (cdr known)
-            (let ((id (format #f "group-~a" (length group-ids))))
-              (set! group-ids (append group-ids (list (cons name id))))
-              id))))
+  (let ((rows '()) (text-size 0) (malformed? #f) (truncated? #f))
     (define (append-row! item index)
       (let* ((key (field-string item "key" max-key-length))
              (description (field-string item "desc" max-description-length))
@@ -114,8 +108,8 @@
                     (set! text-size (+ text-size size))
                     (set! rows
                       (cons `((id . ,(format #f "bind-~a" index))
-                              (key . ,key) (desc . ,description) (group . ,group)
-                              (group_id . ,(group-id group))) rows))
+                              (key . ,key) (desc . ,description) (group . ,group))
+                            rows))
                     #t)))
             (begin (set! malformed? #t) #t))))
     (define (finish valid?)
@@ -191,11 +185,10 @@
         (let* ((items (cdr group))
                (column (minimum-column heights))
                (top (vector-ref heights column))
-               (height (+ group-height (* row-height (length items)) group-gap))
-               (group-id (field (car items) "group_id")))
+               (height (+ group-height (* row-height (length items)) group-gap)))
           (set! layouts (cons `((name . ,(car group)) (items . ,items)
-                                (column . ,column) (top . ,top) (height . ,height)
-                                (id . ,group-id)) layouts))
+                                (column . ,column) (top . ,top))
+                              layouts))
           (vector-set! heights column (+ top height))))
       groups)
     (values (reverse layouts) (apply max (vector->list heights)))))
@@ -240,8 +233,7 @@
 
 (define* (select! model binding #:key reveal?)
   (set-selected! model (and binding (field binding "id")))
-  (when reveal? (ensure-selection-visible! model))
-  (set-view! model (+ 1 (view model))))
+  (when reveal? (ensure-selection-visible! model)))
 
 (define* (cheatsheet-inventory! model value #:optional (source-truncated? #f))
   (call-with-values (lambda () (normalize-inventory value))
@@ -261,8 +253,7 @@
             (unless selected
               (set-selected! model (and (pair? (visible-bindings model))
                                         (field (car (visible-bindings model)) "id")))))
-          (clamp-scroll! model)
-          (set-view! model (+ 1 (view model))))
+          (clamp-scroll! model))
         valid?))))
 
 (define (cheatsheet-viewport! model viewport-width viewport-height)
@@ -275,16 +266,13 @@
     (set-width! model viewport-width)
     (set-height! model viewport-height)
     (clamp-scroll! model)
-    (ensure-selection-visible! model)
-    (set-view! model (+ 1 (view model))))
-  (view model))
+    (ensure-selection-visible! model)))
 
 (define (cheatsheet-open! model)
   (editor-set-text! (editor model) "")
   (reset-scroll! model)
   (set-selected! model (and (pair? (bindings model)) (field (car (bindings model)) "id")))
-  (set-closed! model #f)
-  (set-view! model (+ 1 (view model))))
+  (set-closed! model #f))
 
 (define (move-selection! model delta)
   (let* ((items (visible-bindings model))
@@ -298,8 +286,7 @@
          (current (find (lambda (item) (equal? (field item "id") (cheatsheet-selected model))) items)))
     (unless current (set-selected! model (and (pair? items) (field (car items) "id"))))
     (reset-scroll! model)
-    (ensure-selection-visible! model)
-    (set-view! model (+ 1 (view model)))))
+    (ensure-selection-visible! model)))
 
 (define (cheatsheet-input! model message)
   (let ((event (field message "event")) (name (field message "name")))
@@ -309,8 +296,9 @@
          (and (string? text)
               (editor-input! (editor model) text max-query-length)
               (begin (update-query! model) #t))))
-      ((member event '("scroll" "press" "release"))
-       (cheatsheet-pointer! model message))
+      ;; Rust scrolls the list itself and forwards a wheel only when the list is already at
+      ;; an end; moving the estimate then would send an offset that jumps the list back.
+      ((equal? event "press") (press! model (field message "key")))
       ((equal? event "keypress")
        (cond ((equal? name "Escape") (set-closed! model #t) #t)
              ((equal? name "Down") (move-selection! model 1) #t)
@@ -322,22 +310,21 @@
              (else #f)))
       (else #f))))
 
-(define (cheatsheet-pointer! model message)
-  (let ((event (field message "event")) (key (field message "key")))
-    (cond
-      ((and (member event '("press" "activate")) (string? key))
-       (let ((binding (find (lambda (item) (equal? key (field item "id")))
-                            (visible-bindings model))))
-         (and binding (begin (select! model binding) #t))))
-      ;; Rust scrolls the list itself and forwards a wheel only when the list is already at
-      ;; an end; moving the estimate then would send an offset that jumps the list back.
-      (else #f))))
+(define (press! model key)
+  (and (string? key)
+       (panel-view-event!
+        (drawing model) key
+        (lambda (action _)
+          (match action
+            (('select id)
+             (let ((binding (find (lambda (item) (equal? id (field item "id")))
+                                  (visible-bindings model))))
+               (and binding (begin (select! model binding) #t)))))))))
 
 (define (scroll-by! model delta)
   (let ((old (cheatsheet-scroll model)))
     (set-scroll! model (+ old delta))
     (clamp-scroll! model)
-    (unless (= old (cheatsheet-scroll model)) (set-view! model (+ 1 (view model))))
     (not (= old (cheatsheet-scroll model)))))
 
 (define (display-key key)
@@ -351,125 +338,89 @@
          (string-tokenize key))
     " "))
 
-(define absolute-fill
-  '((position . "absolute") (left . 0) (top . 0) (right . 0) (bottom . 0)))
+(define (binding-row binding selected)
+  (let* ((id (field binding "id"))
+         (tone (if (equal? selected id) 'primary-soft 'surface-raised)))
+    (row #:press (list 'select id) #:height row-height #:shrink 0 #:align "center" #:gap 8
+         #:pad #(0 6 0 6) #:fill tone #:hover tone #:focus 'accent #:radius 14 #:lift 1
+      (row #:min-width 56 #:max-width 126 #:shrink 0 #:justify "center" #:pad #(4 8 4 8)
+           #:fill 'surface #:radius 14
+        (text (display-key (field binding "key")) #:size 'small #:overflow "clip" #:focus 'background))
+      (text (field binding "desc") #:grow 1 #:min-width 0 #:focus 'background))))
 
-(define (extend-root nodes . extra)
-  (cons (append (car nodes) extra) (cdr nodes)))
+(define (group-view layout selected)
+  (column #:shrink 0 #:pad (vector 0 0 group-gap 0)
+    (text (field layout "name") #:size 'larger #:tone 'primary #:height group-height #:shrink 0)
+    (each (binding (field layout "items") #:key (field binding "id"))
+      (binding-row binding selected))))
 
-(define (focus-ink nodes)
-  (extend-root nodes `(states . ((focus . ((color . ,(theme-color 'background))))))))
-
-(define (binding-row binding selected?)
-  (let ((key (field binding "id")) (small (theme-font-size 'small)))
-    (extend-root
-      (layout-row key '((height . 34) (shrink . 0) (align . "center") (gap . 8)
-                        (padding . #(0 6 0 6)))
-        (layout-fill (string-append key "-bg")
-                     (theme-color (if selected? 'primary-soft 'surface-raised))
-                     #:states `((focus . ((color . ,(theme-color 'accent))))))
-        (layout-row (string-append key "-keycap")
-                    '((min_width . 56) (max_width . 126) (shrink . 0) (justify . "center")
-                      (padding . #(4 8 4 8)))
-          (layout-fill (string-append key "-keycap-bg") (theme-color 'surface))
-          (focus-ink (layout-text (string-append key "-key") (display-key (field binding "key"))
-                                  #:size small #:overflow "clip")))
-        (focus-ink (layout-text (string-append key "-desc") (field binding "desc")
-                                #:style '((grow . 1) (min_width . 0)))))
-      '(input . #t) '(input_role . "button") '(transitions . ((offset . 80)))
-      `(states . ((hover . ((offset . #(0 -1)))) (pressed . ((offset . #(0 1)))))))))
-
-(define (group-nodes layout selected)
-  (let ((id (string-append "cheatsheet-" (field layout "id"))))
-    (apply layout-column id `((shrink . 0) (padding . #(0 0 ,group-gap 0)))
-           (layout-text (string-append id "-title") (field layout "name")
-                        #:size (theme-font-size 'larger) #:color (theme-color 'primary)
-                        #:style `((height . ,group-height) (shrink . 0)))
-           (map (lambda (binding)
-                  (binding-row binding (equal? selected (field binding "id"))))
-                (field layout "items")))))
-
-(define (body-nodes model layouts)
-  (let ((muted (theme-color 'text-muted)) (selected (cheatsheet-selected model)))
-    (with-scroll
-      (layout-scroll "cheatsheet-body" '((grow . 1) (shrink . 1) (min_height . 0))
-        (if (null? layouts)
-            (layout-text "cheatsheet-empty"
-                         (if (null? (bindings model))
-                             "No described keybinds"
-                             "No keybinds match this filter")
-                         #:size (theme-font-size 'large) #:color muted
-                         #:style '((padding . #(12 0 0 0))))
-            (apply layout-row "cheatsheet-columns" `((gap . ,column-gap))
-                   (map (lambda (column)
-                          (apply layout-column (format #f "cheatsheet-column-~a" column)
-                                 '((grow . 1) (basis . 0) (min_width . 0))
-                                 (map (lambda (layout) (group-nodes layout selected))
-                                      (filter (lambda (layout) (= column (field layout "column")))
-                                              layouts))))
-                        (iota 3)))))
-      "offset" (scroll-seq model) #:pixels (cheatsheet-scroll model))))
-
-(define (search-nodes model)
-  (let* ((query (cheatsheet-query model)) (empty? (string-null? query))
-         (selection (editor-selection (editor model))))
-    (layout-row "cheatsheet-search-box"
-                `((height . ,search-height) (shrink . 0) (align . "center")
-                  (padding . #(0 12 0 12)))
-      (extend-root (layout-fill "cheatsheet-search" (theme-color 'surface-raised) #:input? #t)
-                   '(autofocus . #t)
-                   `(clipboard_text . ,(if selection
-                                           (substring query (car selection) (cdr selection))
-                                           "")))
-      (layout-text "cheatsheet-query" (if empty? "Type to filter key or description…" query)
-                   #:size (theme-font-size 'larger)
-                   #:color (theme-color (if empty? 'text-muted 'text))))))
-
-(define (cheatsheet-nodes model)
+(define (sheet-view model pw ph)
   (call-with-values (lambda () (group-layout model))
     (lambda (layouts _content-height)
-      (let* ((vw (width model)) (vh (height model))
-             (pw (panel-width model)) (ph (panel-height model))
-             (muted (theme-color 'text-muted))
-             (matches (length (visible-bindings model)))
-             (fixed (lambda (height) `((height . ,height) (shrink . 0)))))
-        (list->vector
-          (cons
-            `((key . "cheatsheet-scrim") (kind . "rect") (bounds . ,(vector 0 0 vw vh))
+      (let ((query (cheatsheet-query model)) (selected (cheatsheet-selected model)))
+        (column #:width pw #:height ph #:gap panel-gap #:fill 'surface #:radius 14
+                #:pad (vector panel-padding-top 24 panel-padding-bottom 24)
+          (embed (woodland-frame-nodes "cheatsheet-frame" 0 0 pw ph) #:at #(0 0) #:width pw #:height ph)
+          (row #:at #(0 0) #:width pw #:height 5 #:fill 'primary)
+          (text "Keybinds" #:size 'extra-large #:height title-height #:shrink 0)
+          (row #:input 'query #:autofocus #t #:height search-height #:shrink 0 #:align "center"
+               #:pad #(0 12 0 12) #:fill 'surface-raised #:radius 14
+            (text (if (string-null? query) "Type to filter key or description…" query)
+                  #:size 'larger #:tone (if (string-null? query) 'text-muted 'text)))
+          (text (if (string-null? query)
+                    (cheatsheet-status model)
+                    (format #f "~a matches · ~a" (length (visible-bindings model))
+                            (cheatsheet-status model)))
+                #:tone 'text-muted #:height status-height #:shrink 0)
+          (scroll #:grow 1 #:shrink 1 #:min-height 0
+            (if (null? layouts)
+                (text (if (null? (bindings model))
+                          "No described keybinds"
+                          "No keybinds match this filter")
+                      #:size 'large #:tone 'text-muted)
+                (row #:gap column-gap
+                  (map (lambda (index)
+                         (column #:grow 1 #:basis 0 #:min-width 0
+                           (map (lambda (layout) (group-view layout selected))
+                                (filter (lambda (layout) (= index (field layout "column"))) layouts))))
+                       (iota 3)))))
+          (text "↑ ↓ select · type to filter · wheel scroll · Esc close"
+                #:size 'small #:tone 'text-muted #:height footer-height #:shrink 0))))))
+
+;; What a view cannot say: the list's scroll offset and what Ctrl+C takes from the search box.
+(define (finish-node model node)
+  (cond ((equal? "scroll" (assq-ref (assq-ref node 'layout) 'overflow))
+         (car (with-scroll (list node) "offset" (scroll-seq model) #:pixels (cheatsheet-scroll model))))
+        ((assq-ref node 'autofocus)
+         (let ((selection (editor-selection (editor model))))
+           (acons 'clipboard_text
+                  (if selection
+                      (substring (cheatsheet-query model) (car selection) (cdr selection))
+                      "")
+                  node)))
+        (else node)))
+
+(define (cheatsheet-nodes model)
+  (let* ((vw (width model)) (vh (height model))
+         (nodes (map (lambda (node) (finish-node model node))
+                     (vector->list
+                      (panel-view-nodes! (drawing model) "cheatsheet-panel"
+                                         (sheet-view model (panel-width model) (panel-height model))
+                                         #:focus? #f))))
+         (root (car nodes)))
+    (list->vector
+     (cons* `((key . "cheatsheet-scrim") (kind . "rect") (bounds . ,(vector 0 0 vw vh))
               (color . ,(theme-color 'scrim)))
-            (layout-column "cheatsheet-panel"
-                           `((width . ,pw) (height . ,ph) (gap . ,panel-gap)
-                             (padding . #(,panel-padding-top 24 ,panel-padding-bottom 24))
-                             (anchor . ((point . ,(vector (/ vw 2) (/ vh 2)))
-                                        (align . #(0.5 0.5))
-                                        (within . ,(vector 0 0 vw vh)))))
-              (layout-fill "cheatsheet-panel-bg" (theme-color 'surface))
-              (map (lambda (node)
-                     (acons 'layout `((position . "absolute") (left . 0) (top . 0)
-                                      (width . ,pw) (height . ,ph))
-                            node))
-                   (woodland-frame-nodes "cheatsheet-frame" 0 0 pw ph))
-              (list `((key . "cheatsheet-cap") (kind . "rect") (color . ,(theme-color 'primary))
-                      (layout . ((position . "absolute") (left . 0) (top . 0) (right . 0)
-                                 (height . 5)))))
-              (layout-text "cheatsheet-title" "Keybinds" #:size (theme-font-size 'extra-large)
-                           #:style (fixed title-height))
-              (search-nodes model)
-              (layout-text "cheatsheet-status"
-                           (if (string-null? (cheatsheet-query model))
-                               (cheatsheet-status model)
-                               (format #f "~a matches · ~a" matches (cheatsheet-status model)))
-                           #:color muted #:style (fixed status-height))
-              (body-nodes model layouts)
-              (layout-text "cheatsheet-footer"
-                           "↑ ↓ select · type to filter · wheel scroll · Esc close"
-                           #:size (theme-font-size 'small) #:color muted
-                           #:style (fixed footer-height)))))))))
+            (acons 'layout (acons 'anchor `((point . ,(vector (/ vw 2) (/ vh 2))) (align . #(0.5 0.5))
+                                            (within . ,(vector 0 0 vw vh)))
+                                  (assq-ref root 'layout))
+                   root)
+            (cdr nodes)))))
 
 ;;; Panel hooks for (hearth panel-host)
 
-(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input! panel-closed?
-        panel-start!)
+(export make-panel panel-nodes panel-data panel-message! panel-activate! panel-worker-specs panel-input!
+        panel-input-stale? panel-closed? panel-start!)
 (define (panel-start! _model send!)
   (send! "desktop" '((request_id . "cheatsheet-inventory") (type . "list_keybinds"))))
 (define (make-panel _name)
@@ -487,7 +438,8 @@
       (cheatsheet-inventory! model 'null))
   #t)
 (define (panel-activate! model key _send!)
-  (cheatsheet-pointer! model `((event . "activate") (key . ,key))))
+  (press! model key))
 (define (panel-input! model message channel _epoch _applied _sequence _send!)
   (and (equal? channel "desktop") (cheatsheet-input! model message)))
 (define (panel-closed? model) (cheatsheet-closed? model))
+(define (panel-input-stale? model message) (panel-view-stale? (drawing model) message))
