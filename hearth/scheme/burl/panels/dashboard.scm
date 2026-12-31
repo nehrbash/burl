@@ -1195,18 +1195,24 @@
            (progress . ((from . ,(if (still? model) 1.0 0.0))
                         (to . 1.0) (ms . ,kindle-ms) (easing . "linear")))))))))
 
-;; The key that opens a section, on a coin set in the rim of its orb.
+;; The key that opens a section, engraved at the foot of its orb in the numerals of the
+;; bar's workspaces, over a shadow that hides the cradle's own jewel.
 (define (number-nodes key number cx cy reveal hue lit?)
-  (let* ((d 28) (x (- cx (/ d 2))) (y (- cy (/ d 2)))
-         (gold (rgba '(206 170 104) (* 0.9 reveal))))
+  (let* ((w 68) (h 52) (x (- cx (/ w 2))) (y (- cy (/ h 2)))
+         (dark (lambda (at alpha) (vector at (rgba '(14 11 16) (* alpha reveal))))))
     (append
-     (rect-node (string-append key "-coin") x y d d (rgba '(20 15 18) reveal)
-                #:extra `((radius . ,(/ d 2)) (order . 2)
-                          (border . ((width . 1.5) (color . ,(if lit? (faded hue reveal) gold))))
-                          (transitions . ((color . 180)))))
-     (raise-by 2 (centered-text (string-append key "-number") x y d d (number->string number)
-                                (font 'normal)
-                                (if lit? (faded hue reveal) (parchment reveal)))))))
+     (rect-node (string-append key "-shade") x y w h #(1.0 1.0 1.0 1.0)
+                #:extra `((order . 1)
+                          (gradient . ((kind . "radial")
+                                       (stops . ,(vector (dark 0 0.97) (dark 0.5 0.93)
+                                                         (dark 0.75 0.4) (dark 1 0)))))))
+     (fading
+      (raise-by 1 (centered-text (string-append key "-number") x y w h
+                                 (vector-ref #("I" "II" "III" "IV" "V" "VI") (- number 1))
+                                 (* 1.45 (font 'normal))
+                                 (if lit? (faded hue reveal) (rgba '(222 186 118) reveal))
+                                 #:family "Burl Numerals"))
+      180))))
 
 (define (orb-nodes model section index ax ay aw ah)
   (let* ((id (section-id section))
@@ -1227,7 +1233,8 @@
                (glow (* d 2.6))
                (label (section-label section))
                (plate (+ 16 (* 0.62 (font 'normal) (string-length label))))
-               (below (+ cy (* disc 0.78)))
+               (foot (max (* d 0.59) (+ (/ d 2) 13)))
+               (below (+ cy (max (* d 0.78) (+ foot 14))))
                (key (string-append "orb-" id))
                (medallion (lambda (suffix visible?)
                             (image-node (string-append key suffix) (- cx (/ glow 2))
@@ -1251,7 +1258,7 @@
            (glyph-node (string-append key "-glyph") (- cx (/ d 2)) (- cy (/ d 2)) d d
                        (section-icon section) (* d 0.285) (parchment reveal))
            ;; Keeps the label legible over the bark.
-           (number-nodes key (+ index 1) cx (+ cy (* disc 0.6)) (stage light 0.6 1)
+           (number-nodes key (+ index 1) cx (+ cy foot) (stage light 0.6 1)
                          (rgba (section-hue index)) lit)
            (rect-node (string-append key "-plate") (- cx (/ plate 2)) below plate 22
                       (rgba '(14 11 16) (* 0.62 (stage light 0.6 1)))
