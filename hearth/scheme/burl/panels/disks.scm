@@ -1,16 +1,14 @@
 (define-module (burl panels disks)
   #:declarative? #f
-  #:use-module (burl icons)
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
+  #:use-module (burl panel-view)
+  #:use-module (burl panels disks-view)
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
-  #:export (make-disks-ui disks-ui-update! disks-ui-activate! disks-ui-nodes))
+  #:export (make-disks-ui disks-ui-update! disks-ui-activate! disks-ui-nodes disks-ui-drawing))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 (define (text-field value key)
@@ -22,15 +20,16 @@
 ;; Both outlive their drive's listing: a failed power-off reports after the
 ;; unmounted drive has already left the list.
 (define-record-type <disks-ui>
-  (%make-disks-ui disks status pending errors sequence)
+  (%make-disks-ui disks status pending errors sequence drawing)
   disks-ui?
   (disks disks set-disks!)
   (status status set-status!)
   (pending pending set-pending!)
   (errors errors set-errors!)
-  (sequence sequence set-sequence!))
+  (sequence sequence set-sequence!)
+  (drawing disks-ui-drawing))
 
-(define (make-disks-ui) (%make-disks-ui '() "Loading removable media…" '() '() 0))
+(define (make-disks-ui) (%make-disks-ui '() "Loading removable media…" '() '() 0 (make-panel-view)))
 
 (define (device disk) (text-field disk "device"))
 
@@ -98,13 +97,15 @@
     ((_ label . text) (format #f "~a: ~a" label text))
     (#f #f)))
 
-(define (disks-ui-activate! model key send)
-  (define (disk-for prefix)
-    (find (lambda (disk) (equal? key (string-append prefix (device disk)))) (disks model)))
-  (cond ((disk-for "disks-eject-")
-         => (lambda (disk) (and (not (ejecting? model)) (submit! model "eject" disk send))))
-        ((disk-for "disks-open-") => (lambda (disk) (submit! model "open" disk send)))
-        (else #f)))
+;; ACTION is (open DEVICE) or (eject DEVICE).
+(define (disks-ui-activate! model action send)
+  (match action
+    ((verb id)
+     (let ((disk (find (lambda (disk) (equal? id (device disk))) (disks model))))
+       (and disk
+            (not (and (eq? verb 'eject) (ejecting? model)))
+            (submit! model (symbol->string verb) disk send))))
+    (_ #f)))
 
 ;; Binary units, as lsblk prints them.
 (define (size-text bytes)
@@ -116,37 +117,16 @@
               (format #f "~a~a" (quotient tenths 10) (car units))
               (format #f "~a.~a~a" (quotient tenths 10) (remainder tenths 10) (car units)))))))
 
-(define (card model disk)
-  (let* ((id (device disk))
-         (key (lambda (part) (string-append "disks-" part "-" id)))
-         (busy? (ejecting? model))
-         (failed (assoc id (errors model)))
-         (failure (and failed (cddr failed)))
-         (fstype (text-field disk "fstype")))
-    (layout-column (key "card") '((gap . 4))
-      (layout-row (key "row") '((align . "center") (gap . 8))
-        (layout-row (key "body") '((align . "center") (gap . 12) (padding . #(6 8 6 8))
-                                   (grow . 1) (shrink . 1))
-          (pk-icon (key "icon") "usb" #:size 20)
-          (layout-column (key "text") '((grow . 1) (shrink . 1))
-            (layout-text (key "label") (text-field disk "label"))
-            (pk-caption (key "detail")
-                        (string-append (if (string-null? fstype) "unknown" fstype) " · "
-                                       (size-text (field disk "size")))))
-          (pk-layer (key "open") #:radius 12))
-        (pk-icon-button (key "eject") "eject" "Eject" #:tonal? #t #:enabled? (not busy?)))
-      (and failure
-           (pk-caption (key "error") failure #:overflow "wrap" #:color (theme-color 'danger))))))
+(define (disk-line model disk)
+  (let ((fstype (text-field disk "fstype")) (failed (assoc (device disk) (errors model))))
+    (list (device disk) (text-field disk "label")
+          (string-append (if (string-null? fstype) "unknown" fstype) " · " (size-text (field disk "size")))
+          (and failed (cddr failed)))))
 
 (define (disks-ui-nodes model)
-  (pk-popout "disks" 300
-    (list
-     (pk-title "disks-title" "Removable media")
-     (let ((failure (unlisted-failure model)))
-       (pk-caption "disks-status" (or failure (status model)) #:overflow "wrap"
-                   #:color (theme-color (if failure 'danger 'text-muted))))
-     (apply layout-column "disks-list" '((gap . 6))
-            (map (lambda (disk) (card model disk)) (disks model))))))
+  (panel-view-nodes! (disks-ui-drawing model) "disks-panel"
+    (disks-view (status model) (unlisted-failure model)
+                (map (lambda (disk) (disk-line model disk)) (disks model)) (ejecting? model))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -159,4 +139,4 @@
   (unless (equal? worker "system") (error "Unknown disks worker" worker))
   (disks-ui-update! model message))
 (define (panel-activate! model key send!)
-  (disks-ui-activate! model key (panel-send-to send! "system")))
+  (disks-ui-activate! model (panel-view-action (disks-ui-drawing model) key) (panel-send-to send! "system")))

@@ -1,34 +1,34 @@
 (define-module (burl panels power)
   #:declarative? #f
   #:use-module (burl panel-kit)
-  #:use-module (burl popout-kit)
+  #:use-module (burl panel-view)
+  #:use-module (burl panels power-view)
+  #:use-module ((burl popout-kit) #:select (pk-motion?))
   #:use-module (burl system-worker)
   #:use-module (hearth ui)
-  #:use-module (hearth controls)
-  #:use-module (hearth theme)
   #:use-module (services)
   #:use-module (json)
+  #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (srfi srfi-13)
-  #:export (make-power-ui power-ui-update! power-ui-battery! power-ui-activate! power-ui-nodes))
+  #:export (make-power-ui power-ui-update! power-ui-battery! power-ui-activate! power-ui-nodes
+            power-ui-drawing))
 
 (define (field value key) (and (list? value) (ui-field value key)))
 
-(define profile-labels
-  '(("power-saver" . "Power saver") ("balanced" . "Balanced") ("performance" . "Performance")))
-
 (define-record-type <power-ui>
-  (%make-power-ui power battery status pending error sequence)
+  (%make-power-ui power battery status pending error sequence drawing)
   power-ui?
   (power power-info set-power!)
   (battery battery set-battery!)
   (status status set-status!)
   (pending pending set-pending!)
   (error action-error set-action-error!)
-  (sequence sequence set-sequence!))
+  (sequence sequence set-sequence!)
+  (drawing power-ui-drawing))
 
-(define (make-power-ui) (%make-power-ui #f #f "Loading power profiles…" #f #f 0))
+(define (make-power-ui) (%make-power-ui #f #f "Loading power profiles…" #f #f 0 (make-panel-view)))
 
 (define (current-profile model)
   (let ((profile (field (power-info model) "profile"))) (and (string? profile) profile)))
@@ -98,11 +98,11 @@
                  ((or discharging? (equal? (field device "state") "charging")) "Calculating…")
                  (else "Fully charged!")))))))))
 
-(define (power-ui-activate! model key send)
-  (let ((profile (find (lambda (name) (equal? key (string-append "power-profile-" name)))
-                       (map car profile-labels))))
-    (and profile
-         (not (pending model))
+;; ACTION is (profile NAME).
+(define (power-ui-activate! model action send)
+  (match action
+    (('profile profile)
+     (and (not (pending model))
          (member profile (advertised model))
          (not (equal? profile (current-profile model)))
          (let ((id (string-append "power-" (number->string (+ 1 (sequence model))))))
@@ -110,64 +110,19 @@
            (set-sequence! model (+ 1 (sequence model)))
            (set-pending! model id)
            (set-action-error! model #f)
-           #t))))
-
-(define profile-icons
-  '(("power-saver" . "energy_savings_leaf") ("balanced" . "balance") ("performance" . "rocket_launch")))
-
-(define profile-size 40)
-(define profile-gap 24)
-
-;; The filled disc behind the current profile; it slides to the next one.
-(define (indicator current)
-  (let ((index (list-index (lambda (entry) (equal? (car entry) current)) profile-labels)))
-    (and index
-         `(((key . "power-profile-indicator") (kind . "rect") (order . 0) (radius . 999)
-            (color . ,(theme-color 'primary))
-            (offset . ,(vector (* index (+ profile-size profile-gap)) 0))
-            (transitions . ((offset . ,(if (pk-motion?) 250 0))))
-            (layout . ((position . "absolute") (left . 4) (top . 4)
-                       (width . ,profile-size) (height . ,profile-size))))))))
+           #t)))
+    (_ #f)))
 
 (define (power-ui-nodes model)
-  (let* ((current (current-profile model))
-         (degraded (let ((reason (field (power-info model) "degraded")))
-                     (and (string? reason) reason)))
-         (button
-          (lambda (entry)
-            (let ((name (car entry)))
-              (pk-icon-button (string-append "power-profile-" name) (assoc-ref profile-icons name)
-                              (cdr entry)
-                              #:enabled? (and (not (pending model)) (member name (advertised model)) #t)
-                              #:checked? (equal? name current) #:fill? #f
-                              #:size profile-size #:icon-size 22)))))
-    (pk-popout "power" 260
-      (list
-       (apply layout-column "power-battery" '((gap . 4))
-              (map (lambda (line index)
-                     (layout-text (format #f "power-battery-~a" index) line))
-                   (battery-lines model) (iota (length (battery-lines model)))))
-       (and degraded
-            (layout-column "power-degraded" '((gap . 4) (padding . #(10 14 10 14)))
-              (layout-fill "power-degraded-bg" (theme-color 'danger))
-              (layout-text "power-degraded-title" "Performance degraded"
-                           #:color (theme-color 'on-danger))
-              (layout-text "power-degraded-reason" (string-append "Reason: " degraded)
-                           #:color (theme-color 'on-danger) #:overflow "wrap")))
-       (apply layout-row "power-profiles"
-              `((justify . "between") (align . "center") (self . "center") (gap . ,profile-gap)
-                (padding . 4))
-              (layout-fill "power-profiles-bg" (theme-color 'surface-raised) #:radius 999)
-              (indicator current)
-              (map button profile-labels))
-       (pk-caption "power-status"
-                   (or (status model)
-                       (format #f "Power profile: ~a" (or (assoc-ref profile-labels current) "Unknown")))
-                   #:style '((self . "center")))
-       (and (action-error model)
-            (pk-caption "power-error" (action-error model) #:overflow "wrap"
-                        #:color (theme-color 'danger))))
-      #:gap 12)))
+  (let ((degraded (field (power-info model) "degraded")))
+    (panel-view-nodes! (power-ui-drawing model) "power-panel"
+      (power-view #:battery (battery-lines model)
+                  #:degraded (and (string? degraded) degraded)
+                  #:current (current-profile model)
+                  #:available (if (pending model) '() (advertised model))
+                  #:status (status model)
+                  #:failure (action-error model)
+                  #:motion? (pk-motion?)))))
 
 ;;; Panel hooks for (hearth panel-host)
 
@@ -186,4 +141,4 @@
                              (scm->json-string (panel-service-envelope message "upower")))))
         (else (error "Unknown power worker" worker))))
 (define (panel-activate! model key send!)
-  (power-ui-activate! model key (panel-send-to send! "system")))
+  (power-ui-activate! model (panel-view-action (power-ui-drawing model) key) (panel-send-to send! "system")))

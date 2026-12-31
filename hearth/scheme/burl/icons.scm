@@ -1,4 +1,6 @@
 (define-module (burl icons)
+  #:pure
+  #:use-module (hearth pure)
   #:export (icon-text icon-family volume-icon microphone-icon wifi-icon
             bluetooth-device-icon battery-icon special-workspace-icon))
 
